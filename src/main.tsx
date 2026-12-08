@@ -2,6 +2,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { NewApp } from './ui/NewApp.tsx';
 import { LicenseGate } from './license/LicenseGate';
+import { installLicenseHeader } from './license/licenseHeader';
 import './index.css';
 import { initTimeTracker } from './app/timeTracker';
 import { installApiFetchInterceptor } from './services/apiOrigin';
@@ -51,6 +52,8 @@ try {
 
 // Interceptar /api/*, /mm/*, /auth/* en APK Capacitor (híbrido LAN WiFi + Nube) y habilitar D-Pad en TV
 installApiFetchInterceptor();
+// Después del interceptor: agrega el token de la cuenta a los pedidos /api a nuestro servidor.
+installLicenseHeader();
 initTvDpadNavigation();
 
 interface ErrorBoundaryState {

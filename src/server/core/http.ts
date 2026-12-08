@@ -18,6 +18,7 @@ import { createSyncRouter } from './routes/sync.js';
 import { createTmdbDetailRouter, type TmdbDetailOptions } from './routes/tmdb-detail.js';
 import { createYouTubeRouter } from './routes/youtube.js';
 import { createResolveRouter } from './resolve/router.js';
+import { LICENSE_HEADER, createLicenseGuard } from './licenseGuard.js';
 import { getSavedTmdbKey, saveTmdbKeyToConfig, setTmdbConfigDir } from './tmdb.js';
 
 export interface CreateAppOptions {
@@ -47,7 +48,8 @@ export function createApp(options: CreateAppOptions): Express {
     const origin = req.headers.origin || '*';
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', `Content-Type, Authorization, ${LICENSE_HEADER}`);
+    res.setHeader('Access-Control-Max-Age', '7200');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Access-Control-Allow-Private-Network', 'true');
     if (req.method === 'OPTIONS') {
@@ -56,6 +58,13 @@ export function createApp(options: CreateAppOptions): Express {
     }
     next();
   });
+
+  // Servidor de la nube: exigir cuenta habilitada para las rutas de contenido (ver licenseGuard.ts).
+  if (process.env.CINECAST_REQUIRE_LICENSE === '1') {
+    const licenseServerUrl = process.env.CINECAST_LICENSE_SERVER_URL?.trim() || 'https://cinecast-licencias.onrender.com';
+    app.use(createLicenseGuard({ licenseServerUrl }));
+    console.log(`[licencias] Control de acceso activo (panel: ${licenseServerUrl})`);
+  }
 
   const baseDir = options.baseDir || process.cwd();
   const envDataDir = process.env.CINECAST_DATA_DIR?.trim()
