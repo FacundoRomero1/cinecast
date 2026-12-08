@@ -1,4 +1,9 @@
-import { MediaItem, Episode } from '../types';
+import {
+  buildHistoryQueryParams,
+  getScopedLocalKey,
+  migrateLegacyProfileStorageOnce,
+} from '../license/profileScope';
+import { Episode, MediaItem } from '../types';
 
 export interface WatchProgressItem {
   id: string; // mediaId or `${mediaId}_s${season}_e${episode}`
@@ -20,9 +25,24 @@ export interface WatchProgressItem {
 }
 
 const STORAGE_KEY = 'cinecast_watch_progress_v2';
+const MY_LIST_V2_KEY = 'cinecast_my_list_v2';
+const MY_LIST_V1_KEY = 'cinecast_my_list';
 const MAX_HISTORY_ITEMS = 30;
 
 class WatchHistoryService {
+  constructor() {
+    if (typeof window !== 'undefined') {
+      const onScopeChange = () => this.notifyListeners();
+      window.addEventListener('cinecast:profile-changed', onScopeChange);
+      window.addEventListener('cinecast:license-logout', onScopeChange);
+    }
+  }
+
+  private getStorageKey(): string {
+    migrateLegacyProfileStorageOnce([STORAGE_KEY, MY_LIST_V2_KEY, MY_LIST_V1_KEY]);
+    return getScopedLocalKey(STORAGE_KEY);
+  }
+
   private getDedupeKey(item: WatchProgressItem): string {
     const rawId = String(item.mediaId || item.id || '').replace(/_s\d+_e\d+$/, '').toLowerCase();
     const tmdb = item.mediaItem?.tmdbId || rawId.match(/\d{2,}$/)?.[0];
@@ -47,7 +67,7 @@ class WatchHistoryService {
    */
   public getAll(): WatchProgressItem[] {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(this.getStorageKey());
       if (!raw) return [];
       const list: WatchProgressItem[] = JSON.parse(raw);
       if (!Array.isArray(list)) return [];
@@ -148,16 +168,16 @@ class WatchHistoryService {
 
     const effectiveEpisodeItem: Episode | null = isSeries && eNum != null
       ? {
-          id:
-            (episodeItem && (episodeItem.seasonNumber || 1) === (sNum || 1) && episodeItem.episodeNumber === eNum && episodeItem.id)
-              ? episodeItem.id
-              : `ep-${canonicalMediaId}-s${sNum || 1}-e${eNum}`,
-          title: realEpTitle || `Episodio ${eNum}`,
-          overview: episodeItem?.overview || `Temporada ${sNum || 1}, Episodio ${eNum}`,
-          seasonNumber: sNum || 1,
-          episodeNumber: eNum,
-          durationSeconds: safeDuration,
-        }
+        id:
+          (episodeItem && (episodeItem.seasonNumber || 1) === (sNum || 1) && episodeItem.episodeNumber === eNum && episodeItem.id)
+            ? episodeItem.id
+            : `ep-${canonicalMediaId}-s${sNum || 1}-e${eNum}`,
+        title: realEpTitle || `Episodio ${eNum}`,
+        overview: episodeItem?.overview || `Temporada ${sNum || 1}, Episodio ${eNum}`,
+        seasonNumber: sNum || 1,
+        episodeNumber: eNum,
+        durationSeconds: safeDuration,
+      }
       : (episodeItem || null);
 
     const newItem: WatchProgressItem = {
@@ -194,38 +214,36 @@ class WatchHistoryService {
 
       currentList.unshift(newItem);
       const trimmed = currentList.slice(0, MAX_HISTORY_ITEMS);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+      localStorage.setItem(this.getStorageKey(), JSON.stringify(trimmed));
       this.notifyListeners();
 
-      // Enviar progreso al servidor en segundo plano aislado por sala
-      const roomQs = this.getRoomQuery();
-      fetch(`/api/watch-history${roomQs}`, {
+      // Enviar progreso al servidor en segundo plano aislado por cuenta+perfil y sala
+      const qs = this.getRoomQuery();
+      fetch(`/api/watch-history${qs}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ items: [newItem] }),
-      }).catch(() => {});
+      }).catch(() => { });
     } catch (e) {
       console.error('Error saving watch progress:', e);
     }
   }
 
   private getRoomQuery(): string {
-    try {
-      const r = typeof localStorage !== 'undefined' ? (localStorage.getItem('cinecast_room_id') || '').trim() : '';
-      return r ? `?room=${encodeURIComponent(r)}` : '';
-    } catch {
-      return '';
-    }
+    return buildHistoryQueryParams();
   }
 
   /**
-   * Sincroniza el historial local con el servidor central para paridad PC-móvil.
+   * Sincroniza el historial local con el servidor central para paridad entre dispositivos del mismo perfil.
    */
   public async syncWithServer(): Promise<WatchProgressItem[]> {
+    const keyBefore = this.getStorageKey();
     try {
       const res = await fetch(`/api/watch-history${this.getRoomQuery()}`);
       if (!res.ok) return this.getAll();
       const data = await res.json();
+      // Si el usuario cambió de perfil o cerró sesión mientras viajaba la red, descartar.
+      if (this.getStorageKey() !== keyBefore) return this.getAll();
       const serverItems: WatchProgressItem[] = Array.isArray(data.items) ? data.items : [];
       if (serverItems.length === 0) return this.getAll();
 
@@ -281,7 +299,8 @@ class WatchHistoryService {
         .sort((a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0))
         .slice(0, MAX_HISTORY_ITEMS);
 
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+      if (this.getStorageKey() !== keyBefore) return this.getAll();
+      localStorage.setItem(keyBefore, JSON.stringify(merged));
       this.notifyListeners();
       return merged;
     } catch (_) {
@@ -298,7 +317,7 @@ class WatchHistoryService {
 
   private notifyListeners(): void {
     this.listeners.forEach((cb) => {
-      try { cb(); } catch (_) {}
+      try { cb(); } catch (_) { }
     });
   }
 
@@ -320,20 +339,20 @@ class WatchHistoryService {
   public remove(id: string): void {
     try {
       const list = this.getAll().filter((item) => item.id !== id && item.mediaId !== id);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+      localStorage.setItem(this.getStorageKey(), JSON.stringify(list));
       this.notifyListeners();
-      fetch(`/api/watch-history/${encodeURIComponent(id)}${this.getRoomQuery()}`, { method: 'DELETE' }).catch(() => {});
+      fetch(`/api/watch-history/${encodeURIComponent(id)}${this.getRoomQuery()}`, { method: 'DELETE' }).catch(() => { });
     } catch (e) {
       console.error('Error removing watch progress:', e);
     }
   }
 
   /**
-   * Limpia todo el historial
+   * Limpia todo el historial del perfil activo
    */
   public clearAll(): void {
     try {
-      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(this.getStorageKey());
       this.notifyListeners();
     } catch (e) {
       console.error('Error clearing watch progress:', e);

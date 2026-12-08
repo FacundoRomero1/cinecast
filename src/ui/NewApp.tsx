@@ -1,81 +1,80 @@
+import {
+  Activity,
+  ArrowLeft,
+  Bookmark,
+  Cast,
+  Clock,
+  Layers,
+  Music,
+  RefreshCw,
+  Search as SearchIcon,
+  Sliders,
+  Smartphone,
+  Trophy,
+  Tv,
+  Users,
+  Wifi,
+  Youtube,
+} from 'lucide-react';
+import QRCode from 'qrcode';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   HashRouter,
-  Routes,
-  Route,
   Navigate,
+  Route,
+  Routes,
   useLocation,
   useNavigate,
   useParams,
   useSearchParams,
 } from 'react-router-dom';
 import { Virtuoso, VirtuosoGrid } from 'react-virtuoso';
-import QRCode from 'qrcode';
-import {
-  Search as SearchIcon,
-  ArrowLeft,
-  Smartphone,
-  Bookmark,
-  Cast,
-  Sliders,
-  Users,
-  Layers,
-  Activity,
-  Wifi,
-  Youtube,
-  Music,
-  Trophy,
-  Tv,
-  RefreshCw,
-  Clock,
-} from 'lucide-react';
-import { ConnectionDiagnosticSection } from './ConnectionDiagnosticSection';
-import { localCatalogProvider, CatalogProviderError } from '../providers/localCatalogProvider';
-import type { CardItem, CatalogSortOption, GenreCountItem, HomeRow } from '../providers/types';
-import { watchHistoryService } from '../services/watchHistoryService';
-import { deviceSync } from '../services/deviceSync';
-import { isAndroidTvDevice } from '../services/apiOrigin';
-import { diagnosticService } from '../services/diagnosticService';
+import { AppRuntimeProvider, useAppRuntime, type HubType } from '../app/AppRuntime';
+import { toMediaItem } from '../app/toMediaItem';
+import { RemoteControlDrawer } from '../components/RemoteControlDrawer';
 import { MEDIA_CATALOG } from '../data/catalog';
+import { YOUTUBE_VIDEOS } from '../data/youtubeCatalog';
+import { AccountSettingsCard } from '../license/AccountSettingsCard';
+import { isAdminUser, subscribeLicenseStatus } from '../license/licenseClient';
+import { getProfileStorageScope } from '../license/profileScope';
+import { CatalogProviderError, localCatalogProvider } from '../providers/localCatalogProvider';
+import type { CardItem, CatalogSortOption, GenreCountItem, HomeRow } from '../providers/types';
+import { isAndroidTvDevice } from '../services/apiOrigin';
+import { deviceSync } from '../services/deviceSync';
+import { diagnosticService } from '../services/diagnosticService';
+import { watchHistoryService } from '../services/watchHistoryService';
+import type { AudioSettings, MediaItem, PlaybackSettings } from '../types';
+import { AppShell } from './AppShell';
+import { BackendServerSettings } from './BackendServerSettings';
+import { BrokenReportsPanel } from './BrokenReportsPanel';
+import { ConnectionDiagnosticSection } from './ConnectionDiagnosticSection';
+import { ContinueRow } from './ContinueRow';
+import { FilterBar, type FilterState } from './FilterBar';
+import { Hero } from './Hero';
+import { MiniRemote } from './MiniRemote';
+import { RemotePanel } from './RemotePanel';
+import { RemoteSheet } from './RemoteSheet';
+import { Row } from './Row';
+import { GridSkeleton, HeroSkeleton } from './Skeleton';
+import { SpotifyDevice, SpotifySettingsSection } from './SpotifyDevice';
+import { Switch } from './Switch';
+import { TitleCard } from './TitleCard';
+import { useLiteMode, type LiteModePreference } from './liteMode';
+import { getTabMemory, saveTabMemory } from './navigationMemory';
+import { saveScrollSnapshot } from './useScrollRestoration';
 const DetailModal = React.lazy(() => import('../components/DetailModal').then((m) => ({ default: m.DetailModal })));
 const VideoPlayer = React.lazy(() => import('../components/VideoPlayer').then((m) => ({ default: m.VideoPlayer })));
 const AmbientScreen = React.lazy(() => import('../components/AmbientScreen').then((m) => ({ default: m.AmbientScreen })));
-import { RemoteControlDrawer } from '../components/RemoteControlDrawer';
-import { RemoteControlSheet } from '../components/RemoteControlSheet';
 const AudioSettingsModal = React.lazy(() => import('../components/AudioSettingsModal').then((m) => ({ default: m.AudioSettingsModal })));
 const GuestShareModal = React.lazy(() => import('../components/GuestShareModal').then((m) => ({ default: m.GuestShareModal })));
-import { ContinueRow } from './ContinueRow';
-import { MiniRemote } from './MiniRemote';
-import { RemotePanel } from './RemotePanel';
 const ScreensManagerView = React.lazy(() => import('./ScreensManagerView').then((m) => ({ default: m.ScreensManagerView })));
 const SportsMatchesTab = React.lazy(() => import('../components/SportsMatchesTab').then((m) => ({ default: m.SportsMatchesTab })));
 const SportsLiveGrid = React.lazy(() => import('../components/SportsLiveGrid').then((m) => ({ default: m.SportsLiveGrid })));
 const SpotifyHub = React.lazy(() => import('../components/SpotifyHub').then((m) => ({ default: m.SpotifyHub })));
-import { SpotifyDevice, SpotifySettingsSection } from './SpotifyDevice';
-import { BackendServerSettings } from './BackendServerSettings';
-import { BrokenReportsPanel } from './BrokenReportsPanel';
 const YouTubeHub = React.lazy(() => import('../components/YouTubeHub').then((m) => ({ default: m.YouTubeHub })));
-import { SPOTIFY_TRACKS } from '../data/spotifyCatalog';
-import { YOUTUBE_VIDEOS } from '../data/youtubeCatalog';
-import { AppRuntimeProvider, useAppRuntime, type HubType } from '../app/AppRuntime';
-import { toMediaItem } from '../app/toMediaItem';
-import type { AudioSettings, MediaItem, PlaybackSettings } from '../types';
-import { AppShell } from './AppShell';
-import { Hero } from './Hero';
-import { Row } from './Row';
-import { TitleCard } from './TitleCard';
-import { Switch } from './Switch';
-import { FilterBar, type FilterState } from './FilterBar';
-import { GridSkeleton, HeroSkeleton } from './Skeleton';
-import { useLiteMode, type LiteModePreference } from './liteMode';
-import { RemoteSheet } from './RemoteSheet';
-import { getTabMemory, saveTabMemory } from './navigationMemory';
-import { saveScrollSnapshot } from './useScrollRestoration';
-import { AccountSettingsCard } from '../license/AccountSettingsCard';
-import { isAdminUser, subscribeLicenseStatus } from '../license/licenseClient';
 
 const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
-let homeRowsCache: { rows: HomeRow[]; heroSynopsis: string; ts: number } | null = null;
+let homeRowsCache: { rows: HomeRow[]; heroSynopsis: string; ts: number; scope: string | null } | null = null;
 const exploreViewCache = new Map<
   string,
   {
@@ -99,8 +98,8 @@ function buildTitleRoute(item: CardItem | MediaItem): string {
     cat === 'anime'
       ? 'anime'
       : cat === 'series' || item.type === 'series'
-      ? 'series'
-      : 'movie';
+        ? 'series'
+        : 'movie';
   const cleanId = String(item.id || '').replace(/_s\d+_e\d+$/, '');
   return `/titulo/${encodeURIComponent(typeSeg)}/${encodeURIComponent(cleanId)}`;
 }
@@ -128,8 +127,12 @@ const HomeView: React.FC<HomeViewProps> = ({
   } = useAppRuntime();
 
   const { isLite } = useLiteMode();
+  const activeProfileScope = getProfileStorageScope();
   const hasFreshHomeCache = Boolean(
-    homeRowsCache && Date.now() - homeRowsCache.ts < CATALOG_CACHE_TTL_MS && homeRowsCache.rows.length > 0
+    homeRowsCache &&
+    homeRowsCache.scope === activeProfileScope &&
+    Date.now() - homeRowsCache.ts < CATALOG_CACHE_TTL_MS &&
+    homeRowsCache.rows.length > 0
   );
   const [rows, setRows] = useState<HomeRow[]>(() => (hasFreshHomeCache ? homeRowsCache!.rows : []));
   const [heroSynopsis, setHeroSynopsis] = useState<string>(() =>
@@ -140,8 +143,12 @@ const HomeView: React.FC<HomeViewProps> = ({
 
   useEffect(() => {
     let cancelled = false;
+    const scopeNow = getProfileStorageScope();
     const cached =
-      homeRowsCache && Date.now() - homeRowsCache.ts < CATALOG_CACHE_TTL_MS && homeRowsCache.rows.length > 0
+      homeRowsCache &&
+        homeRowsCache.scope === scopeNow &&
+        Date.now() - homeRowsCache.ts < CATALOG_CACHE_TTL_MS &&
+        homeRowsCache.rows.length > 0
         ? homeRowsCache
         : null;
     if (!cached) {
@@ -165,8 +172,9 @@ const HomeView: React.FC<HomeViewProps> = ({
         setRows(res.rows);
         homeRowsCache = {
           rows: res.rows,
-          heroSynopsis: homeRowsCache?.heroSynopsis || '',
+          heroSynopsis: homeRowsCache?.scope === scopeNow ? homeRowsCache.heroSynopsis : '',
           ts: Date.now(),
+          scope: scopeNow,
         };
       })
       .catch((err: unknown) => {
@@ -207,7 +215,7 @@ const HomeView: React.FC<HomeViewProps> = ({
           }
         }
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       cancelled = true;
     };
@@ -431,9 +439,9 @@ const ExploreView: React.FC<ExploreViewProps> = ({
     const genreParam = sp.get('genre');
     const genres = genreParam
       ? genreParam
-          .split(',')
-          .map((g) => g.trim())
-          .filter(Boolean)
+        .split(',')
+        .map((g) => g.trim())
+        .filter(Boolean)
       : [];
     const genreMode = sp.get('genreMode') === 'any' ? 'any' : 'all';
     const yearFromParam = sp.get('yearFrom');
@@ -537,9 +545,9 @@ const ExploreView: React.FC<ExploreViewProps> = ({
     const genreParam = searchParams.get('genre');
     const nextGenres = genreParam
       ? genreParam
-          .split(',')
-          .map((g) => g.trim())
-          .filter(Boolean)
+        .split(',')
+        .map((g) => g.trim())
+        .filter(Boolean)
       : [];
     const nextGenreMode: 'all' | 'any' = searchParams.get('genreMode') === 'any' ? 'any' : 'all';
     const yearFromParam = searchParams.get('yearFrom');
@@ -652,8 +660,8 @@ const ExploreView: React.FC<ExploreViewProps> = ({
         const list: GenreCountItem[] =
           res.facets && res.facets.genres
             ? Object.entries(res.facets.genres)
-                .map(([name, count]) => ({ name, count }))
-                .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'es'))
+              .map(([name, count]) => ({ name, count }))
+              .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'es'))
             : [];
         setItems(firstItems);
         setTotal(res.total);
@@ -762,11 +770,10 @@ const ExploreView: React.FC<ExploreViewProps> = ({
               key={cat.id}
               type="button"
               onClick={() => updateFilters({ ...filters, category: cat.id })}
-              className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold transition ${
-                filters.category === cat.id
+              className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold transition ${filters.category === cat.id
                   ? 'bg-red-600 text-white shadow'
                   : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white'
-              }`}
+                }`}
             >
               {cat.label}
             </button>
@@ -1402,8 +1409,8 @@ const TitleDetailRouteView: React.FC = () => {
                 typeof raw.type === 'string'
                   ? raw.type
                   : type === 'series' || type === 'anime'
-                  ? 'series'
-                  : 'movie',
+                    ? 'series'
+                    : 'movie',
               quality: typeof raw.quality === 'string' ? raw.quality : '1080p',
               upcoming: Boolean(raw.upcoming),
             };
@@ -1431,7 +1438,7 @@ const TitleDetailRouteView: React.FC = () => {
         let detail = null;
         try {
           detail = await localCatalogProvider.getDetail(type, lookupId);
-        } catch (_) {}
+        } catch (_) { }
 
         if (cancelled) return;
 
@@ -1474,52 +1481,52 @@ const TitleDetailRouteView: React.FC = () => {
       onPlayLocal={(m, ep) => {
         const enrichedEp = ep
           ? {
-              ...ep,
-              seasonNumber:
-                Number(
-                  ep.seasonNumber ??
-                    (ep as any).season ??
-                    (ep as any).season_number ??
-                    1
-                ) || 1,
-              episodeNumber:
-                Number(
-                  ep.episodeNumber ??
-                    (ep as any).episode ??
-                    (ep as any).episode_number ??
-                    1
-                ) || 1,
-            }
+            ...ep,
+            seasonNumber:
+              Number(
+                ep.seasonNumber ??
+                (ep as any).season ??
+                (ep as any).season_number ??
+                1
+              ) || 1,
+            episodeNumber:
+              Number(
+                ep.episodeNumber ??
+                (ep as any).episode ??
+                (ep as any).episode_number ??
+                1
+              ) || 1,
+          }
           : undefined;
         handlePlayLocal(m, enrichedEp, 0, false);
       }}
       onCastToScreen={
         connectedScreenName &&
-        connectedScreenName !== 'Sin pantalla' &&
-        connectedScreenName !== 'Ninguna' &&
-        (typeof localStorage === 'undefined' || localStorage.getItem('cinecast_mobile_play_target') === 'pc')
+          connectedScreenName !== 'Sin pantalla' &&
+          connectedScreenName !== 'Ninguna' &&
+          (typeof localStorage === 'undefined' || localStorage.getItem('cinecast_mobile_play_target') === 'pc')
           ? (m, ep) => {
-              const enrichedEp = ep
-                ? {
-                    ...ep,
-                    seasonNumber:
-                      Number(
-                        ep.seasonNumber ??
-                          (ep as any).season ??
-                          (ep as any).season_number ??
-                          1
-                      ) || 1,
-                    episodeNumber:
-                      Number(
-                        ep.episodeNumber ??
-                          (ep as any).episode ??
-                          (ep as any).episode_number ??
-                          1
-                      ) || 1,
-                  }
-                : undefined;
-              handleCastMediaToScreen(m, enrichedEp);
-            }
+            const enrichedEp = ep
+              ? {
+                ...ep,
+                seasonNumber:
+                  Number(
+                    ep.seasonNumber ??
+                    (ep as any).season ??
+                    (ep as any).season_number ??
+                    1
+                  ) || 1,
+                episodeNumber:
+                  Number(
+                    ep.episodeNumber ??
+                    (ep as any).episode ??
+                    (ep as any).episode_number ??
+                    1
+                  ) || 1,
+              }
+              : undefined;
+            handleCastMediaToScreen(m, enrichedEp);
+          }
           : undefined
       }
       isMyList={Boolean(media && (myListIds.includes(media.id) || (media.tmdbId && myListIds.includes(String(media.tmdbId)))))}
@@ -1634,7 +1641,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
     if (api?.getCompatibilityMode) {
       api.getCompatibilityMode().then((res: any) => {
         if (typeof res?.enabled === 'boolean') setCompatMode(res.enabled);
-      }).catch(() => {});
+      }).catch(() => { });
     }
     if (api?.onCompatibilityModeChanged) {
       return api.onCompatibilityModeChanged((val: boolean) => setCompatMode(Boolean(val)));
@@ -1647,7 +1654,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
     try {
       const res = await (window as any).electronAPI?.setCompatibilityMode?.(next);
       if (typeof res?.enabled === 'boolean') setCompatMode(res.enabled);
-    } catch (_) {}
+    } catch (_) { }
   };
 
   useEffect(() => {
@@ -1658,7 +1665,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
           setTmdbKeyMasked(d.masked);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   const handleTestTmdbKey = async () => {
@@ -1749,9 +1756,9 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
           .then((url) => {
             if (!cancelled) setQrDataUrl(url);
           })
-          .catch(() => {});
+          .catch(() => { });
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       cancelled = true;
     };
@@ -1862,11 +1869,10 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
               type="button"
               onClick={() => setLitePref(opt.value)}
               aria-pressed={litePref === opt.value}
-              className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                litePref === opt.value
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition ${litePref === opt.value
                   ? 'bg-amber-600 text-white shadow'
                   : 'text-zinc-300 hover:bg-zinc-800'
-              }`}
+                }`}
             >
               {opt.label}
             </button>
@@ -1875,144 +1881,143 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
       </div>
 
       {isAdmin && (<>
-      {/* Interruptor de Modo diagnóstico */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-purple-500/20 border border-purple-500/30 flex items-center justify-center text-purple-400 shrink-0">
-            <Activity className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="text-sm font-bold text-white">Modo diagnóstico</div>
-            <div className="text-xs text-zinc-400">
-              Desactiva filtros de red/anuncios temporalmente para depurar reproductores.
+        {/* Interruptor de Modo diagnóstico */}
+        <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-purple-500/20 border border-purple-500/30 flex items-center justify-center text-purple-400 shrink-0">
+              <Activity className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-white">Modo diagnóstico</div>
+              <div className="text-xs text-zinc-400">
+                Desactiva filtros de red/anuncios temporalmente para depurar reproductores.
+              </div>
             </div>
           </div>
+          <Switch
+            checked={diagEnabled}
+            ariaLabel="Alternar Modo diagnóstico"
+            onChange={handleToggleDiag}
+          />
         </div>
-        <Switch
-          checked={diagEnabled}
-          ariaLabel="Alternar Modo diagnóstico"
-          onChange={handleToggleDiag}
-        />
-      </div>
 
-      {/* PARTE 4 (Paso 12): Modo compatibilidad (Reproductor) */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
-            <Sliders className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="text-sm font-bold text-white">Reproductor: Modo compatibilidad</div>
-            <div className="text-xs text-amber-300/90">
-              Desactiva el sandbox del reproductor embebido y permite contenido mixto (menor aislamiento de seguridad; aplica a los reproductores que se abran después).
+        {/* PARTE 4 (Paso 12): Modo compatibilidad (Reproductor) */}
+        <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+              <Sliders className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-white">Reproductor: Modo compatibilidad</div>
+              <div className="text-xs text-amber-300/90">
+                Desactiva el sandbox del reproductor embebido y permite contenido mixto (menor aislamiento de seguridad; aplica a los reproductores que se abran después).
+              </div>
             </div>
           </div>
+          <Switch
+            checked={compatMode}
+            ariaLabel="Alternar Modo compatibilidad"
+            onChange={handleToggleCompatMode}
+          />
         </div>
-        <Switch
-          checked={compatMode}
-          ariaLabel="Alternar Modo compatibilidad"
-          onChange={handleToggleCompatMode}
-        />
-      </div>
       </>)}
 
       {/* IP y QR (/api/local-ip): útil en la app de PC (pantalla). En la web mostraría la IP interna del servidor. */}
       {(isAdmin || Boolean((window as any).electronAPI?.isElectron)) && (
-      <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row items-center justify-between gap-4">
-        <div className="space-y-1.5 text-center sm:text-left">
-          <div className="inline-flex items-center gap-2 text-xs font-bold text-emerald-400">
-            <Wifi className="w-4 h-4" />
-            <span>Red Local WiFi (/api/local-ip)</span>
+        <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="space-y-1.5 text-center sm:text-left">
+            <div className="inline-flex items-center gap-2 text-xs font-bold text-emerald-400">
+              <Wifi className="w-4 h-4" />
+              <span>Red Local WiFi (/api/local-ip)</span>
+            </div>
+            <div className="font-mono text-lg font-extrabold text-white">
+              http://{localIp}:{port}
+            </div>
+            <p className="text-xs text-zinc-400">
+              Código de sala: <strong className="text-red-400 font-mono">{roomId}</strong> — Escanea el QR con tu celular para abrir el control remoto.
+            </p>
           </div>
-          <div className="font-mono text-lg font-extrabold text-white">
-            http://{localIp}:{port}
-          </div>
-          <p className="text-xs text-zinc-400">
-            Código de sala: <strong className="text-red-400 font-mono">{roomId}</strong> — Escanea el QR con tu celular para abrir el control remoto.
-          </p>
+          {qrDataUrl && (
+            <div className="p-2 bg-white rounded-xl shrink-0 shadow">
+              <img src={qrDataUrl} alt="QR Red Local" className="w-28 h-28 rounded" />
+            </div>
+          )}
         </div>
-        {qrDataUrl && (
-          <div className="p-2 bg-white rounded-xl shrink-0 shadow">
-            <img src={qrDataUrl} alt="QR Red Local" className="w-28 h-28 rounded" />
-          </div>
-        )}
-      </div>
       )}
 
       {isAdmin && (<>
-      {/* Mantenimiento del historial */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-blue-500/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
-            <RefreshCw className={`w-5 h-5 ${isRepairingHistory ? 'animate-spin' : ''}`} />
-          </div>
-          <div>
-            <div className="text-sm font-bold text-white">Mantenimiento del historial</div>
-            <div className="text-xs text-zinc-400">
-              Deduplica series repetidas, preserva el último capítulo y limpia carátulas inválidas.
+        {/* Mantenimiento del historial */}
+        <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-500/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
+              <RefreshCw className={`w-5 h-5 ${isRepairingHistory ? 'animate-spin' : ''}`} />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-white">Mantenimiento del historial</div>
+              <div className="text-xs text-zinc-400">
+                Deduplica series repetidas, preserva el último capítulo y limpia carátulas inválidas.
+              </div>
             </div>
           </div>
-        </div>
-        <button
-          type="button"
-          onClick={handleRepairHistory}
-          disabled={isRepairingHistory}
-          className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold border border-blue-500/50 bg-blue-600/30 hover:bg-blue-600/50 text-blue-200 transition disabled:opacity-50 shrink-0"
-        >
-          {isRepairingHistory ? 'Reparando...' : 'Reparar historial'}
-        </button>
-      </div>
-
-      {/* PARTE 4 (Paso 10): Clave de TMDB configurable */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <div className="text-sm font-bold text-white">Clave de TMDB</div>
-            <div className="text-xs text-zinc-400">
-              Personalizá tu API Key de The Movie Database (guardada en userData/cinecast-config.json).
-              {tmdbKeyMasked ? ` Actual: ${tmdbKeyMasked}` : ' Usando clave por defecto.'}
-            </div>
-          </div>
-        </div>
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          <input
-            type="password"
-            value={tmdbKeyInput}
-            onChange={(e) => setTmdbKeyInput(e.target.value)}
-            placeholder={tmdbKeyMasked ? `Guardada: ${tmdbKeyMasked}` : 'Ingresar clave de TMDB...'}
-            aria-label="Clave de TMDB"
-            autoComplete="off"
-            className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white placeholder-zinc-500 font-mono focus:outline-none focus:border-emerald-500"
-          />
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleTestTmdbKey}
-              disabled={isTestingTmdbKey}
-              className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition disabled:opacity-50"
-            >
-              {isTestingTmdbKey ? 'Probando...' : 'Probar'}
-            </button>
-            <button
-              type="button"
-              onClick={handleSaveTmdbKey}
-              disabled={isSavingTmdbKey}
-              className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition disabled:opacity-50"
-            >
-              {isSavingTmdbKey ? 'Guardando...' : 'Guardar'}
-            </button>
-          </div>
-        </div>
-        {tmdbKeyStatus && (
-          <div
-            className={`text-xs font-semibold ${
-              tmdbKeyStatus.ok ? 'text-emerald-400' : 'text-red-400'
-            }`}
+          <button
+            type="button"
+            onClick={handleRepairHistory}
+            disabled={isRepairingHistory}
+            className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold border border-blue-500/50 bg-blue-600/30 hover:bg-blue-600/50 text-blue-200 transition disabled:opacity-50 shrink-0"
           >
-            {tmdbKeyStatus.msg}
+            {isRepairingHistory ? 'Reparando...' : 'Reparar historial'}
+          </button>
+        </div>
+
+        {/* PARTE 4 (Paso 10): Clave de TMDB configurable */}
+        <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-bold text-white">Clave de TMDB</div>
+              <div className="text-xs text-zinc-400">
+                Personalizá tu API Key de The Movie Database (guardada en userData/cinecast-config.json).
+                {tmdbKeyMasked ? ` Actual: ${tmdbKeyMasked}` : ' Usando clave por defecto.'}
+              </div>
+            </div>
           </div>
-        )}
-      </div>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <input
+              type="password"
+              value={tmdbKeyInput}
+              onChange={(e) => setTmdbKeyInput(e.target.value)}
+              placeholder={tmdbKeyMasked ? `Guardada: ${tmdbKeyMasked}` : 'Ingresar clave de TMDB...'}
+              aria-label="Clave de TMDB"
+              autoComplete="off"
+              className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white placeholder-zinc-500 font-mono focus:outline-none focus:border-emerald-500"
+            />
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleTestTmdbKey}
+                disabled={isTestingTmdbKey}
+                className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition disabled:opacity-50"
+              >
+                {isTestingTmdbKey ? 'Probando...' : 'Probar'}
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveTmdbKey}
+                disabled={isSavingTmdbKey}
+                className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition disabled:opacity-50"
+              >
+                {isSavingTmdbKey ? 'Guardando...' : 'Guardar'}
+              </button>
+            </div>
+          </div>
+          {tmdbKeyStatus && (
+            <div
+              className={`text-xs font-semibold ${tmdbKeyStatus.ok ? 'text-emerald-400' : 'text-red-400'
+                }`}
+            >
+              {tmdbKeyStatus.msg}
+            </div>
+          )}
+        </div>
       </>)}
 
       {/* Modo del dispositivo (Independiente / Control Remoto / TV) y Servidor Híbrido */}
@@ -2020,28 +2025,28 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
 
       {/* Herramientas solo para el administrador */}
       {isAdmin && (<>
-      {/* Gestión de reportes de canales, películas, series y anime caídos */}
-      <BrokenReportsPanel />
+        {/* Gestión de reportes de canales, películas, series y anime caídos */}
+        <BrokenReportsPanel />
 
-      {/* Sección Spotify (dispositivo CineCast) */}
-      <SpotifySettingsSection isScreen={deviceRole === 'screen' || deviceRole === 'hybrid'} />
+        {/* Sección Spotify (dispositivo CineCast) */}
+        <SpotifySettingsSection isScreen={deviceRole === 'screen' || deviceRole === 'hybrid'} />
 
-      {/* Diagnóstico de conexión */}
-      <ConnectionDiagnosticSection />
+        {/* Diagnóstico de conexión */}
+        <ConnectionDiagnosticSection />
 
-      {/* Volver a la vista clásica (si está habilitado) */}
-      {onSwitchToClassic && (
-        <div className="pt-2">
-          <button
-            type="button"
-            onClick={onSwitchToClassic}
-            className="min-h-[44px] px-5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-bold inline-flex items-center gap-2 transition"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Volver a la vista clásica</span>
-          </button>
-        </div>
-      )}
+        {/* Volver a la vista clásica (si está habilitado) */}
+        {onSwitchToClassic && (
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={onSwitchToClassic}
+              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-bold inline-flex items-center gap-2 transition"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Volver a la vista clásica</span>
+            </button>
+          </div>
+        )}
       </>)}
     </div>
   );
@@ -2133,22 +2138,20 @@ const SpotifyView: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('device')}
-          className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${
-            activeTab === 'device'
+          className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${activeTab === 'device'
               ? 'bg-emerald-600 text-white shadow'
               : 'bg-zinc-900 text-zinc-400 hover:text-white'
-          }`}
+            }`}
         >
           <span>Spotify Connect</span>
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('webplayer')}
-          className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${
-            activeTab === 'webplayer'
+          className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${activeTab === 'webplayer'
               ? 'bg-emerald-600 text-white shadow'
               : 'bg-zinc-900 text-zinc-400 hover:text-white'
-          }`}
+            }`}
         >
           <span>Web Player Oficial</span>
         </button>
@@ -2405,9 +2408,9 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
 
   const hasConnectedScreen = Boolean(
     connectedScreenName &&
-      connectedScreenName.trim() !== '' &&
-      connectedScreenName !== 'Sin pantalla' &&
-      connectedScreenName !== 'Ninguna'
+    connectedScreenName.trim() !== '' &&
+    connectedScreenName !== 'Sin pantalla' &&
+    connectedScreenName !== 'Ninguna'
   );
 
   const togglePlayTarget = () => {
@@ -2415,7 +2418,7 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
       const next = !prev;
       try {
         localStorage.setItem('cinecast_mobile_play_target', next ? 'local' : 'pc');
-      } catch (_) {}
+      } catch (_) { }
       if (!next && !hasConnectedScreen) {
         triggerNotification('⚠️ No hay ninguna pantalla conectada. Vinculá tu TV/PC en Pantallas.');
       }
@@ -2542,7 +2545,7 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
             onClick={() => {
               try {
                 sessionStorage.removeItem('cinecast_only_remote');
-              } catch (_) {}
+              } catch (_) { }
               setOnlyRemoteMode(false);
             }}
             className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-bold text-zinc-300 shrink-0"
@@ -2560,18 +2563,18 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
             onSendCommand={sendRemoteCommand}
             onOpenAudioModal={() => setIsAudioModalOpen(true)}
             onOpenCastModal={() => {
-              try { sessionStorage.removeItem('cinecast_only_remote'); } catch (_) {}
+              try { sessionStorage.removeItem('cinecast_only_remote'); } catch (_) { }
               setOnlyRemoteMode(false);
               navigate('/pantallas');
             }}
             onOpenGuestModal={() => setIsGuestModalOpen(true)}
             onNavigateToCatalog={() => {
-              try { sessionStorage.removeItem('cinecast_only_remote'); } catch (_) {}
+              try { sessionStorage.removeItem('cinecast_only_remote'); } catch (_) { }
               setOnlyRemoteMode(false);
               navigate('/explorar');
             }}
             onNavigateToPartidos={() => {
-              try { sessionStorage.removeItem('cinecast_only_remote'); } catch (_) {}
+              try { sessionStorage.removeItem('cinecast_only_remote'); } catch (_) { }
               setOnlyRemoteMode(false);
               navigate('/deportes');
             }}
@@ -2623,314 +2626,314 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
             >
               <Suspense fallback={<div className="w-full h-screen bg-black flex items-center justify-center text-white">Cargando...</div>}>
                 <VideoPlayer
-              key={
-                activeMedia.category === 'live_tv'
-                  ? 'live-tv-player'
-                  : `${activeMedia.id}:${activeEpisode?.id ?? ''}`
-              }
-              media={activeMedia}
-              episode={activeEpisode}
-              audioSettings={audioSettings}
-              playbackSettings={playbackSettings}
-              remoteCommandTrigger={lastRemoteCommand}
-              initialTime={playerInitialTime}
-              onSwitchLiveChannel={(channelMedia) => {
-                handlePlayLocal(channelMedia);
-              }}
-              onBeforeAutoAdvance={handleBeforeAutoAdvance}
-              onRequestEpisodeChange={(targetSeason, targetEpNum) => {
-                advanceToSameSeriesEpisode(targetSeason, targetEpNum);
-              }}
-              onUpdateAudio={(newSettings) => {
-                let vol01: number | undefined;
-                if (typeof newSettings.volume === 'number' && Number.isFinite(newSettings.volume)) {
-                  vol01 = newSettings.volume > 1
-                    ? Math.max(0, Math.min(1, newSettings.volume / 100))
-                    : Math.max(0, Math.min(1, newSettings.volume));
-                  try { localStorage.setItem('cinecast_volume_v1', String(vol01)); } catch (_) {}
-                }
-                if (typeof newSettings.isMuted === 'boolean') {
-                  try { localStorage.setItem('cinecast_muted_v1', String(newSettings.isMuted)); } catch (_) {}
-                }
-                const nextAudio = {
-                  ...audioSettings,
-                  ...newSettings,
-                  ...(vol01 !== undefined ? { volume: Math.round(vol01 * 100) } : {}),
-                };
-                const nextPlayback =
-                  vol01 !== undefined ? { ...playbackSettings, volume: vol01 } : playbackSettings;
-                setAudioSettings(nextAudio);
-                if (vol01 !== undefined) setPlaybackSettings(nextPlayback);
-                deviceSync.broadcastPlaybackState({
-                  ...remotePlaybackState,
-                  audioSettings: nextAudio,
-                  playbackSettings: nextPlayback,
-                });
-              }}
-              onClose={() => {
-                setPlayerDetailMedia(null);
-                setIsPlayingLocally(false);
-                setIsScreenInStandby(false);
-                setActiveMedia(null);
-                setActiveEpisode(null);
-                refreshContinueWatching();
-              }}
-              onOpenDetail={(m) => setPlayerDetailMedia(m)}
-              isDetailOpen={Boolean(playerDetailMedia)}
-              onNextEpisode={handlePlayNextEpisode}
-              onPrevEpisode={handlePlayPrevEpisode}
-              hasNextEpisode={true}
-              onBroadcastState={handleBroadcastPlayerState}
-              remoteCommandNotification={remoteNotification}
-              onOpenAudioSettings={() => setIsAudioModalOpen(true)}
-            />
-          </Suspense>
-          {playerDetailMedia && (
-            <Suspense fallback={null}>
-              <div className="fixed inset-0 z-[120]">
-                <DetailModal
-                  media={playerDetailMedia}
-                  onClose={() => setPlayerDetailMedia(null)}
-                  onPlayLocal={(m, ep) => {
-                    const enrichedEp = ep
-                      ? {
-                          ...ep,
-                          seasonNumber:
-                            Number(
-                              ep.seasonNumber ??
-                                (ep as any).season ??
-                                (ep as any).season_number ??
-                                1
-                            ) || 1,
-                          episodeNumber:
-                            Number(
-                              ep.episodeNumber ??
-                                (ep as any).episode ??
-                                (ep as any).episode_number ??
-                                1
-                            ) || 1,
-                        }
-                      : undefined;
-                    setPlayerDetailMedia(null);
-                    handlePlayLocal(m, enrichedEp, 0, false);
-                  }}
-                  onCastToScreen={
-                    hasConnectedScreen && !preferLocalPlay
-                      ? (m, ep) => {
-                          const enrichedEp = ep
-                            ? {
-                                ...ep,
-                                seasonNumber:
-                                  Number(
-                                    ep.seasonNumber ??
-                                      (ep as any).season ??
-                                      (ep as any).season_number ??
-                                      1
-                                  ) || 1,
-                                episodeNumber:
-                                  Number(
-                                    ep.episodeNumber ??
-                                      (ep as any).episode ??
-                                      (ep as any).episode_number ??
-                                      1
-                                  ) || 1,
-                              }
-                            : undefined;
-                          setPlayerDetailMedia(null);
-                          handleCastMediaToScreen(m, enrichedEp);
-                        }
-                      : undefined
+                  key={
+                    activeMedia.category === 'live_tv'
+                      ? 'live-tv-player'
+                      : `${activeMedia.id}:${activeEpisode?.id ?? ''}`
                   }
-                  isMyList={myListIds.includes(playerDetailMedia.id) || Boolean(playerDetailMedia.tmdbId && myListIds.includes(String(playerDetailMedia.tmdbId)))}
-                  onToggleMyList={(mediaId) => {
-                    const adding = !myListIds.includes(mediaId);
-                    toggleMyList(mediaId, playerDetailMedia);
-                    triggerNotification(adding ? `Guardado en Mi lista: ${playerDetailMedia.title}` : 'Quitado de Mi lista');
+                  media={activeMedia}
+                  episode={activeEpisode}
+                  audioSettings={audioSettings}
+                  playbackSettings={playbackSettings}
+                  remoteCommandTrigger={lastRemoteCommand}
+                  initialTime={playerInitialTime}
+                  onSwitchLiveChannel={(channelMedia) => {
+                    handlePlayLocal(channelMedia);
                   }}
-                  connectedScreenName={connectedScreenName}
-                  allCatalog={MEDIA_CATALOG}
-                  onSelectSimilar={(similar) => {
+                  onBeforeAutoAdvance={handleBeforeAutoAdvance}
+                  onRequestEpisodeChange={(targetSeason, targetEpNum) => {
+                    advanceToSameSeriesEpisode(targetSeason, targetEpNum);
+                  }}
+                  onUpdateAudio={(newSettings) => {
+                    let vol01: number | undefined;
+                    if (typeof newSettings.volume === 'number' && Number.isFinite(newSettings.volume)) {
+                      vol01 = newSettings.volume > 1
+                        ? Math.max(0, Math.min(1, newSettings.volume / 100))
+                        : Math.max(0, Math.min(1, newSettings.volume));
+                      try { localStorage.setItem('cinecast_volume_v1', String(vol01)); } catch (_) { }
+                    }
+                    if (typeof newSettings.isMuted === 'boolean') {
+                      try { localStorage.setItem('cinecast_muted_v1', String(newSettings.isMuted)); } catch (_) { }
+                    }
+                    const nextAudio = {
+                      ...audioSettings,
+                      ...newSettings,
+                      ...(vol01 !== undefined ? { volume: Math.round(vol01 * 100) } : {}),
+                    };
+                    const nextPlayback =
+                      vol01 !== undefined ? { ...playbackSettings, volume: vol01 } : playbackSettings;
+                    setAudioSettings(nextAudio);
+                    if (vol01 !== undefined) setPlaybackSettings(nextPlayback);
+                    deviceSync.broadcastPlaybackState({
+                      ...remotePlaybackState,
+                      audioSettings: nextAudio,
+                      playbackSettings: nextPlayback,
+                    });
+                  }}
+                  onClose={() => {
                     setPlayerDetailMedia(null);
                     setIsPlayingLocally(false);
                     setIsScreenInStandby(false);
                     setActiveMedia(null);
                     setActiveEpisode(null);
                     refreshContinueWatching();
-                    navigate(buildTitleRoute(similar));
                   }}
+                  onOpenDetail={(m) => setPlayerDetailMedia(m)}
+                  isDetailOpen={Boolean(playerDetailMedia)}
+                  onNextEpisode={handlePlayNextEpisode}
+                  onPrevEpisode={handlePlayPrevEpisode}
+                  hasNextEpisode={true}
+                  onBroadcastState={handleBroadcastPlayerState}
+                  remoteCommandNotification={remoteNotification}
+                  onOpenAudioSettings={() => setIsAudioModalOpen(true)}
                 />
-              </div>
-            </Suspense>
-          )}
-        </div>
+              </Suspense>
+              {playerDetailMedia && (
+                <Suspense fallback={null}>
+                  <div className="fixed inset-0 z-[120]">
+                    <DetailModal
+                      media={playerDetailMedia}
+                      onClose={() => setPlayerDetailMedia(null)}
+                      onPlayLocal={(m, ep) => {
+                        const enrichedEp = ep
+                          ? {
+                            ...ep,
+                            seasonNumber:
+                              Number(
+                                ep.seasonNumber ??
+                                (ep as any).season ??
+                                (ep as any).season_number ??
+                                1
+                              ) || 1,
+                            episodeNumber:
+                              Number(
+                                ep.episodeNumber ??
+                                (ep as any).episode ??
+                                (ep as any).episode_number ??
+                                1
+                              ) || 1,
+                          }
+                          : undefined;
+                        setPlayerDetailMedia(null);
+                        handlePlayLocal(m, enrichedEp, 0, false);
+                      }}
+                      onCastToScreen={
+                        hasConnectedScreen && !preferLocalPlay
+                          ? (m, ep) => {
+                            const enrichedEp = ep
+                              ? {
+                                ...ep,
+                                seasonNumber:
+                                  Number(
+                                    ep.seasonNumber ??
+                                    (ep as any).season ??
+                                    (ep as any).season_number ??
+                                    1
+                                  ) || 1,
+                                episodeNumber:
+                                  Number(
+                                    ep.episodeNumber ??
+                                    (ep as any).episode ??
+                                    (ep as any).episode_number ??
+                                    1
+                                  ) || 1,
+                              }
+                              : undefined;
+                            setPlayerDetailMedia(null);
+                            handleCastMediaToScreen(m, enrichedEp);
+                          }
+                          : undefined
+                      }
+                      isMyList={myListIds.includes(playerDetailMedia.id) || Boolean(playerDetailMedia.tmdbId && myListIds.includes(String(playerDetailMedia.tmdbId)))}
+                      onToggleMyList={(mediaId) => {
+                        const adding = !myListIds.includes(mediaId);
+                        toggleMyList(mediaId, playerDetailMedia);
+                        triggerNotification(adding ? `Guardado en Mi lista: ${playerDetailMedia.title}` : 'Quitado de Mi lista');
+                      }}
+                      connectedScreenName={connectedScreenName}
+                      allCatalog={MEDIA_CATALOG}
+                      onSelectSimilar={(similar) => {
+                        setPlayerDetailMedia(null);
+                        setIsPlayingLocally(false);
+                        setIsScreenInStandby(false);
+                        setActiveMedia(null);
+                        setActiveEpisode(null);
+                        refreshContinueWatching();
+                        navigate(buildTitleRoute(similar));
+                      }}
+                    />
+                  </div>
+                </Suspense>
+              )}
+            </div>
           )}
           <div className={isLocalPlayerVisible ? 'hidden' : 'contents'}>
-        <AppShell
-          extraBottomPadding={deviceRole === 'remote'}
-          hasMiniRemote={deviceRole === 'remote' && location.pathname !== '/control'}
-          hasConnectedRemote={deviceRole !== 'remote' && hasConnectedRemote}
-          onOpenControl={() => setIsRemoteSheetOpen((p) => !p)}
-          isControlOpen={isRemoteSheetOpen}
-          preferLocalPlay={preferLocalPlay}
-          hasConnectedScreen={hasConnectedScreen}
-          onToggleQuickRole={togglePlayTarget}
-          onOpenGuestQr={() => setIsGuestModalOpen(true)}
-          bottomSlot={
-            deviceRole === 'remote' ? (
-              <>
-                <div className="hidden md:block">
-                  <RemoteControlDrawer
-                    playbackState={remotePlaybackState}
-                    currentMedia={remoteMediaItem}
-                    currentEpisode={remoteEpisodeItem}
-                    connectedScreenName={connectedScreenName}
-                    onSendCommand={sendRemoteCommand}
-                    onOpenAudioModal={() => setIsAudioModalOpen(true)}
-                    onOpenCastModal={() => navigate('/pantallas')}
-                    onOpenGuestModal={() => setIsGuestModalOpen(true)}
-                  />
-                </div>
-                {location.pathname !== '/control' && (
-                  <MiniRemote
-                    connectedScreenName={connectedScreenName}
-                    playbackState={remotePlaybackState}
-                    currentMedia={remoteMediaItem}
-                    onSendCommand={sendRemoteCommand}
-                    onNavigateToControl={() => setIsRemoteSheetOpen(true)}
-                    onNavigateToSettings={() => navigate('/ajustes')}
-                  />
-                )}
-              </>
-            ) : undefined
-          }
-        >
-          <Suspense fallback={<div className="w-full h-screen bg-black flex items-center justify-center text-white">Cargando...</div>}>
-            <Routes>
-              <Route
-                path="/"
-                element={
-                  <HomeView
-                    onSelectItem={handleSelectCard}
-                    onPlayItem={handlePlayCard}
-                    onCastItem={hasConnectedScreen && !preferLocalPlay ? handleCastCard : undefined}
-                  />
-                }
-              />
-              <Route
-                path="/explorar"
-                element={
-                  <ExploreView
-                    onSelectItem={handleSelectCard}
-                    onPlayItem={handlePlayCard}
-                    onCastItem={hasConnectedScreen && !preferLocalPlay ? handleCastCard : undefined}
-                  />
-                }
-              />
-              <Route
-                path="/buscar"
-                element={
-                  <SearchView
-                    onSelectItem={handleSelectCard}
-                    onPlayItem={handlePlayCard}
-                    onCastItem={hasConnectedScreen && !preferLocalPlay ? handleCastCard : undefined}
-                  />
-                }
-              />
-              <Route
-                path="/lista"
-                element={
-                  <MyListView
-                    onSelectItem={handleSelectCard}
-                    onPlayItem={handlePlayCard}
-                    onCastItem={hasConnectedScreen && !preferLocalPlay ? handleCastCard : undefined}
-                  />
-                }
-              />
-              <Route path="/titulo/:type/:id" element={<TitleDetailRouteView />} />
-              <Route
-                path="/deportes"
-                element={
-                  <div className="p-4 sm:p-8 space-y-5">
-                    <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800/80 pb-3">
-                      <button
-                        type="button"
-                        onClick={() => navigate('/deportes')}
-                        className="min-h-[44px] px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-extrabold flex items-center gap-1.5 shadow"
-                      >
-                        <Trophy className="w-4 h-4" />
-                        <span>Agenda y Partidos</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => navigate('/canales')}
-                        className="min-h-[44px] px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold text-zinc-200 hover:text-white flex items-center gap-1.5 transition"
-                      >
-                        <Tv className="w-4 h-4 text-red-400" />
-                        <span>Canales en vivo (TV & Fútbol)</span>
-                      </button>
+            <AppShell
+              extraBottomPadding={deviceRole === 'remote'}
+              hasMiniRemote={deviceRole === 'remote' && location.pathname !== '/control'}
+              hasConnectedRemote={deviceRole !== 'remote' && hasConnectedRemote}
+              onOpenControl={() => setIsRemoteSheetOpen((p) => !p)}
+              isControlOpen={isRemoteSheetOpen}
+              preferLocalPlay={preferLocalPlay}
+              hasConnectedScreen={hasConnectedScreen}
+              onToggleQuickRole={togglePlayTarget}
+              onOpenGuestQr={() => setIsGuestModalOpen(true)}
+              bottomSlot={
+                deviceRole === 'remote' ? (
+                  <>
+                    <div className="hidden md:block">
+                      <RemoteControlDrawer
+                        playbackState={remotePlaybackState}
+                        currentMedia={remoteMediaItem}
+                        currentEpisode={remoteEpisodeItem}
+                        connectedScreenName={connectedScreenName}
+                        onSendCommand={sendRemoteCommand}
+                        onOpenAudioModal={() => setIsAudioModalOpen(true)}
+                        onOpenCastModal={() => navigate('/pantallas')}
+                        onOpenGuestModal={() => setIsGuestModalOpen(true)}
+                      />
                     </div>
-                    <SportsMatchesTab
-                      preferLocalPlay={preferLocalPlay}
-                      onTogglePlayTarget={togglePlayTarget}
-                      onPlayChannel={(mediaItem) => {
-                        if (!preferLocalPlay) {
-                          handleCastMediaToScreen(mediaItem);
-                        } else {
-                          handlePlayLocal(mediaItem, undefined, 0, true);
-                        }
-                      }}
-                      onCastChannel={(mediaItem) => handleCastMediaToScreen(mediaItem)}
-                    />
-                  </div>
-                }
-              />
-              <Route
-                path="/partidos"
-                element={<Navigate to="/deportes" replace />}
-              />
-              <Route
-                path="/canales"
-                element={
-                  <div className="p-4 sm:p-8 space-y-5">
-                    <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800/80 pb-3">
-                      <button
-                        type="button"
-                        onClick={() => navigate('/deportes')}
-                        className="min-h-[44px] px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold text-zinc-200 hover:text-white flex items-center gap-1.5 transition"
-                      >
-                        <Trophy className="w-4 h-4 text-amber-400" />
-                        <span>Agenda y Partidos</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => navigate('/canales')}
-                        className="min-h-[44px] px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-extrabold flex items-center gap-1.5 shadow"
-                      >
-                        <Tv className="w-4 h-4" />
-                        <span>Canales en vivo (TV & Fútbol)</span>
-                      </button>
-                    </div>
-                    <SportsLiveGrid
-                      preferLocalPlay={preferLocalPlay}
-                      showCastButton={hasConnectedScreen && !preferLocalPlay}
-                      onPlayChannel={(mediaItem) => handlePlayLocal(mediaItem, undefined, 0, true)}
-                      onCastChannel={(mediaItem) => handleCastMediaToScreen(mediaItem)}
-                      connectedScreenName={connectedScreenName}
-                    />
-                  </div>
-                }
-              />
-              <Route path="/musica" element={<SpotifyView />} />
-              <Route path="/youtube" element={<YouTubeView />} />
-              <Route
-                path="/ajustes"
-                element={<SettingsView onSwitchToClassic={onSwitchToClassic} />}
-              />
-              <Route path="/control" element={<ControlView />} />
-              <Route path="/pantallas" element={<ScreensManagerView />} />
-            </Routes>
-          </Suspense>
-        </AppShell>
+                    {location.pathname !== '/control' && (
+                      <MiniRemote
+                        connectedScreenName={connectedScreenName}
+                        playbackState={remotePlaybackState}
+                        currentMedia={remoteMediaItem}
+                        onSendCommand={sendRemoteCommand}
+                        onNavigateToControl={() => setIsRemoteSheetOpen(true)}
+                        onNavigateToSettings={() => navigate('/ajustes')}
+                      />
+                    )}
+                  </>
+                ) : undefined
+              }
+            >
+              <Suspense fallback={<div className="w-full h-screen bg-black flex items-center justify-center text-white">Cargando...</div>}>
+                <Routes>
+                  <Route
+                    path="/"
+                    element={
+                      <HomeView
+                        onSelectItem={handleSelectCard}
+                        onPlayItem={handlePlayCard}
+                        onCastItem={hasConnectedScreen && !preferLocalPlay ? handleCastCard : undefined}
+                      />
+                    }
+                  />
+                  <Route
+                    path="/explorar"
+                    element={
+                      <ExploreView
+                        onSelectItem={handleSelectCard}
+                        onPlayItem={handlePlayCard}
+                        onCastItem={hasConnectedScreen && !preferLocalPlay ? handleCastCard : undefined}
+                      />
+                    }
+                  />
+                  <Route
+                    path="/buscar"
+                    element={
+                      <SearchView
+                        onSelectItem={handleSelectCard}
+                        onPlayItem={handlePlayCard}
+                        onCastItem={hasConnectedScreen && !preferLocalPlay ? handleCastCard : undefined}
+                      />
+                    }
+                  />
+                  <Route
+                    path="/lista"
+                    element={
+                      <MyListView
+                        onSelectItem={handleSelectCard}
+                        onPlayItem={handlePlayCard}
+                        onCastItem={hasConnectedScreen && !preferLocalPlay ? handleCastCard : undefined}
+                      />
+                    }
+                  />
+                  <Route path="/titulo/:type/:id" element={<TitleDetailRouteView />} />
+                  <Route
+                    path="/deportes"
+                    element={
+                      <div className="p-4 sm:p-8 space-y-5">
+                        <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800/80 pb-3">
+                          <button
+                            type="button"
+                            onClick={() => navigate('/deportes')}
+                            className="min-h-[44px] px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-extrabold flex items-center gap-1.5 shadow"
+                          >
+                            <Trophy className="w-4 h-4" />
+                            <span>Agenda y Partidos</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => navigate('/canales')}
+                            className="min-h-[44px] px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold text-zinc-200 hover:text-white flex items-center gap-1.5 transition"
+                          >
+                            <Tv className="w-4 h-4 text-red-400" />
+                            <span>Canales en vivo (TV & Fútbol)</span>
+                          </button>
+                        </div>
+                        <SportsMatchesTab
+                          preferLocalPlay={preferLocalPlay}
+                          onTogglePlayTarget={togglePlayTarget}
+                          onPlayChannel={(mediaItem) => {
+                            if (!preferLocalPlay) {
+                              handleCastMediaToScreen(mediaItem);
+                            } else {
+                              handlePlayLocal(mediaItem, undefined, 0, true);
+                            }
+                          }}
+                          onCastChannel={(mediaItem) => handleCastMediaToScreen(mediaItem)}
+                        />
+                      </div>
+                    }
+                  />
+                  <Route
+                    path="/partidos"
+                    element={<Navigate to="/deportes" replace />}
+                  />
+                  <Route
+                    path="/canales"
+                    element={
+                      <div className="p-4 sm:p-8 space-y-5">
+                        <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800/80 pb-3">
+                          <button
+                            type="button"
+                            onClick={() => navigate('/deportes')}
+                            className="min-h-[44px] px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold text-zinc-200 hover:text-white flex items-center gap-1.5 transition"
+                          >
+                            <Trophy className="w-4 h-4 text-amber-400" />
+                            <span>Agenda y Partidos</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => navigate('/canales')}
+                            className="min-h-[44px] px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-extrabold flex items-center gap-1.5 shadow"
+                          >
+                            <Tv className="w-4 h-4" />
+                            <span>Canales en vivo (TV & Fútbol)</span>
+                          </button>
+                        </div>
+                        <SportsLiveGrid
+                          preferLocalPlay={preferLocalPlay}
+                          showCastButton={hasConnectedScreen && !preferLocalPlay}
+                          onPlayChannel={(mediaItem) => handlePlayLocal(mediaItem, undefined, 0, true)}
+                          onCastChannel={(mediaItem) => handleCastMediaToScreen(mediaItem)}
+                          connectedScreenName={connectedScreenName}
+                        />
+                      </div>
+                    }
+                  />
+                  <Route path="/musica" element={<SpotifyView />} />
+                  <Route path="/youtube" element={<YouTubeView />} />
+                  <Route
+                    path="/ajustes"
+                    element={<SettingsView onSwitchToClassic={onSwitchToClassic} />}
+                  />
+                  <Route path="/control" element={<ControlView />} />
+                  <Route path="/pantallas" element={<ScreensManagerView />} />
+                </Routes>
+              </Suspense>
+            </AppShell>
           </div>
         </>
       )}
@@ -3042,7 +3045,7 @@ export const NewApp: React.FC<NewAppProps> = ({ onDisableV2 }) => {
     return () => {
       try {
         localStorage.setItem('cinecast_ui_v2', '0');
-      } catch (_) {}
+      } catch (_) { }
       onDisableV2();
     };
   }, [onDisableV2]);

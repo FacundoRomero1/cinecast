@@ -65,8 +65,38 @@ export function isAdminOnly(method: string, path: string): boolean {
 interface CacheEntry {
   allowed: boolean;
   isAdmin: boolean;
+  username: string;
   reason: string;
   until: number;
+}
+
+function fnv1a32Hex(input: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+function expectedAccountScopePrefix(username: string): string {
+  const norm = String(username || '').trim().toLowerCase();
+  const slug =
+    norm
+      .replace(/[^a-z0-9-]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_|_$/g, '')
+      .slice(0, 24) || 'u';
+  return `acct_${slug}_${fnv1a32Hex(norm)}_p`;
+}
+
+function isAccountScopedHistoryRequest(req: Request): boolean {
+  const p = req.path;
+  if (p !== '/api/watch-history' && !p.startsWith('/api/watch-history/') && p !== '/api/my-list') {
+    return false;
+  }
+  const scope = typeof req.query.scope === 'string' ? req.query.scope.trim().toLowerCase() : '';
+  return scope.startsWith('acct_');
 }
 
 export interface LicenseGuardOptions {
@@ -88,16 +118,22 @@ export function createLicenseGuard(options: LicenseGuardOptions) {
         headers: { Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
       });
-      if (res.status === 401) return { allowed: false, isAdmin: false, reason: 'SESSION_REVOKED', until: now + DENIED_TTL_MS };
+      if (res.status === 401) return { allowed: false, isAdmin: false, username: '', reason: 'SESSION_REVOKED', until: now + DENIED_TTL_MS };
       if (!res.ok) throw new Error(`status ${res.status}`);
-      const data = (await res.json()) as { allowed?: boolean; reason?: string; isAdmin?: boolean };
+      const data = (await res.json()) as { allowed?: boolean; reason?: string; isAdmin?: boolean; username?: string };
       return data.allowed
-        ? { allowed: true, isAdmin: data.isAdmin === true, reason: 'ACTIVE', until: now + ALLOWED_TTL_MS }
-        : { allowed: false, isAdmin: false, reason: String(data.reason || 'DENIED'), until: now + DENIED_TTL_MS };
+        ? {
+            allowed: true,
+            isAdmin: data.isAdmin === true,
+            username: String(data.username || '').trim().toLowerCase(),
+            reason: 'ACTIVE',
+            until: now + ALLOWED_TTL_MS,
+          }
+        : { allowed: false, isAdmin: false, username: '', reason: String(data.reason || 'DENIED'), until: now + DENIED_TTL_MS };
     } catch (err) {
       console.warn('[licencias] El panel no respondió; se permite el acceso temporalmente:', (err as Error).message);
       // Sin confirmación del panel se deja ver contenido, pero nunca se otorga permiso de admin.
-      return { allowed: true, isAdmin: false, reason: 'UNVERIFIED', until: now + UNREACHABLE_TTL_MS };
+      return { allowed: true, isAdmin: false, username: '', reason: 'UNVERIFIED', until: now + UNREACHABLE_TTL_MS };
     } finally {
       inflight.delete(key);
     }
@@ -106,7 +142,8 @@ export function createLicenseGuard(options: LicenseGuardOptions) {
   return async function licenseGuard(req: Request, res: Response, next: NextFunction) {
     // Montado sin prefijo en la app, así que req.path es la ruta completa (/api/...).
     const adminOnly = isAdminOnly(req.method, req.path);
-    if (req.method === 'OPTIONS' || (!adminOnly && !isProtectedPath(req.path))) {
+    const accountScopedHistory = isAccountScopedHistoryRequest(req);
+    if (req.method === 'OPTIONS' || (!adminOnly && !accountScopedHistory && !isProtectedPath(req.path))) {
       return next();
     }
     const token = String(req.get(LICENSE_HEADER) || '').trim();
@@ -132,6 +169,12 @@ export function createLicenseGuard(options: LicenseGuardOptions) {
     }
     if (adminOnly && !entry.isAdmin) {
       return res.status(403).json({ error: 'ADMIN_ONLY', message: 'Solo el administrador puede hacer esto.' });
+    }
+    if (accountScopedHistory && entry.username) {
+      const reqScope = String(req.query.scope || '').trim().toLowerCase();
+      if (!reqScope.startsWith(expectedAccountScopePrefix(entry.username))) {
+        return res.status(403).json({ error: 'SCOPE_MISMATCH', message: 'No podés acceder al historial de otra cuenta.' });
+      }
     }
     next();
   };

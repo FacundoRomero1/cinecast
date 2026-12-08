@@ -9,6 +9,12 @@ import { generateServersForMedia, refreshProviderHealth } from '../services/embe
 import { watchHistoryService, WatchProgressItem } from '../services/watchHistoryService';
 import { subscribeBackendState } from '../services/apiOrigin';
 import {
+  buildHistoryQueryParams,
+  getProfileStorageScope,
+  getScopedLocalKey,
+  migrateLegacyProfileStorageOnce,
+} from '../license/profileScope';
+import {
   AudioSettings,
   DeviceInfo,
   DeviceType,
@@ -196,33 +202,39 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [isAudioModalOpen, setIsAudioModalOpen] = useState<boolean>(false);
   const [isGuestModalOpen, setIsGuestModalOpen] = useState<boolean>(false);
 
-  // Mi lista: almacena snapshots completos (para títulos de TMDB/búsqueda) + sincroniza con /api/my-list
-  const [myListItems, setMyListItems] = useState<any[]>(() => {
+  // Mi lista: almacena snapshots completos aislados por cuenta+perfil + sincroniza con /api/my-list
+  const readScopedMyList = useCallback((): { items: any[]; ids: string[] } => {
     try {
-      const savedV2 = localStorage.getItem('cinecast_my_list_v2');
+      migrateLegacyProfileStorageOnce([
+        'cinecast_watch_progress_v2',
+        'cinecast_my_list_v2',
+        'cinecast_my_list',
+      ]);
+      const v2Key = getScopedLocalKey('cinecast_my_list_v2');
+      const v1Key = getScopedLocalKey('cinecast_my_list');
+      const savedV2 = localStorage.getItem(v2Key);
       if (savedV2) {
         const parsed = JSON.parse(savedV2);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch (_) {}
-    return [];
-  });
-
-  const [myListIds, setMyListIds] = useState<string[]>(() => {
-    try {
-      const savedV2 = localStorage.getItem('cinecast_my_list_v2');
-      if (savedV2) {
-        const parsed = JSON.parse(savedV2);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map((x: any) => String(x?.id || '')).filter(Boolean);
+        if (Array.isArray(parsed)) {
+          return {
+            items: parsed,
+            ids: parsed.map((x: any) => String(x?.id || '')).filter(Boolean),
+          };
         }
       }
-      const saved = localStorage.getItem('cinecast_my_list');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+      const savedV1 = localStorage.getItem(v1Key);
+      if (savedV1) {
+        const parsedIds = JSON.parse(savedV1);
+        if (Array.isArray(parsedIds)) {
+          return { items: [], ids: parsedIds.map((x: any) => String(x || '')).filter(Boolean) };
+        }
+      }
+    } catch (_) {}
+    return { items: [], ids: [] };
+  }, []);
+
+  const [myListItems, setMyListItems] = useState<any[]>(() => readScopedMyList().items);
+  const [myListIds, setMyListIds] = useState<string[]>(() => readScopedMyList().ids);
 
   // COPIA de App.tsx L152-154; borrar al eliminar la UI clásica
   // Screen Standby / Sleep state (always false on start so movie catalog is immediately visible)
@@ -340,16 +352,20 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (_) { }
   }, [isPlayingLocally, deviceRole]);
 
-  // Sincronización de "Mi lista" con el servidor central (/api/my-list)
+  // Sincronización de "Mi lista" con el servidor central (/api/my-list), aislada por cuenta+perfil
   useEffect(() => {
     const syncMyListFromServer = () => {
-      const r = typeof localStorage !== 'undefined' ? (localStorage.getItem('cinecast_room_id') || '').trim() : '';
-      const roomQs = r ? `?room=${encodeURIComponent(r)}` : '';
-      fetch(`/api/my-list${roomQs}`)
+      const scopeBefore = getProfileStorageScope();
+      const v2Key = getScopedLocalKey('cinecast_my_list_v2');
+      const v1Key = getScopedLocalKey('cinecast_my_list');
+      const qs = buildHistoryQueryParams();
+      fetch(`/api/my-list${qs}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
+          if (getProfileStorageScope() !== scopeBefore) return;
           if (!data || !Array.isArray(data.items) || data.items.length === 0) return;
           setMyListItems((prev) => {
+            if (getProfileStorageScope() !== scopeBefore) return prev;
             const byId = new Map<string, any>();
             for (const it of data.items) {
               if (it && it.id) byId.set(String(it.id), it);
@@ -359,8 +375,8 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             }
             const merged = Array.from(byId.values());
             try {
-              localStorage.setItem('cinecast_my_list_v2', JSON.stringify(merged));
-              localStorage.setItem('cinecast_my_list', JSON.stringify(merged.map((x) => String(x.id))));
+              localStorage.setItem(v2Key, JSON.stringify(merged));
+              localStorage.setItem(v1Key, JSON.stringify(merged.map((x) => String(x.id))));
             } catch (_) {}
             setMyListIds(merged.map((x) => String(x.id)));
             return merged;
@@ -375,19 +391,46 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         syncMyListFromServer();
       }
     });
+    const unsubRemoteList = deviceSync.onMyList((items, msgScope) => {
+      const myScope = getProfileStorageScope();
+      if (msgScope && msgScope !== myScope) return;
+      if (!msgScope && myScope) return;
+      const v2Key = getScopedLocalKey('cinecast_my_list_v2');
+      const v1Key = getScopedLocalKey('cinecast_my_list');
+      try {
+        localStorage.setItem(v2Key, JSON.stringify(items));
+        localStorage.setItem(v1Key, JSON.stringify(items.map((x: any) => String(x?.id || '')).filter(Boolean)));
+      } catch (_) {}
+      setMyListItems(items);
+      setMyListIds(items.map((x: any) => String(x?.id || '')).filter(Boolean));
+    });
+    const onScopeSwitch = () => {
+      const next = readScopedMyList();
+      setMyListItems(next.items);
+      setMyListIds(next.ids);
+      syncMyListFromServer();
+    };
+    window.addEventListener('cinecast:profile-changed', onScopeSwitch);
+    window.addEventListener('cinecast:license-logout', onScopeSwitch);
     return () => {
       unsubBackendList();
+      unsubRemoteList();
+      window.removeEventListener('cinecast:profile-changed', onScopeSwitch);
+      window.removeEventListener('cinecast:license-logout', onScopeSwitch);
     };
-  }, []);
+  }, [readScopedMyList]);
 
-  // TAREA 5: Sincronización central de "Continuar Viendo" entre PC y Celular
+  // TAREA 5: Sincronización central de "Continuar Viendo" aislada por cuenta+perfil
   useEffect(() => {
     watchHistoryService.syncWithServer().then(() => {
       refreshContinueWatching();
     });
 
     const unsubLocal = watchHistoryService.onUpdate(refreshContinueWatching);
-    const unsubRemote = deviceSync.onWatchHistory(() => {
+    const unsubRemote = deviceSync.onWatchHistory((_items, msgScope) => {
+      const myScope = getProfileStorageScope();
+      if (msgScope && msgScope !== myScope) return;
+      if (!msgScope && myScope) return;
       watchHistoryService.syncWithServer().then(refreshContinueWatching);
     });
     const unsubBackend = subscribeBackendState((st) => {
@@ -395,11 +438,19 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         watchHistoryService.syncWithServer().then(refreshContinueWatching);
       }
     });
+    const onScopeSwitch = () => {
+      refreshContinueWatching();
+      watchHistoryService.syncWithServer().then(refreshContinueWatching);
+    };
+    window.addEventListener('cinecast:profile-changed', onScopeSwitch);
+    window.addEventListener('cinecast:license-logout', onScopeSwitch);
 
     return () => {
       unsubLocal();
       unsubRemote();
       unsubBackend();
+      window.removeEventListener('cinecast:profile-changed', onScopeSwitch);
+      window.removeEventListener('cinecast:license-logout', onScopeSwitch);
     };
   }, [refreshContinueWatching]);
 
@@ -733,13 +784,12 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const nextIds = nextItems.map((x) => String(x.id));
       setMyListIds(nextIds);
       try {
-        localStorage.setItem('cinecast_my_list_v2', JSON.stringify(nextItems));
-        localStorage.setItem('cinecast_my_list', JSON.stringify(nextIds));
+        localStorage.setItem(getScopedLocalKey('cinecast_my_list_v2'), JSON.stringify(nextItems));
+        localStorage.setItem(getScopedLocalKey('cinecast_my_list'), JSON.stringify(nextIds));
       } catch (_) {}
 
-      const r = typeof localStorage !== 'undefined' ? (localStorage.getItem('cinecast_room_id') || '').trim() : '';
-      const roomQs = r ? `?room=${encodeURIComponent(r)}` : '';
-      fetch(`/api/my-list${roomQs}`, {
+      const qs = buildHistoryQueryParams();
+      fetch(`/api/my-list${qs}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ items: nextItems }),

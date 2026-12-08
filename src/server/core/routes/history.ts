@@ -69,9 +69,20 @@ export function createHistoryRouter(options: HistoryOptions = {}): Router {
     return /^[a-z0-9_-]{3,40}$/.test(s) ? s : '';
   }
 
-  function getWatchHistoryFilePath(room?: string): string {
-    const safeRoom = sanitizeRoom(room);
-    const filename = safeRoom ? `watch_history_${safeRoom}.json` : 'watch_history.json';
+  function sanitizeScope(raw: unknown): string {
+    const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    return /^[a-z0-9_-]{3,80}$/.test(s) ? s : '';
+  }
+
+  function resolveStorageKey(req: { query: Record<string, unknown> }): { room: string; scope: string; storageKey: string } {
+    const room = sanitizeRoom(req.query.room);
+    const scope = sanitizeScope(req.query.scope);
+    return { room, scope, storageKey: scope || room };
+  }
+
+  function getWatchHistoryFilePath(storageKey?: string): string {
+    const safeKey = sanitizeScope(storageKey);
+    const filename = safeKey ? `watch_history_${safeKey}.json` : 'watch_history.json';
     const envDataDir = process.env.CINECAST_DATA_DIR?.trim();
     if (envDataDir) {
       const d = path.resolve(envDataDir);
@@ -135,24 +146,24 @@ export function createHistoryRouter(options: HistoryOptions = {}): Router {
   }
 
   router.get('/watch-history', (req, res) => {
-    const room = sanitizeRoom(req.query.room);
-    res.json({ items: loadWatchHistoryFromDisk(room) });
+    const { storageKey } = resolveStorageKey(req);
+    res.json({ items: loadWatchHistoryFromDisk(storageKey) });
   });
 
   router.delete('/watch-history/:id', (req, res) => {
     try {
-      const room = sanitizeRoom(req.query.room);
+      const { room, scope, storageKey } = resolveStorageKey(req);
       const targetId = decodeURIComponent(String(req.params.id || '')).trim();
       if (!targetId) {
         res.json({ ok: false });
         return;
       }
-      const current = loadWatchHistoryFromDisk(room);
+      const current = loadWatchHistoryFromDisk(storageKey);
       const filtered = current.filter(
         (it) => it.id !== targetId && it.mediaId !== targetId && getCanonicalSeriesKey(it) !== targetId
       );
-      saveWatchHistoryToDisk(filtered, room);
-      const wsMsg = JSON.stringify({ type: 'watchHistoryUpdated', items: filtered });
+      saveWatchHistoryToDisk(filtered, storageKey);
+      const wsMsg = JSON.stringify({ type: 'watchHistoryUpdated', scope: scope || undefined, items: filtered });
       globalDevices.forEach((client) => {
         if (client.ws && client.ws.readyState === WebSocket.OPEN && (!room || client.roomId === room)) {
           try { client.ws.send(wsMsg); } catch (_) {}
@@ -164,16 +175,16 @@ export function createHistoryRouter(options: HistoryOptions = {}): Router {
     }
   });
 
-  // ── Mi Lista (persistida en disco y sincronizada por sala entre PC y celular) ──────
-  function getMyListFilePath(room?: string): string {
-    const safeRoom = sanitizeRoom(room);
+  // ── Mi Lista (persistida en disco y aislada por cuenta+perfil o sala) ──────
+  function getMyListFilePath(storageKey?: string): string {
+    const safeKey = sanitizeScope(storageKey);
     const histPath = getWatchHistoryFilePath();
-    return path.join(path.dirname(histPath), safeRoom ? `my_list_${safeRoom}.json` : 'my_list.json');
+    return path.join(path.dirname(histPath), safeKey ? `my_list_${safeKey}.json` : 'my_list.json');
   }
 
-  function loadMyListFromDisk(room?: string): any[] {
+  function loadMyListFromDisk(storageKey?: string): any[] {
     try {
-      const fp = getMyListFilePath(room);
+      const fp = getMyListFilePath(storageKey);
       if (fs.existsSync(fp)) {
         const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
         if (Array.isArray(parsed)) return parsed;
@@ -182,9 +193,9 @@ export function createHistoryRouter(options: HistoryOptions = {}): Router {
     return [];
   }
 
-  function saveMyListToDisk(items: any[], room?: string): boolean {
+  function saveMyListToDisk(items: any[], storageKey?: string): boolean {
     try {
-      const fp = getMyListFilePath(room);
+      const fp = getMyListFilePath(storageKey);
       fs.writeFileSync(fp, JSON.stringify((items || []).slice(0, 200)), 'utf8');
       return true;
     } catch (_) {
@@ -193,13 +204,13 @@ export function createHistoryRouter(options: HistoryOptions = {}): Router {
   }
 
   router.get('/my-list', (req, res) => {
-    const room = sanitizeRoom(req.query.room);
-    res.json({ items: loadMyListFromDisk(room) });
+    const { storageKey } = resolveStorageKey(req);
+    res.json({ items: loadMyListFromDisk(storageKey) });
   });
 
   router.post('/my-list', (req, res) => {
     try {
-      const room = sanitizeRoom(req.query.room);
+      const { room, scope, storageKey } = resolveStorageKey(req);
       const body = req.body as { items?: unknown } | undefined;
       if (!body || !Array.isArray(body.items)) {
         res.status(400).json({ ok: false, error: 'items array required' });
@@ -215,8 +226,8 @@ export function createHistoryRouter(options: HistoryOptions = {}): Router {
         seen.add(id);
         cleaned.push(it);
       }
-      saveMyListToDisk(cleaned, room);
-      const wsMsg = JSON.stringify({ type: 'myListUpdated', items: cleaned });
+      saveMyListToDisk(cleaned, storageKey);
+      const wsMsg = JSON.stringify({ type: 'myListUpdated', scope: scope || undefined, items: cleaned });
       globalDevices.forEach((client) => {
         if (client.ws && client.ws.readyState === WebSocket.OPEN && (!room || client.roomId === room)) {
           try { client.ws.send(wsMsg); } catch (_) {}
@@ -229,7 +240,7 @@ export function createHistoryRouter(options: HistoryOptions = {}): Router {
   });
 
   router.post('/watch-history', (req, res) => {
-    const room = sanitizeRoom(req.query.room);
+    const { room, scope, storageKey } = resolveStorageKey(req);
     const body = req.body as { items?: unknown; id?: string } | undefined;
     const incoming: unknown[] = Array.isArray(body?.items)
       ? body.items
@@ -241,7 +252,7 @@ export function createHistoryRouter(options: HistoryOptions = {}): Router {
       return;
     }
 
-    const current = loadWatchHistoryFromDisk(room);
+    const current = loadWatchHistoryFromDisk(storageKey);
     const map = new Map<string, WatchHistoryItem>();
     for (const it of current) {
       if (it && it.id) {
@@ -263,10 +274,10 @@ export function createHistoryRouter(options: HistoryOptions = {}): Router {
       .sort((a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0))
       .slice(0, 50);
 
-    saveWatchHistoryToDisk(merged, room);
+    saveWatchHistoryToDisk(merged, storageKey);
 
-    // Broadcast WebSocket solo a dispositivos de la misma sala
-    const wsMsg = JSON.stringify({ type: 'watchHistoryUpdated', items: merged });
+    // Broadcast WebSocket solo a dispositivos de la misma sala (etiquetado con scope para no mezclar perfiles)
+    const wsMsg = JSON.stringify({ type: 'watchHistoryUpdated', scope: scope || undefined, items: merged });
     globalDevices.forEach((client) => {
       if (client.ws && client.ws.readyState === WebSocket.OPEN && (!room || client.roomId === room)) {
         try {

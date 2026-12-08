@@ -85,7 +85,8 @@ export class DeviceSyncService {
   private stateListeners: Set<StateSyncHandler> = new Set();
   private devicesListeners: Set<DevicesUpdateHandler> = new Set();
   private remoteConnectedListeners: Set<(deviceName: string) => void> = new Set();
-  private watchHistoryListeners: Set<(items: any[]) => void> = new Set();
+  private watchHistoryListeners: Set<(items: any[], scope?: string) => void> = new Set();
+  private myListListeners: Set<(items: any[], scope?: string) => void> = new Set();
   private connectionStatusListeners: Set<(info: ConnectionStatusInfo) => void> = new Set();
   private connectionEventListeners: Set<(events: ConnectionEventEntry[]) => void> = new Set();
   private connectionEvents: ConnectionEventEntry[] = [];
@@ -1574,9 +1575,17 @@ export class DeviceSyncService {
       }
       this.notifyConnectionStatus();
     } else if (msg.type === 'watchHistoryUpdated' && Array.isArray(msg.items)) {
+      const msgScope = typeof msg.scope === 'string' ? msg.scope : undefined;
       this.watchHistoryListeners.forEach((fn) => {
         try {
-          fn(msg.items);
+          fn(msg.items, msgScope);
+        } catch (_) {}
+      });
+    } else if (msg.type === 'myListUpdated' && Array.isArray(msg.items)) {
+      const msgScope = typeof msg.scope === 'string' ? msg.scope : undefined;
+      this.myListListeners.forEach((fn) => {
+        try {
+          fn(msg.items, msgScope);
         } catch (_) {}
       });
     } else if (msg.type === 'resolve') {
@@ -1886,10 +1895,17 @@ export class DeviceSyncService {
     };
   }
 
-  public onWatchHistory(handler: (items: any[]) => void) {
+  public onWatchHistory(handler: (items: any[], scope?: string) => void) {
     this.watchHistoryListeners.add(handler);
     return () => {
       this.watchHistoryListeners.delete(handler);
+    };
+  }
+
+  public onMyList(handler: (items: any[], scope?: string) => void) {
+    this.myListListeners.add(handler);
+    return () => {
+      this.myListListeners.delete(handler);
     };
   }
 
