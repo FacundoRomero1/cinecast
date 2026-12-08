@@ -1,5 +1,7 @@
 // Capa de base de datos: Postgres (Neon) en producción, PGlite (Postgres embebido) en local.
 // Ambas exponen query(sql, params) -> { rows }, así que el resto del código no distingue.
+import fs from 'node:fs';
+import path from 'node:path';
 import pg from 'pg';
 
 const DATE_OID = 1082;
@@ -120,6 +122,9 @@ export async function initDb() {
       throw new Error('Falta DATABASE_URL (y PGlite no está instalado para modo local).');
     }
     const dir = process.env.PGLITE_DIR || './.data/pglite';
+    if (dir !== 'memory') {
+      fs.mkdirSync(path.dirname(path.resolve(dir)), { recursive: true });
+    }
     const db = new PGlite(dir === 'memory' ? undefined : dir, {
       parsers: { [DATE_OID]: (v) => v },
     });
