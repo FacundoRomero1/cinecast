@@ -140,8 +140,13 @@ async function loadAccounts() {
   renderTable();
 }
 
+function matches(a, state) {
+  return state === 'ACTIVE' ? a.state === 'ACTIVE' || a.state === 'EXPIRING' : a.state === state;
+}
+
 function renderStats() {
-  const count = (s) => accounts.filter((a) => a.state === s).length;
+  // "Activas" = todas las que pueden usar la app (incluye las que vencen pronto).
+  const count = (s) => accounts.filter((a) => matches(a, s)).length;
   const cards = [
     [null, accounts.length, 'Cuentas'],
     ['ACTIVE', count('ACTIVE'), 'Activas'],
@@ -169,7 +174,7 @@ function renderStats() {
 }
 
 function renderTable() {
-  const rows = accounts.filter((a) => !filter || a.state === filter);
+  const rows = accounts.filter((a) => !filter || matches(a, filter));
   $('#empty').classList.toggle('hidden', accounts.length > 0);
   $('#accounts-body').replaceChildren(
     ...rows.map((a) =>
