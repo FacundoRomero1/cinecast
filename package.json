@@ -43,6 +43,7 @@
       "package.json"
     ],
     "win": {
+      "icon": "electron/assets/icon.ico",
       "target": [
         "nsis",
         "dir"
@@ -53,7 +54,10 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "CineCast TV"
+      "shortcutName": "CineCast TV",
+      "installerIcon": "electron/assets/icon.ico",
+      "uninstallerIcon": "electron/assets/icon.ico",
+      "installerHeaderIcon": "electron/assets/icon.ico"
     }
   },
   "dependencies": {

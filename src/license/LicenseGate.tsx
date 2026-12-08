@@ -83,9 +83,9 @@ const AVATAR_COLORS = ['bg-red-600', 'bg-sky-600', 'bg-emerald-600', 'bg-amber-5
 
 const Screen: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <div className="min-h-screen bg-zinc-950 text-white flex flex-col items-center justify-center p-6 text-center">
-    <div className="flex items-center gap-2 mb-8 select-none">
-      <div className="w-9 h-9 rounded-xl bg-red-600 flex items-center justify-center font-black text-lg">C</div>
-      <span className="text-xl font-extrabold tracking-tight">CineCast</span>
+    <div className="flex items-center gap-2.5 mb-8 select-none">
+      <img src="./pwa-192x192.png" alt="CineCast" className="w-10 h-10 rounded-xl shadow-lg" />
+      <span className="text-2xl font-extrabold tracking-tight">CineCast</span>
     </div>
     {children}
   </div>

@@ -1175,6 +1175,7 @@ function createWindow() {
     minWidth: 1024,
     minHeight: 600,
     title: 'CineCast TV',
+    icon: path.join(__dirname, 'assets', 'icon.ico'),
     backgroundColor: '#09090b',
     autoHideMenuBar: true,
     webPreferences: {
@@ -1400,6 +1401,7 @@ function createPlayerWindow(url) {
   const playerWin = new BrowserWindow({
     width: 1280,
     height: 720,
+    icon: path.join(__dirname, 'assets', 'icon.ico'),
     webPreferences: {
       partition: 'persist:cinecast-session',
       nodeIntegration: false,

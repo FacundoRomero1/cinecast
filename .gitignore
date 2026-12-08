@@ -22,6 +22,11 @@ public/data/catalog.extended.json.tmp
 data/catalog.sqlite
 data/catalog.sqlite-*
 android/local.properties
+android/keystore.properties
+android/*.jks
+android/*.keystore
+android/app/*.jks
+android/app/*.keystore
 android/.gradle/
 android/build/
 android/app/build/

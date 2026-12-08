@@ -1,24 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="cineGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#e50914" />
-      <stop offset="100%" stop-color="#831010" />
-    </linearGradient>
-    <linearGradient id="glowGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.3" />
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    <radialGradient id="bgGlow" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#3a070b" />
+      <stop offset="60%" stop-color="#14090d" />
+      <stop offset="100%" stop-color="#0a0b0f" />
+    </radialGradient>
+    <linearGradient id="cRed" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#ff2e2e" />
+      <stop offset="50%" stop-color="#e50914" />
+      <stop offset="100%" stop-color="#b80710" />
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="128" fill="#09090b" />
-  <rect x="24" y="24" width="464" height="464" rx="104" fill="url(#cineGrad)" />
-  <path d="M120 160 C120 137.9 137.9 120 160 120 L352 120 C374.1 120 392 137.9 392 160 L392 300 C392 322.1 374.1 340 352 340 L160 340 C137.9 340 120 322.1 120 300 Z" fill="#09090b" opacity="0.95" />
-  <!-- TV Antenna / Stand -->
-  <path d="M224 340 L200 400 L312 400 L288 340 Z" fill="#ffffff" opacity="0.8" />
-  <rect x="180" y="396" width="152" height="16" rx="8" fill="#ffffff" />
-  <!-- Cast Waves inside TV -->
-  <path d="M160 290 A 24 24 0 0 1 184 314" stroke="#e50914" stroke-width="12" stroke-linecap="round" fill="none" />
-  <path d="M160 250 A 64 64 0 0 1 224 314" stroke="#e50914" stroke-width="12" stroke-linecap="round" fill="none" />
-  <path d="M160 210 A 104 104 0 0 1 264 314" stroke="#e50914" stroke-width="12" stroke-linecap="round" fill="none" />
-  <!-- Play Symbol inside Screen -->
-  <polygon points="280,180 340,225 280,270" fill="#ffffff" />
+  <rect width="512" height="512" rx="112" fill="url(#bgGlow)" />
+  <!-- Bold C ring -->
+  <path d="M352 178 A116 116 0 1 0 352 334" fill="none" stroke="url(#cRed)" stroke-width="56" stroke-linecap="butt" />
+  <!-- Cast signal arcs top-right -->
+  <path d="M316 112 A148 148 0 0 1 398 188" fill="none" stroke="#ff2626" stroke-width="20" stroke-linecap="butt" />
+  <path d="M326 74 A186 186 0 0 1 434 176" fill="none" stroke="#ff3333" stroke-width="20" stroke-linecap="butt" />
+  <!-- Crisp Play triangle -->
+  <path d="M236 206 Q236 194 247 200 L318 244 Q329 251 318 258 L247 302 Q236 308 236 296 Z" fill="#ffffff" />
 </svg>

@@ -1,7 +1,6 @@
 import {
   Bookmark,
   Compass,
-  Film,
   Gamepad2,
   Home,
   Music,
@@ -119,9 +118,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         className="hidden md:flex md:flex-col md:fixed md:inset-y-0 md:left-0 md:w-60 bg-zinc-950 border-r border-zinc-900 z-40 select-none"
       >
         <div className="h-16 px-6 flex items-center gap-2.5 border-b border-zinc-900">
-          <div className="w-8 h-8 rounded-lg bg-red-600 flex items-center justify-center shadow">
-            <Film className="w-4 h-4 text-white" />
-          </div>
+          <img src="./pwa-192x192.png" alt="CineCast" className="w-9 h-9 rounded-lg shadow" />
           <span className="font-display text-2xl tracking-wider text-white">CINECAST</span>
           {hasConnectedRemote && (
             <span
@@ -171,8 +168,8 @@ export const AppShell: React.FC<AppShellProps> = ({
               type="button"
               onClick={onOpenControl}
               className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${isControlOpen
-                  ? 'bg-zinc-800 text-white border border-zinc-700'
-                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
+                ? 'bg-zinc-800 text-white border border-zinc-700'
+                : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
                 }`}
             >
               <Gamepad2 className="w-5 h-5 shrink-0 text-red-500" />
@@ -207,9 +204,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           onClick={() => navigate('/')}
           className="flex items-center gap-2 min-h-[44px]"
         >
-          <div className="w-8 h-8 rounded-xl bg-red-600 flex items-center justify-center shadow">
-            <Film className="w-4 h-4 text-white" />
-          </div>
+          <img src="./pwa-192x192.png" alt="CineCast" className="w-9 h-9 rounded-xl shadow" />
           <span className="font-display text-xl tracking-wider text-white">CINECAST</span>
         </button>
 
@@ -223,8 +218,8 @@ export const AppShell: React.FC<AppShellProps> = ({
             >
               <span
                 className={`px-2.5 py-1.5 rounded-xl inline-flex items-center gap-1 transition-all duration-200 ${preferLocalPlay
-                    ? 'bg-emerald-600 text-white shadow'
-                    : 'text-zinc-400'
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-zinc-400'
                   }`}
               >
                 <Smartphone className="w-3.5 h-3.5" />
@@ -232,8 +227,8 @@ export const AppShell: React.FC<AppShellProps> = ({
               </span>
               <span
                 className={`px-2.5 py-1.5 rounded-xl inline-flex items-center gap-1 transition-all duration-200 ${!preferLocalPlay
-                    ? 'bg-red-600 text-white shadow'
-                    : 'text-zinc-400'
+                  ? 'bg-red-600 text-white shadow'
+                  : 'text-zinc-400'
                   }`}
               >
                 <Tv className="w-3.5 h-3.5" />
