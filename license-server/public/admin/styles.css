@@ -152,3 +152,4 @@ dialog::backdrop { background: rgba(0, 0, 0, .6); }
 .switch.on { color: var(--text); }
 .switch.on .knob { background: var(--ok); }
 .switch.on .knob::after { left: 17px; }
+.tag-admin { margin-left: 8px; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: #fbbf24; border: 1px solid #5a3d0a; background: #21180a; padding: 1px 6px; border-radius: 6px; vertical-align: middle; }

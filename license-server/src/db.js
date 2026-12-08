@@ -82,6 +82,8 @@ ALTER TABLE accounts ADD CONSTRAINT accounts_status_check CHECK (status IN ('act
 
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'payment';
 
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT false;
+
 INSERT INTO settings (key, value) VALUES ('registration_open', 'true') ON CONFLICT (key) DO NOTHING;
 INSERT INTO settings (key, value) VALUES ('referral_promo', 'true') ON CONFLICT (key) DO NOTHING;
 `;

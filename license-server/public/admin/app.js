@@ -217,7 +217,7 @@ function renderTable() {
         h(
           'td',
           {},
-          h('div', {}, a.displayName || a.username),
+          h('div', {}, a.displayName || a.username, a.isAdmin ? h('span', { class: 'tag-admin' }, 'Admin') : null),
           h(
             'div',
             { class: 'sub' },
@@ -305,6 +305,38 @@ function renderDetail({ account: a, devices, profiles, payments, referredBy, inv
           },
         },
         blocked ? 'Permitir acceso' : 'Bloquear acceso'
+      )
+    )
+  );
+
+  // --- Rol (admin: ve todas las opciones de Ajustes en la app)
+  const roleSec = h(
+    'section',
+    {},
+    h('h3', {}, 'Rol en la app'),
+    h(
+      'div',
+      { class: 'access-row' },
+      h(
+        'p',
+        { class: 'sub' },
+        a.isAdmin
+          ? 'Administrador: ve todas las opciones de Ajustes (diagnóstico, servidores, TMDB, reportes…).'
+          : 'Usuario: en Ajustes ve solo las opciones básicas.'
+      ),
+      h(
+        'button',
+        {
+          class: 'btn',
+          onclick: async () => {
+            if (!a.isAdmin && !confirm(`¿Hacer administrador a @${a.username}? Va a ver y poder cambiar la configuración avanzada.`)) return;
+            afterChange(
+              await run(() => api(`/accounts/${a.id}`, { method: 'PATCH', body: { isAdmin: !a.isAdmin } })),
+              a.isAdmin ? 'Ahora es usuario' : 'Ahora es administrador'
+            );
+          },
+        },
+        a.isAdmin ? 'Quitar admin' : 'Hacer admin'
       )
     )
   );
@@ -595,7 +627,7 @@ function renderDetail({ account: a, devices, profiles, payments, referredBy, inv
     )
   );
 
-  dlg.replaceChildren(head, access, payment, referralSec, devicesSec, profilesSec, dataSec, dangerSec);
+  dlg.replaceChildren(head, access, roleSec, payment, referralSec, devicesSec, profilesSec, dataSec, dangerSec);
 }
 
 // ---------------------------------------------------------------- Nueva cuenta

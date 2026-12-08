@@ -274,3 +274,13 @@ test('interruptores: cerrar registro y pausar la promo', async () => {
   assert.equal(carla.data.bonusDenied, 'PROMO_ENDED');
   await admin('/settings', { method: 'PATCH', body: { referralPromo: true } });
 });
+
+test('marca de administrador: se activa desde el panel y la app la recibe', async () => {
+  const ana = (await admin('/accounts?q=ana')).data.accounts.find((a) => a.username === 'ana');
+  assert.equal(ana.isAdmin, false);
+  const login = () => call('/api/client/login', { method: 'POST', body: { username: 'ana', password: 'clave12', deviceId: 'dev-ana-0001' } });
+  assert.equal((await login()).data.isAdmin, false);
+  await admin(`/accounts/${ana.id}`, { method: 'PATCH', body: { isAdmin: true } });
+  assert.equal((await login()).data.isAdmin, true);
+  assert.equal((await admin(`/accounts/${ana.id}`, { method: 'PATCH', body: { isAdmin: 'si' } })).status, 400);
+});

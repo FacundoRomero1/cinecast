@@ -49,8 +49,22 @@ export function isProtectedPath(path: string): boolean {
   return PROTECTED_PREFIXES.some((p) => path.startsWith(p));
 }
 
+/**
+ * Acciones de mantenimiento que cambian el servidor para todos: solo cuentas marcadas como admin.
+ * (Ver reportes y cambiar su estado sí; crear un reporte con 🚩 lo puede hacer cualquiera.)
+ */
+export function isAdminOnly(method: string, path: string): boolean {
+  const m = method.toUpperCase();
+  if (path === '/api/config/tmdb-key' || path === '/api/diagnostic-mode') return m !== 'GET' && m !== 'HEAD';
+  if (path === '/api/repair-history') return m === 'POST';
+  if (path === '/api/report-broken') return m === 'GET' || m === 'DELETE';
+  if (path.startsWith('/api/report-broken/')) return true;
+  return false;
+}
+
 interface CacheEntry {
   allowed: boolean;
+  isAdmin: boolean;
   reason: string;
   until: number;
 }
@@ -74,15 +88,16 @@ export function createLicenseGuard(options: LicenseGuardOptions) {
         headers: { Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
       });
-      if (res.status === 401) return { allowed: false, reason: 'SESSION_REVOKED', until: now + DENIED_TTL_MS };
+      if (res.status === 401) return { allowed: false, isAdmin: false, reason: 'SESSION_REVOKED', until: now + DENIED_TTL_MS };
       if (!res.ok) throw new Error(`status ${res.status}`);
-      const data = (await res.json()) as { allowed?: boolean; reason?: string };
+      const data = (await res.json()) as { allowed?: boolean; reason?: string; isAdmin?: boolean };
       return data.allowed
-        ? { allowed: true, reason: 'ACTIVE', until: now + ALLOWED_TTL_MS }
-        : { allowed: false, reason: String(data.reason || 'DENIED'), until: now + DENIED_TTL_MS };
+        ? { allowed: true, isAdmin: data.isAdmin === true, reason: 'ACTIVE', until: now + ALLOWED_TTL_MS }
+        : { allowed: false, isAdmin: false, reason: String(data.reason || 'DENIED'), until: now + DENIED_TTL_MS };
     } catch (err) {
       console.warn('[licencias] El panel no respondió; se permite el acceso temporalmente:', (err as Error).message);
-      return { allowed: true, reason: 'UNVERIFIED', until: now + UNREACHABLE_TTL_MS };
+      // Sin confirmación del panel se deja ver contenido, pero nunca se otorga permiso de admin.
+      return { allowed: true, isAdmin: false, reason: 'UNVERIFIED', until: now + UNREACHABLE_TTL_MS };
     } finally {
       inflight.delete(key);
     }
@@ -90,7 +105,8 @@ export function createLicenseGuard(options: LicenseGuardOptions) {
 
   return async function licenseGuard(req: Request, res: Response, next: NextFunction) {
     // Montado sin prefijo en la app, así que req.path es la ruta completa (/api/...).
-    if (req.method === 'OPTIONS' || !isProtectedPath(req.path)) {
+    const adminOnly = isAdminOnly(req.method, req.path);
+    if (req.method === 'OPTIONS' || (!adminOnly && !isProtectedPath(req.path))) {
       return next();
     }
     const token = String(req.get(LICENSE_HEADER) || '').trim();
@@ -113,6 +129,9 @@ export function createLicenseGuard(options: LicenseGuardOptions) {
 
     if (!entry.allowed) {
       return res.status(403).json({ error: 'LICENSE_DENIED', reason: entry.reason });
+    }
+    if (adminOnly && !entry.isAdmin) {
+      return res.status(403).json({ error: 'ADMIN_ONLY', message: 'Solo el administrador puede hacer esto.' });
     }
     next();
   };

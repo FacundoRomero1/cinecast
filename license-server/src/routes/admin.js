@@ -48,6 +48,7 @@ function serializeAccount(a) {
     lastSeenAt: a.last_seen_at,
     referralCode: a.referral_code,
     selfRegistered: a.self_registered,
+    isAdmin: Boolean(a.is_admin),
     referredByUsername: a.referred_by_username ?? undefined,
     deviceCount: a.device_count != null ? Number(a.device_count) : undefined,
     profileCount: a.profile_count != null ? Number(a.profile_count) : undefined,
@@ -87,6 +88,10 @@ function readAccountFields(body, { creating }) {
   if (body.maxProfiles !== undefined) {
     out.max_profiles = int(body.maxProfiles, 1, 10);
     if (out.max_profiles === undefined) throw new HttpError(400, 'Límite de perfiles: entre 1 y 10.');
+  }
+  if (body.isAdmin !== undefined) {
+    if (typeof body.isAdmin !== 'boolean') throw new HttpError(400, 'Valor de administrador inválido.');
+    out.is_admin = body.isAdmin;
   }
   if (body.contact !== undefined) out.contact = str(body.contact, 120) ?? '';
   if (body.monthlyAmount !== undefined) out.monthly_amount = str(body.monthlyAmount, 40) ?? '';

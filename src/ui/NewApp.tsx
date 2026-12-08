@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   HashRouter,
   Routes,
@@ -72,6 +72,7 @@ import { RemoteSheet } from './RemoteSheet';
 import { getTabMemory, saveTabMemory } from './navigationMemory';
 import { saveScrollSnapshot } from './useScrollRestoration';
 import { AccountSettingsCard } from '../license/AccountSettingsCard';
+import { isAdminUser, subscribeLicenseStatus } from '../license/licenseClient';
 
 const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
 let homeRowsCache: { rows: HomeRow[]; heroSynopsis: string; ts: number } | null = null;
@@ -1592,6 +1593,9 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
     triggerNotification,
   } = useAppRuntime();
 
+  // Cuenta admin (marcada en el panel de licencias): ve todas las opciones avanzadas.
+  const isAdmin = useSyncExternalStore(subscribeLicenseStatus, isAdminUser);
+
   const [isRepairingHistory, setIsRepairingHistory] = useState(false);
 
   const handleRepairHistory = async () => {
@@ -1763,7 +1767,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
       <div>
         <h1 className="text-xl sm:text-2xl font-extrabold text-white">Ajustes</h1>
         <p className="text-xs text-zinc-400 mt-0.5">
-          Dispositivos, sala, audio, red local y herramientas de diagnóstico.
+          {isAdmin ? 'Dispositivos, sala, audio, red local y herramientas de diagnóstico.' : 'Tu cuenta, dispositivos, audio y control remoto.'}
         </p>
       </div>
 
@@ -1870,6 +1874,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
         </div>
       </div>
 
+      {isAdmin && (<>
       {/* Interruptor de Modo diagnóstico */}
       <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -1909,8 +1914,10 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
           onChange={handleToggleCompatMode}
         />
       </div>
+      </>)}
 
-      {/* IP y QR (/api/local-ip) */}
+      {/* IP y QR (/api/local-ip): útil en la app de PC (pantalla). En la web mostraría la IP interna del servidor. */}
+      {(isAdmin || Boolean((window as any).electronAPI?.isElectron)) && (
       <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row items-center justify-between gap-4">
         <div className="space-y-1.5 text-center sm:text-left">
           <div className="inline-flex items-center gap-2 text-xs font-bold text-emerald-400">
@@ -1930,7 +1937,9 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
           </div>
         )}
       </div>
+      )}
 
+      {isAdmin && (<>
       {/* Mantenimiento del historial */}
       <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -2004,10 +2013,13 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
           </div>
         )}
       </div>
+      </>)}
 
       {/* Modo del dispositivo (Independiente / Control Remoto / TV) y Servidor Híbrido */}
-      <BackendServerSettings deviceRole={deviceRole} setDeviceRole={setDeviceRole} />
+      <BackendServerSettings deviceRole={deviceRole} setDeviceRole={setDeviceRole} showServerConfig={isAdmin} />
 
+      {/* Herramientas solo para el administrador */}
+      {isAdmin && (<>
       {/* Gestión de reportes de canales, películas, series y anime caídos */}
       <BrokenReportsPanel />
 
@@ -2030,6 +2042,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
           </button>
         </div>
       )}
+      </>)}
     </div>
   );
 };

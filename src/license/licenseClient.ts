@@ -49,6 +49,8 @@ export interface LicenseStatus {
   reason: AccessReason;
   displayName: string;
   username: string;
+  /** Marcado desde el panel: ve todas las opciones avanzadas de Ajustes. */
+  isAdmin?: boolean;
   paidUntil: string | null;
   maxProfiles: number;
   profiles: LicenseProfile[];
@@ -155,10 +157,21 @@ export interface StoredSession {
 export const getSession = () => readJson<StoredSession>(KEY_SESSION);
 export const getCachedStatus = () => readJson<CachedStatus>(KEY_CACHE);
 
+const STATUS_EVENT = 'cinecast:license-status';
+
 export function saveCachedStatus(status: LicenseStatus): CachedStatus {
   const cached = { ...status, checkedAt: Date.now() };
   writeJson(KEY_CACHE, cached);
+  try {
+    window.dispatchEvent(new CustomEvent(STATUS_EVENT));
+  } catch (_) {}
   return cached;
+}
+
+/** Para useSyncExternalStore: avisa cuando cambia el estado guardado de la cuenta. */
+export function subscribeLicenseStatus(onChange: () => void): () => void {
+  window.addEventListener(STATUS_EVENT, onChange);
+  return () => window.removeEventListener(STATUS_EVENT, onChange);
 }
 
 export function clearSession(): void {
@@ -298,6 +311,15 @@ export async function createProfile(name: string): Promise<LicenseProfile[]> {
   const cache = getCachedStatus();
   if (cache) writeJson(KEY_CACHE, { ...cache, profiles: data.profiles });
   return data.profiles;
+}
+
+/**
+ * ¿Mostrar las opciones avanzadas (diagnóstico, servidores, TMDB, reportes…)?
+ * Sí para cuentas admin y cuando el control de cuentas está desactivado (desarrollo).
+ */
+export function isAdminUser(): boolean {
+  if (LICENSE_DISABLED) return true;
+  return getCachedStatus()?.isAdmin === true;
 }
 
 // ------------------------------------------------------------------ eventos para el resto de la app

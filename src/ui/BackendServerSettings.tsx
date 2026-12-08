@@ -13,11 +13,14 @@ import { deviceSync } from '../services/deviceSync';
 interface BackendServerSettingsProps {
   deviceRole: DeviceType;
   setDeviceRole: React.Dispatch<React.SetStateAction<DeviceType>>;
+  /** Mostrar las direcciones de servidor (LAN / Nube). Solo para el administrador. */
+  showServerConfig?: boolean;
 }
 
 export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
   deviceRole,
   setDeviceRole,
+  showServerConfig = true,
 }) => {
   const [backend, setBackend] = useState<BackendConnectionState>(() => ({
     mode: 'same-origin',
@@ -171,7 +174,8 @@ export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
         </button>
       </div>
 
-      {/* Configuración de Servidor Híbrido (LAN PC + Nube 4G) */}
+      {/* Configuración de Servidor Híbrido (LAN PC + Nube 4G) — solo administrador */}
+      {showServerConfig && (
       <form onSubmit={handleSaveAndTest} className="space-y-3 pt-1">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="block space-y-1">
@@ -220,8 +224,9 @@ export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
           )}
         </div>
       </form>
+      )}
 
-      {statusMsg && (
+      {showServerConfig && statusMsg && (
         <div
           className={`p-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
             statusMsg.ok

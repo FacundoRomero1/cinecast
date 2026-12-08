@@ -41,6 +41,7 @@ async function statusPayload(account) {
     allowed: access.allowed,
     reason: access.reason,
     displayName: account.display_name || account.username,
+    isAdmin: Boolean(account.is_admin),
     username: account.username,
     paidUntil: account.paid_until,
     maxProfiles: account.max_profiles,

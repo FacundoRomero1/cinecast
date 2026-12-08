@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useSyncExternalStore } from 'react';
 import {
   LICENSE_DISABLED,
   getActiveProfileId,
@@ -6,6 +6,7 @@ import {
   getSession,
   requestLogout,
   requestProfileSwitch,
+  subscribeLicenseStatus,
 } from './licenseClient';
 
 function fmtDate(iso: string | null | undefined): string {
@@ -17,6 +18,9 @@ function fmtDate(iso: string | null | undefined): string {
 /** Tarjeta "Cuenta" para Ajustes: perfil, vencimiento, código "Trae a un amigo", cambiar perfil, cerrar sesión. */
 export const AccountSettingsCard: React.FC = () => {
   const [copied, setCopied] = useState(false);
+  // Se actualiza solo cuando llega un estado nuevo del panel (vencimiento, invitados, etc.).
+  // La "foto" es la hora de la última verificación: un número estable entre lecturas.
+  useSyncExternalStore(subscribeLicenseStatus, () => getCachedStatus()?.checkedAt ?? 0);
   const session = getSession();
   if (LICENSE_DISABLED || !session) return null;
   const status = getCachedStatus();
