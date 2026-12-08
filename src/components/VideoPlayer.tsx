@@ -554,7 +554,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (isDetailOpen && videoRef.current && !videoRef.current.paused) {
       try {
         videoRef.current.pause();
-      } catch (_) {}
+      } catch (_) { }
     }
   }, [isDetailOpen]);
 
@@ -614,11 +614,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (androidBridge && typeof androidBridge.enterPlayerLandscape === 'function') {
       try {
         androidBridge.enterPlayerLandscape();
-      } catch (_) {}
+      } catch (_) { }
       return () => {
         try {
           androidBridge.exitPlayerFullscreen?.();
-        } catch (_) {}
+        } catch (_) { }
       };
     }
   }, []);
@@ -806,7 +806,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               season: sNum,
               episode: eNum,
             }),
-          }).catch(() => {});
+          }).catch(() => { });
         }, 1200);
       }
     }
@@ -1691,7 +1691,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setLiveChannelsList(channels);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       active = false;
     };
@@ -2422,10 +2422,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               setResolvedServers((prev) =>
                 prev
                   ? prev.map((item) =>
-                      item.name === clickedName || (clickedId && (item as any).id === clickedId)
-                        ? { ...item, url: mmData.manifestUrl, validated: true, durationSec: mmData.durationSec }
-                        : item
-                    )
+                    item.name === clickedName || (clickedId && (item as any).id === clickedId)
+                      ? { ...item, url: mmData.manifestUrl, validated: true, durationSec: mmData.durationSec }
+                      : item
+                  )
                   : prev
               );
               setCorsMode(true);
@@ -3186,8 +3186,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     forceRefresh: true,
                     onlyLangs:
                       isAnimeContent ||
-                      allowSubtitled ||
-                      (activeServerRef.current as any)?.mmLang === 'subtitulado'
+                        allowSubtitled ||
+                        (activeServerRef.current as any)?.mmLang === 'subtitulado'
                         ? undefined
                         : ['latino', 'castellano'],
                   }),
@@ -3238,7 +3238,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   console.log(`[VideoPlayer] [LiveTV] Recuperando MEDIA_ERROR (${recCount + 1}/3)...`);
                   try {
                     hlsInstance?.recoverMediaError();
-                  } catch (_) {}
+                  } catch (_) { }
                   return;
                 }
               }
@@ -3266,11 +3266,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     try {
                       hlsInstance?.loadSource(refreshedSrc);
                       hlsInstance?.startLoad();
-                    } catch (_) {}
+                    } catch (_) { }
                   } else {
                     try {
                       hlsInstance?.startLoad();
-                    } catch (_) {}
+                    } catch (_) { }
                   }
                   return;
                 }
@@ -3288,7 +3288,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               try {
                 hlsInstance?.recoverMediaError();
                 return;
-              } catch (_) {}
+              } catch (_) { }
             }
             // En error de fragmento VOD reintentar startLoad(), y si falla 3 veces marcar fallo
             if (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR) {
@@ -3736,7 +3736,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   tvDataMemoryCache.current.set(cacheKey, { episodes: fetchedNextEps });
                 }
               }
-            } catch (_) {}
+            } catch (_) { }
           }
         }
 
@@ -4470,16 +4470,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       )}
 
       {noSpanishAudio && !allowSubtitled && !isResolving && !(resolvedServers || []).some((s) => Boolean(s.url)) && (
-        <div className="absolute inset-0 bg-black/95 flex flex-col items-center justify-center z-50 text-center p-6 pointer-events-auto">
+        <div
+          data-tv-modal="true"
+          data-testid="no-spanish-overlay"
+          role="dialog"
+          aria-label="Sin audio Latino ni Castellano"
+          className="absolute inset-0 bg-black/95 flex flex-col items-center justify-center z-50 text-center p-6 pointer-events-auto"
+        >
           <h3 className="text-white text-lg font-bold mb-2">Sin audio Latino ni Castellano</h3>
           <p className="text-zinc-400 text-sm max-w-md mb-5">
             Este episodio solo está disponible subtitulado o en inglés. Podés verlo igual, no se presenta como Latino.
           </p>
           <div className="flex items-center gap-3">
-            <button type="button" onClick={handleWatchSubtitled} className="px-5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-sm">
+            <button type="button" autoFocus onClick={handleWatchSubtitled} className="min-h-[44px] px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-sm">
               Ver igual (subtitulado)
             </button>
-            <button type="button" onClick={onClose} className="px-5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-sm border border-zinc-700">
+            <button type="button" onClick={onClose} className="min-h-[44px] px-5 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-sm border border-zinc-700">
               Volver
             </button>
           </div>
@@ -4775,7 +4781,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       )}
 
       {allServersExhausted && (!videoRef.current || videoRef.current.currentTime === 0) && (
-        <div data-testid="all-servers-exhausted" className="absolute inset-0 bg-black/95 flex flex-col items-center justify-center p-6 text-center z-50 animate-fadeIn">
+        <div data-tv-modal="true" role="dialog" data-testid="all-servers-exhausted" className="absolute inset-0 bg-black/95 flex flex-col items-center justify-center p-6 text-center z-50 animate-fadeIn">
           <div className="w-16 h-16 rounded-2xl bg-amber-950/80 border border-amber-700/80 flex items-center justify-center mb-4 text-3xl shadow-xl">
             ⚠️
           </div>
@@ -5001,10 +5007,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setIsPointerOverPanel(false);
         }}
         className={`absolute inset-x-0 top-0 z-40 transition-all duration-300 px-3 sm:px-5 py-2.5 bg-gradient-to-b from-black/90 via-black/60 to-transparent ${isTopBarHidden
-            ? 'opacity-0 pointer-events-none -translate-y-4'
-            : (showControls || showSettingsMenu)
-              ? 'opacity-100 pointer-events-auto translate-y-0'
-              : 'opacity-0 pointer-events-none -translate-y-2'
+          ? 'opacity-0 pointer-events-none -translate-y-4'
+          : (showControls || showSettingsMenu)
+            ? 'opacity-100 pointer-events-auto translate-y-0'
+            : 'opacity-0 pointer-events-none -translate-y-2'
           }`}
       >
         <div className="flex items-center justify-between gap-2 min-h-[40px] pointer-events-auto">
@@ -5058,11 +5064,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 type="button"
                 data-testid="live-channel-switcher-btn"
                 onClick={() => setShowLiveChannelDrawer((prev) => !prev)}
-                className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 border shadow-lg shrink-0 cursor-pointer ${
-                  showLiveChannelDrawer
-                    ? 'bg-red-600 text-white border-red-400'
-                    : 'bg-zinc-900/90 text-zinc-200 border-zinc-700/80 hover:bg-zinc-800 hover:text-white'
-                }`}
+                className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 border shadow-lg shrink-0 cursor-pointer ${showLiveChannelDrawer
+                  ? 'bg-red-600 text-white border-red-400'
+                  : 'bg-zinc-900/90 text-zinc-200 border-zinc-700/80 hover:bg-zinc-800 hover:text-white'
+                  }`}
                 title="Cambiar de canal sin salir del reproductor"
               >
                 <Tv className="w-3.5 h-3.5 text-red-400" />
@@ -5143,11 +5148,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               type="button"
               data-testid="player-settings-btn"
               onClick={() => setShowSettingsMenu((prev) => !prev)}
-              className={`p-2 rounded-full border transition ${
-                showSettingsMenu
-                  ? 'bg-red-600 text-white border-red-400 shadow-lg'
-                  : 'bg-zinc-900/90 hover:bg-zinc-800 text-zinc-200 hover:text-white border-zinc-700/60'
-              }`}
+              className={`p-2 rounded-full border transition ${showSettingsMenu
+                ? 'bg-red-600 text-white border-red-400 shadow-lg'
+                : 'bg-zinc-900/90 hover:bg-zinc-800 text-zinc-200 hover:text-white border-zinc-700/60'
+                }`}
               title="Configuración, servidores, idioma y subtítulos"
               aria-label="Configuración del reproductor"
             >
@@ -5173,6 +5177,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           onClick={() => setShowSettingsMenu(false)}
         >
           <div
+            data-tv-modal="true"
+            role="dialog"
             data-testid="player-settings-panel"
             onClick={(e) => e.stopPropagation()}
             className="absolute top-16 right-3 sm:right-5 w-72 sm:w-80 max-h-[75vh] overflow-y-auto rounded-2xl bg-zinc-950/95 border border-zinc-700/80 shadow-2xl p-3.5 space-y-3.5 text-white pointer-events-auto"
@@ -5211,11 +5217,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           handleSelectServer(idx);
                           setShowSettingsMenu(false);
                         }}
-                        className={`w-full px-3 py-2 rounded-xl text-xs font-bold transition flex items-center justify-between gap-2 border text-left ${
-                          isSelected
-                            ? 'bg-red-600 text-white border-red-500 shadow-md shadow-red-900/40'
-                            : 'bg-zinc-900/90 text-zinc-200 border-zinc-800 hover:bg-zinc-800 hover:text-white'
-                        }`}
+                        className={`w-full px-3 py-2 rounded-xl text-xs font-bold transition flex items-center justify-between gap-2 border text-left ${isSelected
+                          ? 'bg-red-600 text-white border-red-500 shadow-md shadow-red-900/40'
+                          : 'bg-zinc-900/90 text-zinc-200 border-zinc-800 hover:bg-zinc-800 hover:text-white'
+                          }`}
                       >
                         <span className="truncate">{srv.name}</span>
                         {srv.language && (
@@ -5248,11 +5253,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       }
                       setShowSettingsMenu(false);
                     }}
-                    className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${
-                      isLatinoServerMatch(activeServer)
-                        ? 'bg-red-600 text-white border-red-500'
-                        : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:bg-zinc-800'
-                    }`}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${isLatinoServerMatch(activeServer)
+                      ? 'bg-red-600 text-white border-red-500'
+                      : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:bg-zinc-800'
+                      }`}
                   >
                     <span>🇲🇽</span><span>Latino</span>
                   </button>
@@ -5270,11 +5274,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       }
                       setShowSettingsMenu(false);
                     }}
-                    className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${
-                      isSubServerMatch(activeServer) && !isLatinoServerMatch(activeServer)
-                        ? 'bg-red-600 text-white border-red-500'
-                        : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:bg-zinc-800'
-                    }`}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${isSubServerMatch(activeServer) && !isLatinoServerMatch(activeServer)
+                      ? 'bg-red-600 text-white border-red-500'
+                      : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:bg-zinc-800'
+                      }`}
                   >
                     <span>💬</span><span>Subtitulado</span>
                   </button>
@@ -5293,7 +5296,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   const nextSub = !subtitlesEnabled;
                   setSubtitlesEnabled(nextSub);
                   subtitlesEnabledRef.current = nextSub;
-                  try { localStorage.setItem('cinecast_subtitles_pref', nextSub ? '1' : '0'); } catch {}
+                  try { localStorage.setItem('cinecast_subtitles_pref', nextSub ? '1' : '0'); } catch { }
                   await window.electronAPI?.controlActiveMedia?.({ action: 'toggleSubtitles', value: nextSub });
                   onBroadcastState?.({ subtitlesEnabled: nextSub });
                 }}
@@ -5339,7 +5342,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    try { (window as any).CineCastAndroid.toggleOrientation(); } catch (_) {}
+                    try { (window as any).CineCastAndroid.toggleOrientation(); } catch (_) { }
                     setShowSettingsMenu(false);
                   }}
                   className="w-full px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold flex items-center gap-2 transition"
@@ -5445,11 +5448,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   type="button"
                   data-testid={`live-channel-item-${ch.id}`}
                   onClick={() => handleSwitchChannelInPlace(ch)}
-                  className={`w-full px-3 py-2 rounded-xl text-left flex items-center gap-2.5 transition cursor-pointer border ${
-                    isCurrent
-                      ? 'bg-red-600/20 border-red-500/60 text-white'
-                      : 'bg-zinc-900/70 hover:bg-zinc-800 border-zinc-800/80 text-zinc-200'
-                  }`}
+                  className={`w-full px-3 py-2 rounded-xl text-left flex items-center gap-2.5 transition cursor-pointer border ${isCurrent
+                    ? 'bg-red-600/20 border-red-500/60 text-white'
+                    : 'bg-zinc-900/70 hover:bg-zinc-800 border-zinc-800/80 text-zinc-200'
+                    }`}
                 >
                   <span className="text-sm shrink-0">{ch.countryFlag || '📺'}</span>
                   <div className="min-w-0 flex-1">

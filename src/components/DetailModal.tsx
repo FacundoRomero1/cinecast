@@ -305,7 +305,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           <X className="w-5 h-5" />
         </button>
 
-        <div className="overflow-y-auto overflow-x-hidden w-full max-h-[92vh]">
+        <div data-tv-scroll="true" className="overflow-y-auto overflow-x-hidden w-full max-h-[92vh]">
           {/* Header Billboard / Trailer */}
           <div className="relative h-72 sm:h-96 w-full bg-black">
             {showTrailer && effectiveTrailerKey ? (
@@ -403,25 +403,16 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     )}
 
                     <button
+                      type="button"
                       onClick={() => onToggleMyList(media.id)}
-                      className={`p-3 rounded-2xl border transition ${isMyList
-                        ? 'bg-zinc-800 text-red-500 border-red-500/50'
+                      className={`px-4 py-3 rounded-2xl border font-bold text-xs sm:text-sm transition flex items-center gap-1.5 ${isMyList
+                        ? 'bg-zinc-800 text-red-400 border-red-500/60'
                         : 'bg-zinc-900/80 hover:bg-zinc-800 text-white border-zinc-700'
                         }`}
-                      title={isMyList ? 'En tu lista' : 'Agregar a mi lista'}
+                      title={isMyList ? 'Quitar de Mi lista' : 'Guardar en Mi lista'}
                     >
-                      {isMyList ? <Check className="w-5 h-5 text-red-500" /> : <Plus className="w-5 h-5" />}
-                    </button>
-
-                    <button
-                      onClick={() => setLiked(!liked)}
-                      className={`p-3 rounded-2xl border transition ${liked
-                        ? 'bg-zinc-800 text-red-500 border-red-500/50'
-                        : 'bg-zinc-900/80 hover:bg-zinc-800 text-white border-zinc-700'
-                        }`}
-                      title="Me gusta"
-                    >
-                      <ThumbsUp className={`w-5 h-5 ${liked ? 'fill-current text-red-500' : ''}`} />
+                      {isMyList ? <Check className="w-4 h-4 text-red-500" /> : <Plus className="w-4 h-4" />}
+                      <span>{isMyList ? 'En Mi lista' : 'Mi lista'}</span>
                     </button>
                   </div>
                 </div>
@@ -556,6 +547,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     return (
                       <div
                         key={part.id}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if ((e.key === 'Enter' || e.key === ' ') && !isCurrent && onSelectSimilar) {
+                            e.preventDefault();
+                            (e.currentTarget as HTMLDivElement).click();
+                          }
+                        }}
                         onClick={() => {
                           if (!isCurrent && onSelectSimilar) {
                             onSelectSimilar({
@@ -736,6 +735,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   {effectiveRecommendations.map((rec: any) => (
                     <div
                       key={rec.id}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if ((e.key === 'Enter' || e.key === ' ') && onSelectSimilar) {
+                          e.preventDefault();
+                          (e.currentTarget as HTMLDivElement).click();
+                        }
+                      }}
                       onClick={() => {
                         if (onSelectSimilar) {
                           onSelectSimilar({

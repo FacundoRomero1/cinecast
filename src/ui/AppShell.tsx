@@ -16,12 +16,11 @@ import {
 import React from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { isAndroidTvDevice } from '../services/apiOrigin';
-import type { DeviceType } from '../types';
 
-import { useScrollRestoration } from './useScrollRestoration';
-import { getRememberedTabUrl, saveTabScroll } from './navigationMemory';
-import { useViewportPin } from './useViewportPin';
 import { LayoutDebug } from './LayoutDebug';
+import { getRememberedTabUrl, saveTabScroll } from './navigationMemory';
+import { useScrollRestoration } from './useScrollRestoration';
+import { useViewportPin } from './useViewportPin';
 
 export interface AppShellProps {
   children: React.ReactNode;
@@ -48,7 +47,7 @@ const DESKTOP_MAIN_ITEMS: NavItemConfig[] = [
   { to: '/explorar', label: 'Explorar', icon: Compass },
   { to: '/buscar', label: 'Buscar', icon: Search },
   { to: '/lista', label: 'Mi lista', icon: Bookmark },
-  { to: '/canales', label: 'Deportes / TV', icon: Trophy },
+  { to: '/deportes', label: 'Deportes / TV', icon: Trophy },
   { to: '/musica', label: 'Música', icon: Music },
   { to: '/youtube', label: 'YouTube', icon: Youtube },
 ];
@@ -56,7 +55,7 @@ const DESKTOP_MAIN_ITEMS: NavItemConfig[] = [
 const MOBILE_TAB_ITEMS: NavItemConfig[] = [
   { to: '/', label: 'Inicio', icon: Home },
   { to: '/explorar', label: 'Explorar', icon: Compass },
-  { to: '/canales', label: 'Deportes', icon: Trophy },
+  { to: '/deportes', label: 'Deportes', icon: Trophy },
   { to: '/buscar', label: 'Buscar', icon: Search },
   { to: '/control', label: 'Control', icon: Gamepad2 },
 ];
@@ -80,7 +79,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const navigate = useNavigate();
   const isTv = isAndroidTvDevice();
   const sidebarItems = isTv
-    ? DESKTOP_MAIN_ITEMS.filter((it) => it.to !== '/musica')
+    ? DESKTOP_MAIN_ITEMS.filter((it) => it.to !== '/musica' && it.to !== '/youtube')
     : DESKTOP_MAIN_ITEMS;
 
   const handleTabClick = (item: NavItemConfig, e: React.MouseEvent) => {
@@ -144,10 +143,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                 end={item.to === '/'}
                 onClick={(e) => handleTabClick(item, e)}
                 className={({ isActive }) =>
-                  `min-h-[44px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${
-                    isActive
-                      ? 'bg-red-600 text-white shadow-lg shadow-red-950/40'
-                      : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
+                  `min-h-[44px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${isActive
+                    ? 'bg-red-600 text-white shadow-lg shadow-red-950/40'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
                   }`
                 }
               >
@@ -172,11 +170,10 @@ export const AppShell: React.FC<AppShellProps> = ({
             <button
               type="button"
               onClick={onOpenControl}
-              className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${
-                isControlOpen
+              className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${isControlOpen
                   ? 'bg-zinc-800 text-white border border-zinc-700'
                   : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
-              }`}
+                }`}
             >
               <Gamepad2 className="w-5 h-5 shrink-0 text-red-500" />
               <span>Control Remoto</span>
@@ -188,10 +185,9 @@ export const AppShell: React.FC<AppShellProps> = ({
           <NavLink
             to="/ajustes"
             className={({ isActive }) =>
-              `min-h-[44px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${
-                isActive
-                  ? 'bg-red-600 text-white shadow-lg shadow-red-950/40'
-                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
+              `min-h-[44px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${isActive
+                ? 'bg-red-600 text-white shadow-lg shadow-red-950/40'
+                : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
               }`
             }
           >
@@ -226,21 +222,19 @@ export const AppShell: React.FC<AppShellProps> = ({
               className="relative min-h-[44px] p-1 rounded-2xl bg-zinc-900 border border-zinc-800 inline-flex items-center text-xs font-extrabold active:scale-95 transition-transform duration-150 select-none"
             >
               <span
-                className={`px-2.5 py-1.5 rounded-xl inline-flex items-center gap-1 transition-all duration-200 ${
-                  preferLocalPlay
+                className={`px-2.5 py-1.5 rounded-xl inline-flex items-center gap-1 transition-all duration-200 ${preferLocalPlay
                     ? 'bg-emerald-600 text-white shadow'
                     : 'text-zinc-400'
-                }`}
+                  }`}
               >
                 <Smartphone className="w-3.5 h-3.5" />
                 <span>Acá</span>
               </span>
               <span
-                className={`px-2.5 py-1.5 rounded-xl inline-flex items-center gap-1 transition-all duration-200 ${
-                  !preferLocalPlay
+                className={`px-2.5 py-1.5 rounded-xl inline-flex items-center gap-1 transition-all duration-200 ${!preferLocalPlay
                     ? 'bg-red-600 text-white shadow'
                     : 'text-zinc-400'
-                }`}
+                  }`}
               >
                 <Tv className="w-3.5 h-3.5" />
                 <span>TV/PC</span>
@@ -252,10 +246,9 @@ export const AppShell: React.FC<AppShellProps> = ({
             to="/lista"
             aria-label="Mi lista"
             className={({ isActive }) =>
-              `min-w-[44px] min-h-[44px] rounded-2xl flex items-center justify-center border transition ${
-                isActive
-                  ? 'bg-red-600 border-red-500 text-white'
-                  : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+              `min-w-[44px] min-h-[44px] rounded-2xl flex items-center justify-center border transition ${isActive
+                ? 'bg-red-600 border-red-500 text-white'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-300'
               }`
             }
           >
@@ -266,10 +259,9 @@ export const AppShell: React.FC<AppShellProps> = ({
             to="/ajustes"
             aria-label="Ajustes"
             className={({ isActive }) =>
-              `min-w-[44px] min-h-[44px] rounded-2xl flex items-center justify-center border transition ${
-                isActive
-                  ? 'bg-red-600 border-red-500 text-white'
-                  : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+              `min-w-[44px] min-h-[44px] rounded-2xl flex items-center justify-center border transition ${isActive
+                ? 'bg-red-600 border-red-500 text-white'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-300'
               }`
             }
           >
@@ -305,15 +297,13 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Contenido principal con padding inferior adaptado y padding derecho si la columna de control está abierta */}
       <main
-        className={`flex-1 md:pl-60 min-w-0 transition-[padding] duration-200 ${
-          isControlOpen ? 'md:pr-96' : ''
-        } ${
-          hasMiniRemote
+        className={`flex-1 md:pl-60 min-w-0 transition-[padding] duration-200 ${isControlOpen ? 'md:pr-96' : ''
+          } ${hasMiniRemote
             ? 'pb-[calc(124px+env(safe-area-inset-bottom,0px)+var(--vv-bottom-offset,0px))] md:pb-24'
             : extraBottomPadding || bottomSlot
-            ? 'pb-[calc(76px+env(safe-area-inset-bottom,0px)+var(--vv-bottom-offset,0px))] md:pb-24'
-            : 'pb-[calc(68px+env(safe-area-inset-bottom,0px)+var(--vv-bottom-offset,0px))] md:pb-10'
-        }`}
+              ? 'pb-[calc(76px+env(safe-area-inset-bottom,0px)+var(--vv-bottom-offset,0px))] md:pb-24'
+              : 'pb-[calc(68px+env(safe-area-inset-bottom,0px)+var(--vv-bottom-offset,0px))] md:pb-10'
+          }`}
       >
         {children}
       </main>
@@ -342,12 +332,11 @@ export const AppShell: React.FC<AppShellProps> = ({
               end={item.to === '/'}
               onClick={(e) => handleTabClick(item, e)}
               className={({ isActive }) =>
-                `min-h-[44px] min-w-[40px] flex-1 py-1.5 px-0.5 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 touch-manipulation ${
-                  item.to === '/control'
-                    ? isControlOpen
-                      ? 'text-red-500'
-                      : 'text-zinc-400 hover:text-zinc-200'
-                    : isActive
+                `min-h-[44px] min-w-[40px] flex-1 py-1.5 px-0.5 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 touch-manipulation ${item.to === '/control'
+                  ? isControlOpen
+                    ? 'text-red-500'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                  : isActive
                     ? 'text-red-500'
                     : 'text-zinc-400 hover:text-zinc-200'
                 }`

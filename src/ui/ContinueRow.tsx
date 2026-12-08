@@ -248,6 +248,8 @@ export const ContinueRow: React.FC<ContinueRowProps> = ({
               tabIndex={0}
               onClick={() => onPlay(mediaPayload, effectiveEp, item.currentTime)}
               onKeyDown={(e) => {
+                // Solo reproducir si el foco está en la tarjeta misma, no en los botones hijos como (i) Info o X Quitar
+                if (e.target !== e.currentTarget) return;
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
                   onPlay(mediaPayload, effectiveEp, item.currentTime);

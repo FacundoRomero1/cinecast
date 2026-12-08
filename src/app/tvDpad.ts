@@ -3,15 +3,11 @@ import { isAndroidTvDevice } from '../services/apiOrigin';
 /**
  * Motor de navegación D-Pad para Android TV / Google TV / TV Boxes y teclado.
  *
- * Arreglos clave frente a saltos al principio y trabas en Virtuoso/Explorar:
- * 1. Usa scroll instantáneo (behavior: 'auto') en D-Pad para que getBoundingClientRect()
- *    sea 100% exacto en toques rápidos sin oscilar ni pelear con smooth scrolling.
- * 2. Recuerda la última posición (lastFocusX/Y): si Virtuoso recicla el elemento enfocado,
- *    nunca vuelve al primer elemento de arriba — elige el foco más cercano al viewport actual.
- * 3. Al bajar (ArrowDown) cuando se llega al borde inferior de lo renderizado, scrollea
- *    hacia abajo y enfoca el primer elemento nuevo que aparece abajo en el siguiente frame.
- * 4. Soporta tanto KeyboardEvent.key ('Arrow*') como Android TV hardware keyCodes (19-23, 66).
- * 5. Respeta modales abiertos ([role="dialog"] / .fixed.inset-0) para no perder el foco detrás.
+ * - Sin `position: relative` en `:focus` (evita romper botones `position: absolute` como la X del modal).
+ * - Soporta scroll tanto de `window` como de contenedores internos con `[data-tv-scroll="true"]` (DetailModal).
+ * - Activo también dentro de overlays del VideoPlayer (`Sin audio Latino`, `Ningún servidor respondió`, `Ruedita`).
+ * - Recuerda última posición para nunca volver al principio cuando Virtuoso recicla filas.
+ * - Soporta tanto `Arrow*`/`Enter` como keyCodes de controles remotos Android TV (19-23, 66).
  */
 let initialized = false;
 
@@ -25,7 +21,6 @@ function injectTvFocusStyles(): void {
       outline: 3px solid #ef4444 !important;
       outline-offset: 2px !important;
       box-shadow: 0 0 0 6px rgba(239, 68, 68, 0.45) !important;
-      position: relative;
       z-index: 30;
     }
     .cinecast-tv-mode article[role="button"]:focus {
@@ -69,17 +64,30 @@ export function initTvDpadNavigation(): void {
     return true;
   };
 
+  const getActiveOverlayModal = (): HTMLElement | null => {
+    const dialogs = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-tv-modal="true"], [role="dialog"], [data-testid="no-spanish-overlay"], [data-testid="all-servers-exhausted"], [data-testid="player-settings-panel"]'
+      )
+    ).filter((d) => {
+      const r = d.getBoundingClientRect();
+      const s = window.getComputedStyle(d);
+      return r.width > 100 && r.height > 80 && s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity || '1') > 0.2;
+    });
+    return dialogs.length > 0 ? dialogs[dialogs.length - 1] : null;
+  };
+
   const getActiveScopeRoot = (): ParentNode => {
-    const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"], [data-tv-modal="true"]')).filter(
-      (d) => {
-        const r = d.getBoundingClientRect();
-        return r.width > 100 && r.height > 100;
-      }
-    );
-    if (dialogs.length > 0) {
-      return dialogs[dialogs.length - 1];
+    return getActiveOverlayModal() || document;
+  };
+
+  const getScrollContainer = (scope: ParentNode): HTMLElement | null => {
+    if (scope instanceof HTMLElement) {
+      const marked = scope.querySelector<HTMLElement>('[data-tv-scroll="true"]');
+      if (marked && marked.scrollHeight > marked.clientHeight + 10) return marked;
+      if (scope.scrollHeight > scope.clientHeight + 10) return scope;
     }
-    return document;
+    return null;
   };
 
   const getFocusables = (root?: ParentNode): HTMLElement[] => {
@@ -92,25 +100,33 @@ export function initTvDpadNavigation(): void {
     return nodes.filter(isVisibleFocusable);
   };
 
-  const focusEl = (el: HTMLElement) => {
+  const focusEl = (el: HTMLElement, scope?: ParentNode) => {
     el.focus({ preventScroll: true });
+    const scrollBox = scope ? getScrollContainer(scope) : null;
     const rect = el.getBoundingClientRect();
-    const vh = window.innerHeight || 720;
-    const vw = window.innerWidth || 1280;
 
-    // Scroll vertical solo si el elemento está cerca del borde superior o inferior (evita saltos bruscos)
-    const marginY = Math.min(110, vh * 0.16);
-    if (rect.bottom > vh - marginY) {
-      window.scrollBy({ top: rect.bottom - (vh - marginY) + 40, behavior: 'auto' });
-    } else if (rect.top < marginY) {
-      window.scrollBy({ top: rect.top - marginY - 40, behavior: 'auto' });
-    }
-
-    // Scroll horizontal dentro de filas (Row) si el póster se sale de la pantalla
-    if (rect.right > vw - 30 || rect.left < 240) {
-      try {
-        el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
-      } catch (_) {}
+    if (scrollBox && scrollBox.contains(el)) {
+      const boxRect = scrollBox.getBoundingClientRect();
+      const marginY = 70;
+      if (rect.bottom > boxRect.bottom - marginY) {
+        scrollBox.scrollBy({ top: rect.bottom - (boxRect.bottom - marginY) + 30, behavior: 'auto' });
+      } else if (rect.top < boxRect.top + marginY) {
+        scrollBox.scrollBy({ top: rect.top - (boxRect.top + marginY) - 30, behavior: 'auto' });
+      }
+    } else {
+      const vh = window.innerHeight || 720;
+      const vw = window.innerWidth || 1280;
+      const marginY = Math.min(110, vh * 0.16);
+      if (rect.bottom > vh - marginY) {
+        window.scrollBy({ top: rect.bottom - (vh - marginY) + 40, behavior: 'auto' });
+      } else if (rect.top < marginY) {
+        window.scrollBy({ top: rect.top - marginY - 40, behavior: 'auto' });
+      }
+      if (rect.right > vw - 30 || rect.left < 240) {
+        try {
+          el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
+        } catch (_) {}
+      }
     }
 
     const updated = el.getBoundingClientRect();
@@ -120,10 +136,9 @@ export function initTvDpadNavigation(): void {
 
   const findNearestToPoint = (candidates: HTMLElement[], x: number, y: number): HTMLElement | null => {
     const vh = window.innerHeight || 720;
-    // Priorizar elementos que ya estén visibles dentro del viewport actual
     const inView = candidates.filter((el) => {
       const r = el.getBoundingClientRect();
-      return r.bottom > 20 && r.top < vh - 20;
+      return r.bottom > 10 && r.top < vh - 10;
     });
     const pool = inView.length > 0 ? inView : candidates;
     let best: HTMLElement | null = null;
@@ -141,21 +156,20 @@ export function initTvDpadNavigation(): void {
     return best;
   };
 
-  const moveFocus = (dir: 'up' | 'down' | 'left' | 'right') => {
+  const moveFocus = (dir: 'up' | 'down' | 'left' | 'right', fromElement?: HTMLElement | null) => {
     document.documentElement.classList.add('cinecast-tv-mode');
     const scope = getActiveScopeRoot();
     const focusables = getFocusables(scope);
     if (focusables.length === 0) return;
 
-    const active = document.activeElement as HTMLElement | null;
+    const active = fromElement || (document.activeElement as HTMLElement | null);
     const isActiveValid = Boolean(active && focusables.includes(active));
 
     if (!isActiveValid) {
-      // Nunca saltar al principio del documento: recuperar el foco más cercano a donde estaba el usuario
       const mainEl = scope === document ? document.querySelector('main') : null;
       const mainFocusables = mainEl ? getFocusables(mainEl) : focusables;
       const fallback = findNearestToPoint(mainFocusables.length > 0 ? mainFocusables : focusables, lastFocusX, lastFocusY);
-      if (fallback) focusEl(fallback);
+      if (fallback) focusEl(fallback, scope);
       return;
     }
 
@@ -170,13 +184,55 @@ export function initTvDpadNavigation(): void {
     const mainEl = scope === document ? document.querySelector('main') : null;
     const activeInAside = Boolean(aside && aside.contains(activeEl));
 
-    // En la barra lateral (<aside>), arriba/abajo solo se mueve dentro del menú lateral
     const searchPool =
       activeInAside && (dir === 'up' || dir === 'down') && aside
         ? getFocusables(aside)
         : !activeInAside && (dir === 'up' || dir === 'down') && mainEl
           ? getFocusables(mainEl)
           : focusables;
+
+    // Si estamos dentro de un modal con scroll interno (DetailModal), cuando el usuario baja
+    // pero todavía hay mucho texto por leer (ej. Sinopsis) antes del siguiente botón fuera de vista,
+    // scrollear primero el modal suavemente hacia abajo para que pueda leer la sinopsis entera!
+    const scrollBox = getScrollContainer(scope);
+    if (scrollBox && (dir === 'down' || dir === 'up')) {
+      const boxRect = scrollBox.getBoundingClientRect();
+      // Buscar solo elementos actualmente visibles dentro del modal en la dirección pedida
+      const visibleInDir = searchPool.filter((el) => {
+        if (el === activeEl) return false;
+        const er = el.getBoundingClientRect();
+        const ey = er.top + er.height / 2;
+        if (dir === 'down') return ey > cy + 12 && er.top < boxRect.bottom - 10;
+        return ey < cy - 12 && er.bottom > boxRect.top + 10;
+      });
+      if (visibleInDir.length === 0) {
+        const delta = dir === 'down' ? 220 : -220;
+        const prevTop = scrollBox.scrollTop;
+        scrollBox.scrollBy({ top: delta, behavior: 'auto' });
+        if (scrollBox.scrollTop !== prevTop) {
+          // Si al scrollear apareció un nuevo botón/tarjeta dentro del modal, enfocarlo
+          requestAnimationFrame(() => {
+            const afterPool = getFocusables(scope).filter((el) => {
+              if (el === activeEl) return false;
+              const er = el.getBoundingClientRect();
+              return er.top >= boxRect.top + 10 && er.bottom <= boxRect.bottom - 10;
+            });
+            const candidate = findNearestToPoint(
+              afterPool,
+              cx,
+              dir === 'down' ? boxRect.bottom - 80 : boxRect.top + 80
+            );
+            if (candidate) {
+              candidate.focus({ preventScroll: true });
+              const cr = candidate.getBoundingClientRect();
+              lastFocusX = cr.left + cr.width / 2;
+              lastFocusY = cr.top + cr.height / 2;
+            }
+          });
+          return;
+        }
+      }
+    }
 
     let best: HTMLElement | null = null;
     let bestScore = Infinity;
@@ -197,8 +253,8 @@ export function initTvDpadNavigation(): void {
       const primary = dir === 'left' || dir === 'right' ? Math.abs(dx) : Math.abs(dy);
       const secondary = dir === 'left' || dir === 'right' ? Math.abs(dy) : Math.abs(dx);
 
-      // Para movimientos verticales, dar prioridad fuerte a la fila inmediatamente siguiente (evita saltar 2 filas)
-      const weight = dir === 'up' || dir === 'down' ? 1.8 : 2.6;
+      // Peso más equilibrado en vertical (1.15) para alcanzar botones en otra columna arriba (ej. Agenda y Partidos)
+      const weight = dir === 'up' || dir === 'down' ? 1.15 : 2.4;
       const score = primary + secondary * weight;
       if (score < bestScore) {
         bestScore = score;
@@ -220,23 +276,27 @@ export function initTvDpadNavigation(): void {
     }
 
     if (best) {
-      focusEl(best);
+      focusEl(best, scope);
       return;
     }
 
-    // Si apretó Abajo o Arriba y Virtuoso todavía no montó la siguiente fila, scrollear y enfocar la fila nueva
+    // Fallback de scroll cuando Virtuoso todavía no montó la fila siguiente
     if (dir === 'down' || dir === 'up') {
       const delta = dir === 'down' ? 340 : -340;
-      const prevScrollY = window.scrollY;
-      window.scrollBy({ top: delta, behavior: 'auto' });
-      if (window.scrollY !== prevScrollY) {
-        requestAnimationFrame(() => {
-          const nextPool = mainEl && !activeInAside ? getFocusables(mainEl) : getFocusables(scope);
-          const vh = window.innerHeight || 720;
-          const targetY = dir === 'down' ? vh * 0.72 : vh * 0.25;
-          const candidate = findNearestToPoint(nextPool, cx, targetY);
-          if (candidate) focusEl(candidate);
-        });
+      if (scrollBox) {
+        scrollBox.scrollBy({ top: delta, behavior: 'auto' });
+      } else {
+        const prevScrollY = window.scrollY;
+        window.scrollBy({ top: delta, behavior: 'auto' });
+        if (window.scrollY !== prevScrollY) {
+          requestAnimationFrame(() => {
+            const nextPool = mainEl && !activeInAside ? getFocusables(mainEl) : getFocusables(scope);
+            const vh = window.innerHeight || 720;
+            const targetY = dir === 'down' ? vh * 0.72 : vh * 0.25;
+            const candidate = findNearestToPoint(nextPool, cx, targetY);
+            if (candidate) focusEl(candidate, scope);
+          });
+        }
       }
     }
   };
@@ -244,8 +304,10 @@ export function initTvDpadNavigation(): void {
   window.addEventListener(
     'keydown',
     (e) => {
-      // No interceptar flechas cuando el reproductor de video está abierto en pantalla completa
-      if (document.querySelector('[data-testid="video-player"]')) return;
+      // Si el reproductor de video está abierto, SOLO permitir D-Pad cuando hay un cartel/overlay interactivo encima
+      const playerOpen = Boolean(document.querySelector('[data-testid="video-player"]'));
+      const activeModal = getActiveOverlayModal();
+      if (playerOpen && !activeModal) return;
 
       const kc = (e as any).keyCode || 0;
       const dir: 'up' | 'down' | 'left' | 'right' | null =
@@ -264,10 +326,11 @@ export function initTvDpadNavigation(): void {
       const tag = target?.tagName || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA') {
         if (e.key === 'Escape' || dir === 'down' || dir === 'up') {
-          target?.blur();
           if (dir) {
             e.preventDefault();
-            moveFocus(dir);
+            moveFocus(dir, target);
+          } else {
+            target?.blur();
           }
         }
         return;
@@ -279,6 +342,7 @@ export function initTvDpadNavigation(): void {
       } else if (isOk && target) {
         if (tag === 'A' || tag === 'BUTTON' || target.getAttribute('role') === 'button') {
           e.preventDefault();
+          e.stopPropagation();
           target.click();
         }
       }

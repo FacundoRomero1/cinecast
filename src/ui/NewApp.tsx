@@ -71,6 +71,7 @@ import { useLiteMode, type LiteModePreference } from './liteMode';
 import { RemoteSheet } from './RemoteSheet';
 import { getTabMemory, saveTabMemory } from './navigationMemory';
 import { saveScrollSnapshot } from './useScrollRestoration';
+import { AccountSettingsCard } from '../license/AccountSettingsCard';
 
 const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
 let homeRowsCache: { rows: HomeRow[]; heroSynopsis: string; ts: number } | null = null;
@@ -1766,6 +1767,8 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
         </p>
       </div>
 
+      <AccountSettingsCard />
+
       {/* Botones de configuración y gestión */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <button
@@ -2838,16 +2841,20 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
                     <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800/80 pb-3">
                       <button
                         type="button"
+                        onClick={() => navigate('/deportes')}
+                        className="min-h-[44px] px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-extrabold flex items-center gap-1.5 shadow"
+                      >
+                        <Trophy className="w-4 h-4" />
+                        <span>Agenda y Partidos</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => navigate('/canales')}
-                        className="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold text-zinc-200 hover:text-white flex items-center gap-1.5 transition"
+                        className="min-h-[44px] px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold text-zinc-200 hover:text-white flex items-center gap-1.5 transition"
                       >
                         <Tv className="w-4 h-4 text-red-400" />
                         <span>Canales en vivo (TV & Fútbol)</span>
                       </button>
-                      <span className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-extrabold flex items-center gap-1.5 shadow">
-                        <Trophy className="w-4 h-4" />
-                        <span>Agenda y Partidos</span>
-                      </span>
                     </div>
                     <SportsMatchesTab
                       preferLocalPlay={preferLocalPlay}
@@ -2873,17 +2880,21 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
                 element={
                   <div className="p-4 sm:p-8 space-y-5">
                     <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800/80 pb-3">
-                      <span className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-extrabold flex items-center gap-1.5 shadow">
-                        <Tv className="w-4 h-4" />
-                        <span>Canales en vivo (TV & Fútbol)</span>
-                      </span>
                       <button
                         type="button"
                         onClick={() => navigate('/deportes')}
-                        className="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold text-zinc-200 hover:text-white flex items-center gap-1.5 transition"
+                        className="min-h-[44px] px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold text-zinc-200 hover:text-white flex items-center gap-1.5 transition"
                       >
                         <Trophy className="w-4 h-4 text-amber-400" />
                         <span>Agenda y Partidos</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate('/canales')}
+                        className="min-h-[44px] px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-extrabold flex items-center gap-1.5 shadow"
+                      >
+                        <Tv className="w-4 h-4" />
+                        <span>Canales en vivo (TV & Fútbol)</span>
                       </button>
                     </div>
                     <SportsLiveGrid
