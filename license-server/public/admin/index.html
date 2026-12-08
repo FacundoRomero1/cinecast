@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>CineCast · Cuentas</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Login -->
+  <main id="login-view" class="login hidden">
+    <form id="login-form" class="login-card">
+      <div class="brand"><span class="logo">C</span> CineCast · Panel</div>
+      <label for="login-password">Contraseña de administrador</label>
+      <input id="login-password" type="password" autocomplete="current-password" required autofocus />
+      <button type="submit" class="btn primary">Entrar</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <!-- Panel -->
+  <div id="app-view" class="hidden">
+    <header class="topbar">
+      <div class="brand"><span class="logo">C</span> CineCast · Cuentas</div>
+      <div class="topbar-actions">
+        <button id="btn-new" class="btn primary">+ Nueva cuenta</button>
+        <button id="btn-logout" class="btn ghost">Salir</button>
+      </div>
+    </header>
+
+    <main class="content">
+      <section class="stats" id="stats"></section>
+
+      <div class="toolbar">
+        <input id="search" type="search" placeholder="Buscar por usuario, nombre o contacto…" />
+      </div>
+
+      <div class="table-wrap">
+        <table class="accounts">
+          <thead>
+            <tr>
+              <th>Cuenta</th>
+              <th>Estado</th>
+              <th>Pagado hasta</th>
+              <th class="num">Disp.</th>
+              <th>Monto</th>
+              <th>Última conexión</th>
+            </tr>
+          </thead>
+          <tbody id="accounts-body"></tbody>
+        </table>
+        <p id="empty" class="empty hidden">Todavía no hay cuentas. Creá la primera con “+ Nueva cuenta”.</p>
+      </div>
+    </main>
+  </div>
+
+  <!-- Detalle de cuenta -->
+  <dialog id="detail" class="drawer"></dialog>
+
+  <!-- Nueva cuenta -->
+  <dialog id="create" class="modal">
+    <form id="create-form" method="dialog">
+      <h2>Nueva cuenta</h2>
+      <div class="grid2">
+        <label>Usuario<input name="username" required minlength="3" maxlength="32" pattern="[a-zA-Z0-9._\-]+" autocomplete="off" /></label>
+        <label>Contraseña
+          <span class="with-btn">
+            <input name="password" required minlength="6" autocomplete="new-password" />
+            <button type="button" class="btn small" id="gen-pass">Generar</button>
+          </span>
+        </label>
+        <label>Nombre a mostrar<input name="displayName" maxlength="60" /></label>
+        <label>Contacto (tel / email)<input name="contact" maxlength="120" /></label>
+        <label>Pagado hasta<input name="paidUntil" type="date" /></label>
+        <label>Monto mensual<input name="monthlyAmount" maxlength="40" placeholder="$ 3000" /></label>
+        <label>Máx. dispositivos<input name="maxDevices" type="number" min="1" max="20" value="2" /></label>
+        <label>Máx. perfiles<input name="maxProfiles" type="number" min="1" max="10" value="4" /></label>
+      </div>
+      <label>Notas<textarea name="notes" rows="2" maxlength="2000"></textarea></label>
+      <p class="error" id="create-error" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="btn ghost" id="create-cancel">Cancelar</button>
+        <button type="submit" class="btn primary">Crear cuenta</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script src="app.js" type="module"></script>
+</body>
+</html>
