@@ -5,9 +5,14 @@ import {
   type CachedStatus,
   type LicenseProfile,
   type LicenseStatus,
+  type RegisterResult,
+  type SignupInfo,
   cachedAllows,
   createProfile,
+  fetchSignupInfo,
   fetchStatus,
+  getReferralCodeFromUrl,
+  register,
   getActiveProfileId,
   getCachedStatus,
   getSession,
@@ -17,7 +22,7 @@ import {
   setActiveProfileId,
 } from './licenseClient';
 
-type View = 'checking' | 'login' | 'blocked' | 'offline' | 'profiles' | 'app';
+type View = 'checking' | 'login' | 'register' | 'welcome' | 'blocked' | 'offline' | 'profiles' | 'app';
 
 const RECHECK_ON_FOCUS_MS = 2 * 60_000;
 
@@ -41,6 +46,26 @@ const REASON_TEXT: Record<string, { title: string; body: string }> = {
     title: 'Tu suscripción venció',
     body: 'Para seguir usando CineCast, renová tu pago con el administrador. Apenas lo registre, tocá “Volver a verificar”.',
   },
+  PENDING: {
+    title: 'Tu cuenta está pendiente de pago',
+    body: 'Tu cuenta ya está creada. Coordiná el pago con el administrador y, apenas lo registre, tocá “Volver a verificar” para empezar a ver.',
+  },
+};
+
+const REGISTER_ERRORS: Record<string, string> = {
+  REGISTRATION_CLOSED: 'Por ahora no se pueden crear cuentas nuevas. Comunicate con el administrador.',
+  BAD_USERNAME: 'El usuario debe tener de 3 a 32 caracteres: letras, números, punto o guion, sin espacios.',
+  BAD_PASSWORD: 'La contraseña debe tener al menos 6 caracteres.',
+  CONTACT_REQUIRED: 'Dejanos un teléfono o email para coordinar el pago.',
+  BAD_REFERRAL_CODE: 'Ese código de invitación no existe. Revisalo o dejalo vacío.',
+  USERNAME_TAKEN: 'Ese usuario ya está en uso. Probá con otro.',
+  TOO_MANY_ATTEMPTS: 'Se crearon demasiadas cuentas desde esta conexión. Probá más tarde.',
+  NETWORK: 'No se pudo conectar con el servidor. Revisá tu conexión e intentá otra vez.',
+};
+
+const BONUS_DENIED_TEXT: Record<string, string> = {
+  DEVICE_ALREADY_USED: 'El mes gratis por invitación es uno por dispositivo, y este ya se usó para otra cuenta.',
+  PROMO_ENDED: 'La promo “Trae a un amigo” está pausada en este momento.',
 };
 
 const LOGIN_ERRORS: Record<string, string> = {
@@ -73,7 +98,27 @@ const secondaryBtn =
 const inputCls =
   'w-full min-h-[48px] px-4 rounded-xl bg-zinc-900 border border-zinc-700 text-white text-base outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/40';
 
-const LoginScreen: React.FC<{ notice?: string; onLoggedIn: (s: LicenseStatus) => void }> = ({ notice, onLoggedIn }) => {
+/** Info de registro/promo para el login. Si falla la red, no se muestra "Crear cuenta". */
+function useSignupInfo(): SignupInfo | null {
+  const [info, setInfo] = useState<SignupInfo | null>(null);
+  useEffect(() => {
+    let alive = true;
+    fetchSignupInfo()
+      .then((i) => alive && setInfo(i))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return info;
+}
+
+const LoginScreen: React.FC<{
+  notice?: string;
+  onLoggedIn: (s: LicenseStatus) => void;
+  onRegister: () => void;
+}> = ({ notice, onLoggedIn, onRegister }) => {
+  const signup = useSignupInfo();
   const [username, setUsername] = useState(() => getSession()?.username || '');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -103,7 +148,7 @@ const LoginScreen: React.FC<{ notice?: string; onLoggedIn: (s: LicenseStatus) =>
       <form onSubmit={submit} className="w-full max-w-sm space-y-4 text-left">
         <div className="text-center mb-2">
           <h1 className="text-2xl font-extrabold">Iniciá sesión</h1>
-          <p className="text-sm text-zinc-400 mt-1">Usá el usuario y la contraseña que te dio el administrador.</p>
+          <p className="text-sm text-zinc-400 mt-1">Entrá con tu usuario y tu contraseña.</p>
         </div>
         {notice && <p className="text-sm text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl p-3">{notice}</p>}
         <label className="block space-y-1.5">
@@ -138,10 +183,123 @@ const LoginScreen: React.FC<{ notice?: string; onLoggedIn: (s: LicenseStatus) =>
           {busy ? 'Entrando…' : 'Entrar'}
         </button>
         {slow && <p className="text-xs text-zinc-500 text-center">Conectando con el servidor, puede tardar hasta un minuto…</p>}
+        {signup?.registrationOpen && (
+          <div className="pt-4 border-t border-zinc-800 text-center space-y-3">
+            <p className="text-sm text-zinc-400">¿No tenés cuenta?</p>
+            <button type="button" className={`${secondaryBtn} w-full`} onClick={onRegister}>
+              Crear cuenta
+            </button>
+            {signup.referralPromo && (
+              <p className="text-xs text-emerald-400">🎁 Si un amigo te pasó su código, tenés 1 mes gratis.</p>
+            )}
+          </div>
+        )}
       </form>
     </Screen>
   );
 };
+
+const RegisterScreen: React.FC<{ onDone: (r: RegisterResult) => void; onBack: () => void }> = ({ onDone, onBack }) => {
+  const signup = useSignupInfo();
+  const [form, setForm] = useState({
+    username: '',
+    password: '',
+    displayName: '',
+    contact: '',
+    referralCode: getReferralCodeFromUrl(),
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: e.target.value });
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      onDone(
+        await register({
+          ...form,
+          username: form.username.trim().toLowerCase(),
+          referralCode: form.referralCode.trim(),
+        })
+      );
+    } catch (err) {
+      const reason = err instanceof LicenseError ? err.reason : 'NETWORK';
+      setError(REGISTER_ERRORS[reason] || 'No se pudo crear la cuenta.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const field = (label: string, k: keyof typeof form, props: React.InputHTMLAttributes<HTMLInputElement> = {}) => (
+    <label className="block space-y-1.5">
+      <span className="text-xs font-semibold text-zinc-400">{label}</span>
+      <input className={inputCls} value={form[k]} onChange={set(k)} {...props} />
+    </label>
+  );
+
+  return (
+    <Screen>
+      <form onSubmit={submit} className="w-full max-w-sm space-y-4 text-left">
+        <div className="text-center mb-2">
+          <h1 className="text-2xl font-extrabold">Crear cuenta</h1>
+          <p className="text-sm text-zinc-400 mt-1">Tu cuenta se habilita cuando se registra el pago.</p>
+        </div>
+        {field('Usuario', 'username', {
+          autoCapitalize: 'none',
+          autoCorrect: 'off',
+          spellCheck: false,
+          autoComplete: 'username',
+          required: true,
+          minLength: 3,
+          maxLength: 32,
+          autoFocus: true,
+        })}
+        {field('Contraseña', 'password', { type: 'password', autoComplete: 'new-password', required: true, minLength: 6 })}
+        {field('Tu nombre', 'displayName', { maxLength: 60 })}
+        {field('Teléfono o email (para coordinar el pago)', 'contact', { required: true, maxLength: 120 })}
+        {field('Código de invitación (opcional)', 'referralCode', {
+          autoCapitalize: 'characters',
+          autoCorrect: 'off',
+          spellCheck: false,
+          maxLength: 12,
+          placeholder: 'Ej. K7QM2X',
+        })}
+        {signup?.referralPromo && (
+          <p className="text-xs text-emerald-400">🎁 Con el código de un amigo arrancás con 1 mes gratis.</p>
+        )}
+        {error && (
+          <p role="alert" className="text-sm text-red-400">
+            {error}
+          </p>
+        )}
+        <button type="submit" className={`${primaryBtn} w-full`} disabled={busy}>
+          {busy ? 'Creando…' : 'Crear cuenta'}
+        </button>
+        <button type="button" className={`${secondaryBtn} w-full`} onClick={onBack}>
+          Ya tengo cuenta
+        </button>
+      </form>
+    </Screen>
+  );
+};
+
+const WelcomeScreen: React.FC<{ onStart: () => void }> = ({ onStart }) => (
+  <Screen>
+    <div className="max-w-md space-y-3">
+      <div className="text-5xl">🎁</div>
+      <h1 className="text-2xl font-extrabold">¡Bienvenido! Tenés 1 mes gratis</h1>
+      <p className="text-sm text-zinc-400">
+        Gracias a la invitación de tu amigo, ya podés usar CineCast. Cuando quieras, en Ajustes vas a encontrar tu propio código
+        para invitar a otros y ganar meses gratis.
+      </p>
+    </div>
+    <button type="button" className={`${primaryBtn} mt-8`} onClick={onStart} autoFocus>
+      Empezar
+    </button>
+  </Screen>
+);
 
 const CheckingScreen: React.FC = () => {
   const [slow, setSlow] = useState(false);
@@ -161,14 +319,16 @@ const CheckingScreen: React.FC = () => {
 const MessageScreen: React.FC<{
   title: string;
   body: string;
+  extra?: string;
   onRetry: () => void;
   onLogout: () => void;
   retrying: boolean;
-}> = ({ title, body, onRetry, onLogout, retrying }) => (
+}> = ({ title, body, extra, onRetry, onLogout, retrying }) => (
   <Screen>
     <div className="max-w-md space-y-3">
       <h1 className="text-2xl font-extrabold">{title}</h1>
       <p className="text-sm text-zinc-400">{body}</p>
+      {extra && <p className="text-sm text-amber-300">{extra}</p>}
     </div>
     <div className="flex flex-wrap gap-3 justify-center mt-8">
       <button type="button" className={primaryBtn} onClick={onRetry} disabled={retrying} autoFocus>
@@ -284,12 +444,14 @@ export const LicenseGate: React.FC<{ children: React.ReactNode }> = ({ children 
   const [status, setStatus] = useState<CachedStatus | LicenseStatus | null>(() => getCachedStatus());
   const [view, setView] = useState<View>(() => {
     if (bypass) return 'app';
-    if (!getSession()) return 'login';
+    // Si llegó con un link de invitación (?ref=CODIGO), ir directo a "Crear cuenta".
+    if (!getSession()) return getReferralCodeFromUrl() ? 'register' : 'login';
     const cache = getCachedStatus();
     if (isCacheUsable(cache)) return cachedAllows(cache) ? pickView(cache) : 'blocked';
     return 'checking';
   });
   const [notice, setNotice] = useState('');
+  const [blockedExtra, setBlockedExtra] = useState('');
   const [retrying, setRetrying] = useState(false);
   const lastCheckRef = useRef(0);
 
@@ -384,14 +546,37 @@ export const LicenseGate: React.FC<{ children: React.ReactNode }> = ({ children 
     return (
       <LoginScreen
         notice={notice}
+        onRegister={() => setView('register')}
         onLoggedIn={(s) => {
           setNotice('');
+          setBlockedExtra('');
           setStatus(s);
           setActiveProfileId(null);
-          enterWith(s);
+          // Una cuenta pendiente de pago puede iniciar sesión, pero ve "pendiente".
+          if (!s.allowed) setView('blocked');
+          else enterWith(s);
         }}
       />
     );
+  }
+  if (view === 'register') {
+    return (
+      <RegisterScreen
+        onBack={() => setView('login')}
+        onDone={(r) => {
+          setNotice('');
+          setStatus(r);
+          setActiveProfileId(null);
+          setBlockedExtra(r.bonusDenied ? BONUS_DENIED_TEXT[r.bonusDenied] || '' : '');
+          if (!r.allowed) setView('blocked');
+          else if (r.welcomeBonus) setView('welcome');
+          else enterWith(r);
+        }}
+      />
+    );
+  }
+  if (view === 'welcome') {
+    return <WelcomeScreen onStart={() => (status ? enterWith(status) : setView('checking'))} />;
   }
   if (view === 'offline') {
     return (
@@ -406,7 +591,16 @@ export const LicenseGate: React.FC<{ children: React.ReactNode }> = ({ children 
   }
   if (view === 'blocked') {
     const t = REASON_TEXT[status?.reason || 'SUSPENDED'] || REASON_TEXT.SUSPENDED;
-    return <MessageScreen title={t.title} body={t.body} onRetry={retry} onLogout={doLogout} retrying={retrying} />;
+    return (
+      <MessageScreen
+        title={t.title}
+        body={t.body}
+        extra={status?.reason === 'PENDING' ? blockedExtra : undefined}
+        onRetry={retry}
+        onLogout={doLogout}
+        retrying={retrying}
+      />
+    );
   }
   // view === 'profiles'
   if (!status) return <CheckingScreen />;

@@ -19,11 +19,13 @@ export function daysLeft(paidUntil, now = Date.now()) {
  * Devuelve { allowed, reason }:
  *  - ACTIVE     puede usar la app
  *  - SUSPENDED  bloqueada a mano desde el panel
+ *  - PENDING    se registró sola y todavía no pagó
  *  - EXPIRED    pasó la fecha "pagado hasta"
  */
 export function evaluateAccess(account, now = Date.now()) {
   if (!account) return { allowed: false, reason: 'NOT_FOUND' };
   if (account.status === 'suspended') return { allowed: false, reason: 'SUSPENDED' };
+  if (account.status === 'pending') return { allowed: false, reason: 'PENDING' };
   const left = daysLeft(account.paid_until, now);
   if (left !== null && left < 0) return { allowed: false, reason: 'EXPIRED' };
   return { allowed: true, reason: 'ACTIVE' };

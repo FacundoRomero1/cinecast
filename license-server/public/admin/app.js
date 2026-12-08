@@ -23,6 +23,7 @@ const STATE_LABEL = {
   EXPIRING: 'Vence pronto',
   EXPIRED: 'Vencida',
   SUSPENDED: 'Bloqueada',
+  PENDING: 'Pendiente de pago',
 };
 
 const PLATFORM_LABEL = { windows: 'PC', android: 'Android', 'android-tv': 'Android TV', ios: 'iPhone/iPad', web: 'Navegador' };
@@ -129,7 +130,38 @@ function showLogin() {
 async function showApp() {
   $('#login-view').classList.add('hidden');
   $('#app-view').classList.remove('hidden');
-  await loadAccounts();
+  await Promise.all([loadAccounts(), loadSettings()]);
+}
+
+// ---------------------------------------------------------------- Interruptores
+
+async function loadSettings() {
+  const s = await run(() => api('/settings'));
+  if (s) renderSettings(s);
+}
+
+function renderSettings(s) {
+  const toggle = (key, on, labelOn, labelOff, help) =>
+    h(
+      'button',
+      {
+        class: `switch${on ? ' on' : ''}`,
+        title: help,
+        onclick: async () => {
+          const next = await run(() => api('/settings', { method: 'PATCH', body: { [key]: !on } }));
+          if (next) {
+            renderSettings(next);
+            toast(on ? `${labelOff}` : `${labelOn}`);
+          }
+        },
+      },
+      h('span', { class: 'knob' }),
+      on ? labelOn : labelOff
+    );
+  $('#settings').replaceChildren(
+    toggle('registrationOpen', s.registrationOpen, 'Registro abierto', 'Registro cerrado', 'Si está abierto, cualquiera puede crearse una cuenta desde la app (queda pendiente de pago).'),
+    toggle('referralPromo', s.referralPromo, 'Promo “Trae a un amigo”: activa', 'Promo “Trae a un amigo”: pausada', 'Con código: el invitado gana 1 mes al registrarse y quien lo invitó gana 1 mes cuando el amigo paga.')
+  );
 }
 
 async function loadAccounts() {
@@ -153,6 +185,7 @@ function renderStats() {
     ['EXPIRING', count('EXPIRING'), 'Vencen en ≤ 5 días'],
     ['EXPIRED', count('EXPIRED'), 'Vencidas'],
     ['SUSPENDED', count('SUSPENDED'), 'Bloqueadas'],
+    ['PENDING', count('PENDING'), 'Pendientes de pago'],
   ];
   $('#stats').replaceChildren(
     ...cards.map(([state, n, label]) =>
@@ -181,7 +214,17 @@ function renderTable() {
       h(
         'tr',
         { onclick: () => openDetail(a.id) },
-        h('td', {}, h('div', {}, a.displayName || a.username), h('div', { class: 'sub' }, `@${a.username}`)),
+        h(
+          'td',
+          {},
+          h('div', {}, a.displayName || a.username),
+          h(
+            'div',
+            { class: 'sub' },
+            `@${a.username}`,
+            a.referredByUsername ? ` · invitado por @${a.referredByUsername}` : a.selfRegistered ? ' · se registró solo' : ''
+          )
+        ),
         h('td', {}, badge(a.state)),
         h('td', {}, h('div', {}, fmtDate(a.paidUntil)), h('div', { class: 'sub' }, daysText(a.daysLeft))),
         h('td', { class: 'num' }, `${a.deviceCount}/${a.maxDevices}`),
@@ -210,7 +253,7 @@ function afterChange(data, msg) {
   loadAccounts();
 }
 
-function renderDetail({ account: a, devices, profiles, payments }) {
+function renderDetail({ account: a, devices, profiles, payments, referredBy, invited = [] }) {
   const dlg = $('#detail');
   const blocked = a.status === 'suspended';
 
@@ -243,7 +286,9 @@ function renderDetail({ account: a, devices, profiles, payments }) {
           {},
           blocked
             ? 'Bloqueada a mano: la app muestra “acceso suspendido”.'
-            : a.state === 'EXPIRED'
+            : a.state === 'PENDING'
+              ? 'Se registró y espera su primer pago. Registrá un pago (+1 mes) para habilitarla.'
+              : a.state === 'EXPIRED'
               ? 'Venció el pago: la app está bloqueada hasta que registres un pago.'
               : 'Puede usar la app normalmente.'
         )
@@ -274,7 +319,12 @@ function renderDetail({ account: a, devices, profiles, payments }) {
         body: { months, amount: amountInput.value, note: noteInput.value },
       })
     );
-    afterChange(data, `Pago registrado: +${months} ${months === 1 ? 'mes' : 'meses'}`);
+    const reward = data?.referralReward;
+    afterChange(
+      data,
+      `Pago registrado: +${months} ${months === 1 ? 'mes' : 'meses'}` +
+        (reward ? `. 🎁 @${reward.username} ganó 1 mes gratis por invitarlo.` : '')
+    );
   };
   const dateInput = h('input', { type: 'date', value: a.paidUntil || '' });
   const base = a.paidUntil && a.daysLeft >= 0 ? a.paidUntil : todayIso();
@@ -306,7 +356,11 @@ function renderDetail({ account: a, devices, profiles, payments }) {
           class: 'btn',
           onclick: async () => {
             const data = await run(() =>
-              api(`/accounts/${a.id}`, { method: 'PATCH', body: { paidUntil: dateInput.value || null } })
+              api(`/accounts/${a.id}`, {
+                method: 'PATCH',
+                // Una cuenta pendiente se habilita al fijarle una fecha.
+                body: { paidUntil: dateInput.value || null, ...(a.status === 'pending' && dateInput.value ? { status: 'active' } : {}) },
+              })
             );
             afterChange(data, dateInput.value ? 'Fecha actualizada' : 'Sin vencimiento');
           },
@@ -325,13 +379,46 @@ function renderDetail({ account: a, devices, profiles, payments }) {
               h(
                 'span',
                 {},
-                `+${p.months} ${p.months === 1 ? 'mes' : 'meses'}${p.amount ? ` · ${p.amount}` : ''}${p.note ? ` · ${p.note}` : ''}`
+                `${p.kind && p.kind !== 'payment' ? '🎁 ' : ''}+${p.months} ${p.months === 1 ? 'mes' : 'meses'}${p.amount ? ` · ${p.amount}` : ''}${p.note ? ` · ${p.note}` : ''}`
               ),
               h('span', { class: 'meta' }, `${fmtDate(p.createdAt)} → hasta ${fmtDate(p.paidUntilAfter)}`)
             )
           )
         )
       : null
+  );
+
+  // --- Invitaciones ("Trae a un amigo")
+  const referralSec = h(
+    'section',
+    {},
+    h('h3', {}, 'Invitaciones'),
+    h(
+      'p',
+      { class: 'sub' },
+      'Código de invitación: ',
+      h('strong', { class: 'code' }, a.referralCode || '—'),
+      referredBy ? ` · Lo invitó @${referredBy.username}` : ''
+    ),
+    invited.length
+      ? h(
+          'ul',
+          { class: 'list' },
+          invited.map((r) =>
+            h(
+              'li',
+              {},
+              h('span', {}, `${r.displayName || r.username} (@${r.username})`),
+              h(
+                'span',
+                { class: 'meta' },
+                badge(r.state),
+                r.rewarded ? ' · 🎁 mes ganado' : ' · gana el mes cuando este amigo pague'
+              )
+            )
+          )
+        )
+      : h('p', { class: 'sub' }, 'Todavía no invitó a nadie.')
   );
 
   // --- Dispositivos
@@ -508,7 +595,7 @@ function renderDetail({ account: a, devices, profiles, payments }) {
     )
   );
 
-  dlg.replaceChildren(head, access, payment, devicesSec, profilesSec, dataSec, dangerSec);
+  dlg.replaceChildren(head, access, payment, referralSec, devicesSec, profilesSec, dataSec, dangerSec);
 }
 
 // ---------------------------------------------------------------- Nueva cuenta

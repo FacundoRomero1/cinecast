@@ -1,26 +1,42 @@
 // API pública que consume la app CineCast (PC, Android, TV, web).
 // Autenticación: usuario + contraseña una vez -> token por dispositivo (Bearer).
 import { Router } from 'express';
-import { one, query } from '../db.js';
-import { evaluateAccess } from '../access.js';
-import { DUMMY_HASH, createRateLimiter, hashToken, newDeviceToken, verifyPassword } from '../security.js';
+import { assignReferralCode, getSettings, one, query } from '../db.js';
+import { evaluateAccess, todayLocal } from '../access.js';
+import {
+  DUMMY_HASH,
+  createRateLimiter,
+  hashPassword,
+  hashToken,
+  newDeviceToken,
+  verifyPassword,
+} from '../security.js';
 
 const CHECK_INTERVAL_SEC = 20 * 60;
+const USERNAME_RE = /^[a-z0-9._-]{3,32}$/;
 const loginLimiter = createRateLimiter({ max: 20, windowMs: 15 * 60_000 });
+const registerLimiter = createRateLimiter({ max: 5, windowMs: 60 * 60_000 });
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
-function publicProfiles(rows) {
+async function listProfiles(accountId) {
+  const { rows } = await query('SELECT id, name, avatar FROM profiles WHERE account_id = $1 ORDER BY id', [accountId]);
   return rows.map((p) => ({ id: p.id, name: p.name, avatar: p.avatar }));
 }
 
-async function listProfiles(accountId) {
-  const { rows } = await query('SELECT id, name, avatar FROM profiles WHERE account_id = $1 ORDER BY id', [accountId]);
-  return publicProfiles(rows);
+async function referralStats(accountId) {
+  const { rows } = await query(
+    `SELECT count(*)::int AS invited, count(*) FILTER (WHERE referral_rewarded)::int AS rewarded
+       FROM accounts WHERE referred_by = $1`,
+    [accountId]
+  );
+  return rows[0];
 }
 
 async function statusPayload(account) {
   const access = evaluateAccess(account);
+  const settings = await getSettings();
+  const stats = access.allowed ? await referralStats(account.id) : { invited: 0, rewarded: 0 };
   return {
     allowed: access.allowed,
     reason: access.reason,
@@ -29,7 +45,51 @@ async function statusPayload(account) {
     paidUntil: account.paid_until,
     maxProfiles: account.max_profiles,
     profiles: access.allowed ? await listProfiles(account.id) : [],
+    referral: {
+      code: account.referral_code,
+      promoActive: settings.referralPromo,
+      invited: stats.invited,
+      monthsEarned: stats.rewarded,
+    },
     checkAgainInSec: CHECK_INTERVAL_SEC,
+  };
+}
+
+/** Registra (o renueva) este dispositivo para la cuenta y devuelve un token nuevo. Respeta el límite. */
+async function issueDeviceToken(account, { deviceId, deviceName, platform }) {
+  const existing = await one('SELECT id FROM devices WHERE account_id = $1 AND device_id = $2', [account.id, deviceId]);
+  if (!existing) {
+    const { rows } = await query('SELECT count(*)::int AS n FROM devices WHERE account_id = $1', [account.id]);
+    if (rows[0].n >= account.max_devices) return null;
+  }
+  const token = newDeviceToken();
+  await query(
+    `INSERT INTO devices (account_id, device_id, name, platform, token_hash)
+          VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (account_id, device_id)
+     DO UPDATE SET name = EXCLUDED.name, platform = EXCLUDED.platform,
+                   token_hash = EXCLUDED.token_hash, last_seen_at = now()`,
+    [account.id, deviceId, deviceName, platform, hashToken(token)]
+  );
+  await query('UPDATE accounts SET last_seen_at = now() WHERE id = $1', [account.id]);
+  return token;
+}
+
+async function ensureDefaultProfile(account) {
+  const { rows } = await query('SELECT count(*)::int AS n FROM profiles WHERE account_id = $1', [account.id]);
+  if (rows[0].n === 0) {
+    await query('INSERT INTO profiles (account_id, name) VALUES ($1, $2)', [
+      account.id,
+      (account.display_name || account.username).slice(0, 30),
+    ]);
+  }
+}
+
+function readDevice(body) {
+  return {
+    deviceId: str(body?.deviceId, 128),
+    deviceName: str(body?.deviceName, 80) || 'Dispositivo',
+    platform: str(body?.platform, 40),
   };
 }
 
@@ -68,6 +128,107 @@ export function createClientRouter() {
     next();
   });
 
+  // Para la pantalla de login: ¿mostrar "Crear cuenta"? ¿hay promo de invitación?
+  router.get('/signup-info', async (_req, res, next) => {
+    try {
+      res.json(await getSettings());
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/register', async (req, res, next) => {
+    try {
+      const settings = await getSettings();
+      if (!settings.registrationOpen) return res.status(403).json({ ok: false, reason: 'REGISTRATION_CLOSED' });
+
+      const username = str(req.body?.username, 64).toLowerCase();
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const displayName = str(req.body?.displayName, 60);
+      const contact = str(req.body?.contact, 120);
+      const code = str(req.body?.referralCode, 20).toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const device = readDevice(req.body);
+
+      if (!USERNAME_RE.test(username)) return res.status(400).json({ ok: false, reason: 'BAD_USERNAME' });
+      if (password.length < 6 || password.length > 128) return res.status(400).json({ ok: false, reason: 'BAD_PASSWORD' });
+      if (!contact) return res.status(400).json({ ok: false, reason: 'CONTACT_REQUIRED' });
+      if (device.deviceId.length < 8) return res.status(400).json({ ok: false, reason: 'BAD_REQUEST' });
+
+      let referrer = null;
+      if (code) {
+        referrer = await one('SELECT id, username FROM accounts WHERE referral_code = $1', [code]);
+        if (!referrer) return res.status(400).json({ ok: false, reason: 'BAD_REFERRAL_CODE' });
+      }
+      if (await one('SELECT 1 FROM accounts WHERE username = $1', [username])) {
+        return res.status(409).json({ ok: false, reason: 'USERNAME_TAKEN' });
+      }
+      // Contar el intento recién acá, para no castigar errores de tipeo en el formulario.
+      if (registerLimiter(req.ip)) return res.status(429).json({ ok: false, reason: 'TOO_MANY_ATTEMPTS' });
+
+      // Mes de bienvenida: con código válido, promo activa y una sola vez por dispositivo.
+      let welcomeBonus = false;
+      let bonusDenied = null;
+      if (referrer && settings.referralPromo) {
+        const used = await one(
+          `SELECT 1 FROM accounts WHERE signup_device_id = $1
+           UNION SELECT 1 FROM devices WHERE device_id = $1 LIMIT 1`,
+          [device.deviceId]
+        );
+        if (used) bonusDenied = 'DEVICE_ALREADY_USED';
+        else welcomeBonus = true;
+      } else if (referrer) {
+        bonusDenied = 'PROMO_ENDED';
+      }
+
+      const today = todayLocal();
+      let account;
+      try {
+        account = await one(
+          `INSERT INTO accounts (username, password_hash, display_name, contact, status, paid_until,
+                                 referred_by, self_registered, signup_device_id)
+           VALUES ($1, $2, $3, $4, $5,
+                   CASE WHEN $6 THEN ($7::date + make_interval(months => 1))::date ELSE NULL END,
+                   $8, true, $9)
+           RETURNING *`,
+          [
+            username,
+            await hashPassword(password),
+            displayName,
+            contact,
+            welcomeBonus ? 'active' : 'pending',
+            welcomeBonus,
+            today,
+            referrer?.id ?? null,
+            device.deviceId,
+          ]
+        );
+      } catch (err) {
+        if (err.code === '23505') return res.status(409).json({ ok: false, reason: 'USERNAME_TAKEN' });
+        throw err;
+      }
+      account.referral_code = await assignReferralCode(account.id);
+      if (welcomeBonus) {
+        await query(
+          `INSERT INTO payments (account_id, months, amount, note, paid_until_after, kind)
+           VALUES ($1, 1, '', $2, $3, 'welcome_bonus')`,
+          [account.id, `Mes gratis por invitación de @${referrer.username}`, account.paid_until]
+        );
+      }
+      await ensureDefaultProfile(account);
+      const token = await issueDeviceToken(account, device);
+
+      res.status(201).json({
+        ok: true,
+        token,
+        welcomeBonus,
+        bonusDenied,
+        ...(await statusPayload(account)),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/login', async (req, res, next) => {
     try {
       if (loginLimiter(req.ip)) {
@@ -75,10 +236,8 @@ export function createClientRouter() {
       }
       const username = str(req.body?.username, 64).toLowerCase();
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
-      const deviceId = str(req.body?.deviceId, 128);
-      const deviceName = str(req.body?.deviceName, 80) || 'Dispositivo';
-      const platform = str(req.body?.platform, 40);
-      if (!username || !password || deviceId.length < 8) {
+      const device = readDevice(req.body);
+      if (!username || !password || device.deviceId.length < 8) {
         return res.status(400).json({ ok: false, reason: 'BAD_REQUEST' });
       }
 
@@ -88,42 +247,17 @@ export function createClientRouter() {
         return res.status(401).json({ ok: false, reason: 'BAD_CREDENTIALS' });
       }
 
+      // Las pendientes de pago sí pueden entrar: ven "pendiente" y la app se habilita sola cuando pagan.
       const access = evaluateAccess(account);
-      if (!access.allowed) {
+      if (!access.allowed && access.reason !== 'PENDING') {
         return res.status(403).json({ ok: false, reason: access.reason });
       }
 
-      const existing = await one('SELECT id FROM devices WHERE account_id = $1 AND device_id = $2', [
-        account.id,
-        deviceId,
-      ]);
-      if (!existing) {
-        const { rows } = await query('SELECT count(*)::int AS n FROM devices WHERE account_id = $1', [account.id]);
-        if (rows[0].n >= account.max_devices) {
-          return res.status(403).json({ ok: false, reason: 'DEVICE_LIMIT', maxDevices: account.max_devices });
-        }
+      const token = await issueDeviceToken(account, device);
+      if (!token) {
+        return res.status(403).json({ ok: false, reason: 'DEVICE_LIMIT', maxDevices: account.max_devices });
       }
-
-      const token = newDeviceToken();
-      await query(
-        `INSERT INTO devices (account_id, device_id, name, platform, token_hash)
-              VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (account_id, device_id)
-         DO UPDATE SET name = EXCLUDED.name, platform = EXCLUDED.platform,
-                       token_hash = EXCLUDED.token_hash, last_seen_at = now()`,
-        [account.id, deviceId, deviceName, platform, hashToken(token)]
-      );
-      await query('UPDATE accounts SET last_seen_at = now() WHERE id = $1', [account.id]);
-
-      // Primera vez: crear un perfil por defecto para que la app tenga a quién mostrar.
-      const { rows: pc } = await query('SELECT count(*)::int AS n FROM profiles WHERE account_id = $1', [account.id]);
-      if (pc[0].n === 0) {
-        await query('INSERT INTO profiles (account_id, name) VALUES ($1, $2)', [
-          account.id,
-          (account.display_name || account.username).slice(0, 30),
-        ]);
-      }
-
+      await ensureDefaultProfile(account);
       res.json({ ok: true, token, ...(await statusPayload(account)) });
     } catch (err) {
       next(err);

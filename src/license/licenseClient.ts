@@ -30,6 +30,7 @@ export type AccessReason =
   | 'ACTIVE'
   | 'SUSPENDED'
   | 'EXPIRED'
+  | 'PENDING'
   | 'SESSION_REVOKED'
   | 'BAD_CREDENTIALS'
   | 'DEVICE_LIMIT'
@@ -51,7 +52,33 @@ export interface LicenseStatus {
   paidUntil: string | null;
   maxProfiles: number;
   profiles: LicenseProfile[];
+  referral?: ReferralInfo;
   checkAgainInSec?: number;
+}
+
+export interface ReferralInfo {
+  code: string | null;
+  promoActive: boolean;
+  invited: number;
+  monthsEarned: number;
+}
+
+export interface SignupInfo {
+  registrationOpen: boolean;
+  referralPromo: boolean;
+}
+
+export interface RegisterInput {
+  username: string;
+  password: string;
+  displayName: string;
+  contact: string;
+  referralCode: string;
+}
+
+export interface RegisterResult extends LicenseStatus {
+  welcomeBonus: boolean;
+  bonusDenied: 'DEVICE_ALREADY_USED' | 'PROMO_ENDED' | null;
 }
 
 export interface CachedStatus extends LicenseStatus {
@@ -60,7 +87,17 @@ export interface CachedStatus extends LicenseStatus {
 
 export class LicenseError extends Error {
   constructor(
-    public reason: AccessReason | 'NETWORK' | 'PROFILE_LIMIT' | 'LAST_PROFILE',
+    public reason:
+      | AccessReason
+      | 'NETWORK'
+      | 'PROFILE_LIMIT'
+      | 'LAST_PROFILE'
+      | 'REGISTRATION_CLOSED'
+      | 'BAD_USERNAME'
+      | 'BAD_PASSWORD'
+      | 'CONTACT_REQUIRED'
+      | 'BAD_REFERRAL_CODE'
+      | 'USERNAME_TAKEN',
     public extra: Record<string, unknown> = {}
   ) {
     super(reason);
@@ -195,6 +232,36 @@ export async function login(username: string, password: string): Promise<License
   const { token: _t, ...status } = data;
   saveCachedStatus(status);
   return status;
+}
+
+/** ¿Está abierto el registro? ¿Hay promo de invitación? (para la pantalla de login) */
+export async function fetchSignupInfo(): Promise<SignupInfo> {
+  return request<SignupInfo>('/signup-info');
+}
+
+/** Crea la cuenta desde la app e inicia sesión en este dispositivo. */
+export async function register(input: RegisterInput): Promise<RegisterResult> {
+  const { name, platform } = getDeviceInfo();
+  const data = await request<RegisterResult & { token: string }>('/register', {
+    method: 'POST',
+    body: JSON.stringify({ ...input, deviceId: getDeviceId(), deviceName: name, platform }),
+  });
+  writeJson(KEY_SESSION, { token: data.token, username: data.username } satisfies StoredSession);
+  const { token: _t, welcomeBonus: _w, bonusDenied: _b, ...status } = data;
+  saveCachedStatus(status);
+  return data;
+}
+
+/** Código de invitación que vino en el link (?ref=CODIGO o ?codigo=CODIGO). */
+export function getReferralCodeFromUrl(): string {
+  try {
+    const qs = new URLSearchParams(window.location.search);
+    const hashQs = new URLSearchParams(window.location.hash.split('?')[1] || '');
+    const raw = qs.get('ref') || qs.get('codigo') || hashQs.get('ref') || hashQs.get('codigo') || '';
+    return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+  } catch {
+    return '';
+  }
 }
 
 /** Consulta el estado actual. Lanza LicenseError('SESSION_REVOKED') si el token ya no sirve. */

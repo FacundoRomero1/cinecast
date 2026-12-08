@@ -188,3 +188,89 @@ test('servir el panel con cabeceras de seguridad', async () => {
   assert.match(res.headers.get('content-security-policy'), /default-src 'self'/);
   assert.match(await res.text(), /CineCast · Cuentas/);
 });
+
+// ---------------------------------------------------------------- Registro y "Trae a un amigo"
+
+const register = (body) => call('/api/client/register', { method: 'POST', body });
+
+test('registro sin código: cuenta pendiente que puede iniciar sesión pero no entrar', async () => {
+  const info = await call('/api/client/signup-info');
+  assert.deepEqual(info.data, { registrationOpen: true, referralPromo: true });
+
+  assert.equal((await register({ username: 'ana', password: 'clave12', deviceId: 'dev-ana-0001' })).data.reason, 'CONTACT_REQUIRED');
+  const r = await register({ username: 'Ana', password: 'clave12', contact: '11 1111', deviceId: 'dev-ana-0001' });
+  assert.equal(r.status, 201);
+  assert.equal(r.data.allowed, false);
+  assert.equal(r.data.reason, 'PENDING');
+  assert.ok(r.data.token, 'queda con sesión para ver "pendiente"');
+  assert.match(r.data.referral.code, /^[A-Z2-9]{6}$/);
+  assert.equal((await register({ username: 'ana', password: 'clave12', contact: 'x', deviceId: 'dev-ana-0002' })).data.reason, 'USERNAME_TAKEN');
+
+  const login = await call('/api/client/login', { method: 'POST', body: { username: 'ana', password: 'clave12', deviceId: 'dev-ana-0001' } });
+  assert.equal(login.status, 200);
+  assert.equal(login.data.reason, 'PENDING');
+});
+
+test('código de invitación: el invitado gana un mes y quien invita gana otro cuando el amigo paga', async () => {
+  const list = await admin('/accounts?q=ana');
+  const ana = list.data.accounts.find((a) => a.username === 'ana');
+  assert.equal(ana.state, 'PENDING');
+
+  // Ana paga -> se habilita
+  await admin(`/accounts/${ana.id}/payments`, { method: 'POST', body: { months: 1 } });
+  const anaDetail = await admin(`/accounts/${ana.id}`);
+  assert.equal(anaDetail.data.account.state, 'ACTIVE');
+  const anaPaidUntil = anaDetail.data.account.paidUntil;
+
+  assert.equal((await register({ username: 'beto', password: 'clave12', contact: 'x', referralCode: 'NOEXISTE', deviceId: 'dev-beto-001' })).data.reason, 'BAD_REFERRAL_CODE');
+
+  const beto = await register({
+    username: 'beto', password: 'clave12', contact: '22 2222',
+    referralCode: anaDetail.data.account.referralCode.toLowerCase(), deviceId: 'dev-beto-001',
+  });
+  assert.equal(beto.status, 201);
+  assert.equal(beto.data.welcomeBonus, true);
+  assert.equal(beto.data.allowed, true, 'el invitado entra con su mes gratis');
+
+  // Otra cuenta desde el mismo dispositivo con código: sin mes gratis
+  const beto2 = await register({
+    username: 'beto2', password: 'clave12', contact: 'x',
+    referralCode: anaDetail.data.account.referralCode, deviceId: 'dev-beto-001',
+  });
+  assert.equal(beto2.data.welcomeBonus, false);
+  assert.equal(beto2.data.bonusDenied, 'DEVICE_ALREADY_USED');
+  assert.equal(beto2.data.reason, 'PENDING');
+
+  // Ana todavía no ganó nada (Beto no pagó)
+  assert.equal((await admin(`/accounts/${ana.id}`)).data.account.paidUntil, anaPaidUntil);
+
+  // Beto paga -> Ana gana 1 mes, una sola vez
+  const betoId = (await admin('/accounts?q=beto')).data.accounts.find((a) => a.username === 'beto').id;
+  const pay = await admin(`/accounts/${betoId}/payments`, { method: 'POST', body: { months: 1 } });
+  assert.equal(pay.data.referralReward.username, 'ana');
+  const expected = new Date(`${anaPaidUntil}T12:00:00Z`);
+  expected.setUTCMonth(expected.getUTCMonth() + 1);
+  const anaAfter = await admin(`/accounts/${ana.id}`);
+  assert.equal(anaAfter.data.account.paidUntil, expected.toISOString().slice(0, 10));
+  assert.equal(anaAfter.data.invited.length, 2);
+  assert.ok(anaAfter.data.payments.some((p) => p.kind === 'referral_bonus'));
+
+  const pay2 = await admin(`/accounts/${betoId}/payments`, { method: 'POST', body: { months: 1 } });
+  assert.equal(pay2.data.referralReward, null, 'el premio se da una sola vez');
+
+  // Ana ve sus estadísticas desde la app
+  const st = await call('/api/client/login', { method: 'POST', body: { username: 'ana', password: 'clave12', deviceId: 'dev-ana-0001' } });
+  assert.equal(st.data.referral.invited, 2);
+  assert.equal(st.data.referral.monthsEarned, 1);
+});
+
+test('interruptores: cerrar registro y pausar la promo', async () => {
+  await admin('/settings', { method: 'PATCH', body: { registrationOpen: false } });
+  assert.equal((await register({ username: 'carla', password: 'clave12', contact: 'x', deviceId: 'dev-carla-01' })).data.reason, 'REGISTRATION_CLOSED');
+  await admin('/settings', { method: 'PATCH', body: { registrationOpen: true, referralPromo: false } });
+  const ana = (await admin('/accounts?q=ana')).data.accounts.find((a) => a.username === 'ana');
+  const carla = await register({ username: 'carla', password: 'clave12', contact: 'x', referralCode: ana.referralCode, deviceId: 'dev-carla-01' });
+  assert.equal(carla.data.welcomeBonus, false);
+  assert.equal(carla.data.bonusDenied, 'PROMO_ENDED');
+  await admin('/settings', { method: 'PATCH', body: { referralPromo: true } });
+});

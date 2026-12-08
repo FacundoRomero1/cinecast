@@ -59,6 +59,31 @@ CREATE TABLE IF NOT EXISTS payments (
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS payments_account_idx ON payments (account_id);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`;
+
+// Cambios sobre tablas existentes (idempotentes: se pueden correr en cada arranque).
+const MIGRATIONS = `
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS referral_code TEXT;
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS referred_by INTEGER REFERENCES accounts(id) ON DELETE SET NULL;
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS referral_rewarded BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS self_registered BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS signup_device_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS accounts_referral_code_idx ON accounts (referral_code);
+CREATE INDEX IF NOT EXISTS accounts_referred_by_idx ON accounts (referred_by);
+CREATE INDEX IF NOT EXISTS accounts_signup_device_idx ON accounts (signup_device_id);
+
+ALTER TABLE accounts DROP CONSTRAINT IF EXISTS accounts_status_check;
+ALTER TABLE accounts ADD CONSTRAINT accounts_status_check CHECK (status IN ('active', 'suspended', 'pending'));
+
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'payment';
+
+INSERT INTO settings (key, value) VALUES ('registration_open', 'true') ON CONFLICT (key) DO NOTHING;
+INSERT INTO settings (key, value) VALUES ('referral_promo', 'true') ON CONFLICT (key) DO NOTHING;
 `;
 
 export async function initDb() {
@@ -93,7 +118,57 @@ export async function initDb() {
     console.warn(`[db] DATABASE_URL no configurada: usando base local (${dir}). Solo para pruebas.`);
   }
   await impl.exec(SCHEMA);
+  await impl.exec(MIGRATIONS);
+  await backfillReferralCodes();
   return impl.kind;
+}
+
+// ---------- Códigos de invitación ----------
+
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // sin 0/O ni 1/I/L, para dictarlo sin errores
+
+export function randomReferralCode() {
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  return Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join('');
+}
+
+/** Asigna un código único a la cuenta (reintenta si choca con otro). */
+export async function assignReferralCode(accountId) {
+  for (let i = 0; i < 8; i++) {
+    try {
+      const { rows } = await query(
+        'UPDATE accounts SET referral_code = $2 WHERE id = $1 AND referral_code IS NULL RETURNING referral_code',
+        [accountId, randomReferralCode()]
+      );
+      return rows[0]?.referral_code || null;
+    } catch (err) {
+      if (err.code !== '23505') throw err; // 23505 = código repetido: probar otro
+    }
+  }
+  throw new Error('No se pudo generar un código de invitación único');
+}
+
+async function backfillReferralCodes() {
+  const { rows } = await query('SELECT id FROM accounts WHERE referral_code IS NULL');
+  for (const r of rows) await assignReferralCode(r.id);
+}
+
+// ---------- Configuración (interruptores del panel) ----------
+
+export async function getSettings() {
+  const { rows } = await query('SELECT key, value FROM settings');
+  const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  return {
+    registrationOpen: map.registration_open !== 'false',
+    referralPromo: map.referral_promo !== 'false',
+  };
+}
+
+export async function setSetting(key, value) {
+  await query(
+    'INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
+    [key, String(value)]
+  );
 }
 
 export function query(sql, params = []) {

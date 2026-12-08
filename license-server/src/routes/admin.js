@@ -1,6 +1,6 @@
 // API del panel de administración. Solo accesible con la sesión del administrador (cookie firmada).
 import { Router } from 'express';
-import { one, query } from '../db.js';
+import { assignReferralCode, getSettings, one, query, setSetting } from '../db.js';
 import { daysLeft, displayState, isValidDate, todayLocal } from '../access.js';
 import {
   ADMIN_SESSION_HOURS,
@@ -46,6 +46,9 @@ function serializeAccount(a) {
     notes: a.notes,
     createdAt: a.created_at,
     lastSeenAt: a.last_seen_at,
+    referralCode: a.referral_code,
+    selfRegistered: a.self_registered,
+    referredByUsername: a.referred_by_username ?? undefined,
     deviceCount: a.device_count != null ? Number(a.device_count) : undefined,
     profileCount: a.profile_count != null ? Number(a.profile_count) : undefined,
   };
@@ -69,7 +72,7 @@ function readAccountFields(body, { creating }) {
   }
   if (body.displayName !== undefined) out.display_name = str(body.displayName, 60) ?? '';
   if (body.status !== undefined) {
-    if (!['active', 'suspended'].includes(body.status)) throw new HttpError(400, 'Estado inválido.');
+    if (!['active', 'suspended', 'pending'].includes(body.status)) throw new HttpError(400, 'Estado inválido.');
     out.status = body.status;
   }
   if (body.paidUntil !== undefined) {
@@ -94,14 +97,19 @@ function readAccountFields(body, { creating }) {
 async function accountDetail(id) {
   const a = await one('SELECT * FROM accounts WHERE id = $1', [id]);
   if (!a) throw new HttpError(404, 'La cuenta no existe.');
-  const [devices, profiles, payments] = await Promise.all([
+  const [devices, profiles, payments, referrer, invited] = await Promise.all([
     query(
       'SELECT id, name, platform, created_at, last_seen_at FROM devices WHERE account_id = $1 ORDER BY last_seen_at DESC',
       [id]
     ),
     query('SELECT id, name, avatar, created_at FROM profiles WHERE account_id = $1 ORDER BY id', [id]),
     query(
-      'SELECT id, months, amount, note, paid_until_after, created_at FROM payments WHERE account_id = $1 ORDER BY id DESC LIMIT 50',
+      'SELECT id, months, amount, note, kind, paid_until_after, created_at FROM payments WHERE account_id = $1 ORDER BY id DESC LIMIT 50',
+      [id]
+    ),
+    a.referred_by ? one('SELECT id, username, display_name FROM accounts WHERE id = $1', [a.referred_by]) : null,
+    query(
+      'SELECT id, username, display_name, status, paid_until, referral_rewarded FROM accounts WHERE referred_by = $1 ORDER BY id',
       [id]
     ),
   ]);
@@ -120,10 +128,52 @@ async function accountDetail(id) {
       months: p.months,
       amount: p.amount,
       note: p.note,
+      kind: p.kind,
       paidUntilAfter: p.paid_until_after,
       createdAt: p.created_at,
     })),
+    referredBy: referrer ? { id: referrer.id, username: referrer.username, displayName: referrer.display_name } : null,
+    invited: invited.rows.map((r) => ({
+      id: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      state: displayState(r),
+      rewarded: r.referral_rewarded,
+    })),
   };
+}
+
+/**
+ * "Trae a un amigo": con el primer pago real de una cuenta invitada, quien la invitó gana 1 mes.
+ * Se marca referral_rewarded en la misma sentencia, así el premio se da una sola vez.
+ */
+async function rewardReferrer(accountId, today) {
+  const { referralPromo } = await getSettings();
+  if (!referralPromo) return null;
+  const claimed = await one(
+    `UPDATE accounts SET referral_rewarded = true
+      WHERE id = $1 AND referred_by IS NOT NULL AND NOT referral_rewarded
+      RETURNING referred_by, username`,
+    [accountId]
+  );
+  if (!claimed) return null;
+  // Si quien invitó no tiene vencimiento (acceso ilimitado), no se le pone uno.
+  const ref = await one(
+    `UPDATE accounts
+        SET paid_until = CASE WHEN paid_until IS NULL AND status <> 'pending' THEN NULL
+                              ELSE (GREATEST(COALESCE(paid_until, $2::date), $2::date) + make_interval(months => 1))::date END,
+            status = CASE WHEN status = 'pending' THEN 'active' ELSE status END,
+            updated_at = now()
+      WHERE id = $1 RETURNING id, username, paid_until`,
+    [claimed.referred_by, today]
+  );
+  if (!ref) return null; // la cuenta que invitó fue borrada
+  await query(
+    `INSERT INTO payments (account_id, months, amount, note, paid_until_after, kind)
+     VALUES ($1, 1, '', $2, COALESCE($3::date, $4::date), 'referral_bonus')`,
+    [ref.id, `Mes gratis por invitar a @${claimed.username}`, ref.paid_until, today]
+  );
+  return { username: ref.username, paidUntil: ref.paid_until };
 }
 
 export function createAdminRouter({ adminPassword, secureCookies }) {
@@ -175,6 +225,21 @@ export function createAdminRouter({ adminPassword, secureCookies }) {
 
   router.get('/me', (_req, res) => res.json({ ok: true, today: todayLocal() }));
 
+  // Interruptores: registro abierto y promo "Trae a un amigo".
+  router.get(
+    '/settings',
+    wrap(async (_req, res) => res.json(await getSettings()))
+  );
+
+  router.patch(
+    '/settings',
+    wrap(async (req, res) => {
+      if (typeof req.body?.registrationOpen === 'boolean') await setSetting('registration_open', req.body.registrationOpen);
+      if (typeof req.body?.referralPromo === 'boolean') await setSetting('referral_promo', req.body.referralPromo);
+      res.json(await getSettings());
+    })
+  );
+
   router.get(
     '/accounts',
     wrap(async (req, res) => {
@@ -182,11 +247,12 @@ export function createAdminRouter({ adminPassword, secureCookies }) {
       const { rows } = await query(
         `SELECT a.*,
                 (SELECT count(*) FROM devices d WHERE d.account_id = a.id) AS device_count,
-                (SELECT count(*) FROM profiles p WHERE p.account_id = a.id) AS profile_count
+                (SELECT count(*) FROM profiles p WHERE p.account_id = a.id) AS profile_count,
+                (SELECT r.username FROM accounts r WHERE r.id = a.referred_by) AS referred_by_username
            FROM accounts a
           WHERE $1 = '' OR a.username LIKE '%' || $1 || '%' OR lower(a.display_name) LIKE '%' || $1 || '%'
                 OR lower(a.contact) LIKE '%' || $1 || '%'
-          ORDER BY a.paid_until ASC NULLS LAST, a.username`,
+          ORDER BY (a.status = 'pending') DESC, a.paid_until ASC NULLS LAST, a.username`,
         [q]
       );
       res.json({ accounts: rows.map(serializeAccount), today: todayLocal() });
@@ -216,6 +282,7 @@ export function createAdminRouter({ adminPassword, secureCookies }) {
           f.notes ?? '',
         ]
       );
+      await assignReferralCode(a.id);
       res.status(201).json(await accountDetail(a.id));
     })
   );
@@ -283,7 +350,8 @@ export function createAdminRouter({ adminPassword, secureCookies }) {
         'INSERT INTO payments (account_id, months, amount, note, paid_until_after) VALUES ($1, $2, $3, $4, $5)',
         [id, months, str(req.body?.amount, 40) ?? '', str(req.body?.note, 200) ?? '', a.paid_until]
       );
-      res.json(await accountDetail(id));
+      const referralReward = await rewardReferrer(id, today);
+      res.json({ ...(await accountDetail(id)), referralReward });
     })
   );
 
