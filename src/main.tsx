@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { NewApp } from './ui/NewApp.tsx';
+import { LicenseGate } from './license/LicenseGate';
 import './index.css';
 import { initTimeTracker } from './app/timeTracker';
 import { installApiFetchInterceptor } from './services/apiOrigin';
@@ -117,7 +118,9 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, E
 const RootContainer: React.FC = () => {
   return (
     <RootErrorBoundary>
-      <NewApp />
+      <LicenseGate>
+        <NewApp />
+      </LicenseGate>
     </RootErrorBoundary>
   );
 };

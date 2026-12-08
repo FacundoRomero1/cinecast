@@ -7,3 +7,4 @@ electron
 *.apk
 *.exe
 *.log
+license-server
