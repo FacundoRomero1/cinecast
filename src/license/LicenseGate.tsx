@@ -122,21 +122,34 @@ const LoginScreen: React.FC<{
   const signup = useSignupInfo();
   const [username, setUsername] = useState(() => getSession()?.username || '');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [slow, setSlow] = useState(false);
   const [error, setError] = useState('');
+  const userRef = useRef<HTMLInputElement | null>(null);
+  const passRef = useRef<HTMLInputElement | null>(null);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!username.trim() || !password) return;
+    if (busy) return;
+    // Fallback al valor real del DOM para evitar fallos silenciosos con teclado Samsung IME o autocompletado
+    const rawUser = (username || userRef.current?.value || '').trim();
+    const rawPass = password || passRef.current?.value || '';
+    if (!rawUser || !rawPass) {
+      setError('Completá tu usuario y tu contraseña.');
+      return;
+    }
+    if (rawUser !== username) setUsername(rawUser);
+    if (rawPass !== password) setPassword(rawPass);
+
     setBusy(true);
     setError('');
-    const slowTimer = setTimeout(() => setSlow(true), 6000);
+    const slowTimer = setTimeout(() => setSlow(true), 5000);
     try {
-      onLoggedIn(await login(username.trim(), password));
+      onLoggedIn(await login(rawUser, rawPass));
     } catch (err) {
       const reason = err instanceof LicenseError ? err.reason : 'NETWORK';
-      setError(LOGIN_ERRORS[reason] || 'No se pudo iniciar sesión.');
+      setError(LOGIN_ERRORS[reason] || `No se pudo iniciar sesión (${reason}).`);
     } finally {
       clearTimeout(slowTimer);
       setSlow(false);
@@ -146,7 +159,7 @@ const LoginScreen: React.FC<{
 
   return (
     <Screen>
-      <form onSubmit={submit} className="w-full max-w-sm space-y-4 text-left">
+      <form onSubmit={submit} noValidate className="w-full max-w-sm space-y-4 text-left">
         <div className="text-center mb-2">
           <h1 className="text-2xl font-extrabold">Iniciá sesión</h1>
           <p className="text-sm text-zinc-400 mt-1">Entrá con tu usuario y tu contraseña.</p>
@@ -155,39 +168,58 @@ const LoginScreen: React.FC<{
         <label className="block space-y-1.5">
           <span className="text-xs font-semibold text-zinc-400">Usuario</span>
           <input
+            ref={userRef}
             className={inputCls}
             value={username}
-            onChange={(e) => setUsername(e.target.value)}
+            onChange={(e) => {
+              setUsername(e.target.value);
+              if (error) setError('');
+            }}
             autoCapitalize="none"
             autoCorrect="off"
             autoComplete="username"
+            enterKeyHint="next"
             spellCheck={false}
-            autoFocus
           />
         </label>
         <label className="block space-y-1.5">
           <span className="text-xs font-semibold text-zinc-400">Contraseña</span>
-          <input
-            className={inputCls}
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="current-password"
-          />
+          <div className="relative">
+            <input
+              ref={passRef}
+              className={`${inputCls} pr-16`}
+              type={showPassword ? 'text' : 'password'}
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (error) setError('');
+              }}
+              autoComplete="current-password"
+              enterKeyHint="go"
+            />
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={() => setShowPassword((v) => !v)}
+              className="absolute right-2 top-1/2 -translate-y-1/2 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-zinc-400 hover:text-white"
+            >
+              {showPassword ? 'Ocultar' : 'Ver'}
+            </button>
+          </div>
         </label>
         {error && (
-          <p role="alert" className="text-sm text-red-400">
+          <p role="alert" className="text-sm text-red-400 bg-red-500/10 border border-red-500/30 rounded-xl p-3">
             {error}
           </p>
         )}
-        <button type="submit" className={`${primaryBtn} w-full`} disabled={busy}>
+        <button type="submit" className={`${primaryBtn} w-full touch-manipulation`} disabled={busy}>
           {busy ? 'Entrando…' : 'Entrar'}
         </button>
-        {slow && <p className="text-xs text-zinc-500 text-center">Conectando con el servidor, puede tardar hasta un minuto…</p>}
+        {slow && <p className="text-xs text-zinc-400 text-center">Conectando con el servidor, puede tardar hasta un minuto…</p>}
         {signup?.registrationOpen && (
           <div className="pt-4 border-t border-zinc-800 text-center space-y-3">
             <p className="text-sm text-zinc-400">¿No tenés cuenta?</p>
-            <button type="button" className={`${secondaryBtn} w-full`} onClick={onRegister}>
+            <button type="button" className={`${secondaryBtn} w-full touch-manipulation`} onClick={onRegister}>
               Crear cuenta
             </button>
             {signup.referralPromo && (

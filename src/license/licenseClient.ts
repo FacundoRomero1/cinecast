@@ -128,9 +128,12 @@ function writeJson(key: string, value: unknown): void {
 export function getDeviceId(): string {
   let id = '';
   try {
-    id = localStorage.getItem(KEY_DEVICE) || '';
-    if (!id) {
-      id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    id = (localStorage.getItem(KEY_DEVICE) || '').trim();
+    if (!id || id.length < 8) {
+      id =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       localStorage.setItem(KEY_DEVICE, id);
     }
   } catch (_) {
