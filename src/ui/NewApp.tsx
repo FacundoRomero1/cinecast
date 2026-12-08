@@ -34,6 +34,7 @@ import { localCatalogProvider, CatalogProviderError } from '../providers/localCa
 import type { CardItem, CatalogSortOption, GenreCountItem, HomeRow } from '../providers/types';
 import { watchHistoryService } from '../services/watchHistoryService';
 import { deviceSync } from '../services/deviceSync';
+import { isAndroidTvDevice } from '../services/apiOrigin';
 import { diagnosticService } from '../services/diagnosticService';
 import { MEDIA_CATALOG } from '../data/catalog';
 const DetailModal = React.lazy(() => import('../components/DetailModal').then((m) => ({ default: m.DetailModal })));
@@ -376,7 +377,7 @@ const HomeView: React.FC<HomeViewProps> = ({
       <Virtuoso
         useWindowScroll
         data={rows}
-        overscan={isLite ? 100 : 200}
+        overscan={isAndroidTvDevice() ? 1200 : isLite ? 100 : 200}
         defaultItemHeight={310}
         itemContent={(_index, row) => (
           <Row
@@ -734,6 +735,9 @@ const ExploreView: React.FC<ExploreViewProps> = ({
       });
   }, [buildQueryParams, facetGenres, filterCacheKey, items.length, loadingInitial, page, total, totalPages]);
 
+  const isTvMode = isAndroidTvDevice();
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(() => !isAndroidTvDevice());
+
   return (
     <div className="p-4 sm:p-8">
       <div className="flex items-center justify-between mb-4">
@@ -743,12 +747,58 @@ const ExploreView: React.FC<ExploreViewProps> = ({
         </span>
       </div>
 
-      <FilterBar
-        value={filters}
-        onChange={updateFilters}
-        availableGenres={facetGenres}
-        totalResults={total}
-      />
+      {/* En Android TV, mostrar barra compacta de 1 fila por defecto para que las películas se vean de inmediato y D-Pad no se trabe en 25 filtros */}
+      {isTvMode && !showAdvancedFilters ? (
+        <div className="mb-5 flex flex-wrap items-center gap-2 p-2.5 rounded-2xl bg-zinc-900/90 border border-zinc-800">
+          {([
+            { id: 'all', label: 'Todo' },
+            { id: 'movie', label: 'Películas' },
+            { id: 'series', label: 'Series' },
+            { id: 'anime', label: 'Anime' },
+          ] as const).map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => updateFilters({ ...filters, category: cat.id })}
+              className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold transition ${
+                filters.category === cat.id
+                  ? 'bg-red-600 text-white shadow'
+                  : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white'
+              }`}
+            >
+              {cat.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setShowAdvancedFilters(true)}
+            className="ml-auto min-h-[44px] px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 text-sm font-bold flex items-center gap-2 transition"
+          >
+            <Sliders className="w-4 h-4 text-red-400" />
+            <span>Más filtros</span>
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {isTvMode && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowAdvancedFilters(false)}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 text-xs font-bold"
+              >
+                Ocultar filtros ▲
+              </button>
+            </div>
+          )}
+          <FilterBar
+            value={filters}
+            onChange={updateFilters}
+            availableGenres={facetGenres}
+            totalResults={total}
+          />
+        </div>
+      )}
 
       {loadingInitial ? (
         <GridSkeleton count={12} />
@@ -828,7 +878,7 @@ const ExploreView: React.FC<ExploreViewProps> = ({
             useWindowScroll
             totalCount={items.length}
             endReached={loadNextPage}
-            overscan={isLite ? 100 : 200}
+            overscan={isTvMode ? 1200 : isLite ? 100 : 200}
             listClassName="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4"
             itemContent={(index) => {
               const item = items[index];
@@ -2237,6 +2287,21 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const [isRemoteSheetOpen, setIsRemoteSheetOpen] = useState<boolean>(false);
+  const [onlyRemoteMode, setOnlyRemoteMode] = useState<boolean>(() => {
+    try {
+      if (typeof window === 'undefined') return false;
+      const params = new URLSearchParams(window.location.search || '');
+      if (params.get('onlyRemote') === '1') {
+        sessionStorage.setItem('cinecast_only_remote', '1');
+        localStorage.setItem('cinecast_mobile_play_target', 'pc');
+        return true;
+      }
+      return sessionStorage.getItem('cinecast_only_remote') === '1';
+    } catch {
+      return false;
+    }
+  });
+
   const [preferLocalPlay, setPreferLocalPlay] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('cinecast_mobile_play_target');
@@ -2440,6 +2505,66 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
     [handleCastMediaToScreen]
   );
 
+  // Si el celular escaneó el QR de la TV (?onlyRemote=1), mostrar interfaz exclusiva de Control Remoto sin reproductor local
+  if (onlyRemoteMode && !isAndroidTvDevice()) {
+    return (
+      <div className="min-h-[100dvh] bg-zinc-950 text-white flex flex-col">
+        <header
+          style={{ paddingTop: 'max(1.5rem, env(safe-area-inset-top))' }}
+          className="sticky top-0 z-40 pb-3 px-4 bg-zinc-950/95 border-b border-zinc-900 flex items-center justify-between gap-2"
+        >
+          <div className="min-w-0">
+            <p className="text-[10px] font-extrabold uppercase tracking-wider text-red-500">
+              Modo Solo Control Remoto
+            </p>
+            <p className="text-sm font-bold text-white truncate">
+              {hasConnectedScreen ? `Conectado a ${connectedScreenName}` : 'Conectando con la pantalla...'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                sessionStorage.removeItem('cinecast_only_remote');
+              } catch (_) {}
+              setOnlyRemoteMode(false);
+            }}
+            className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-bold text-zinc-300 shrink-0"
+          >
+            Ver catálogo acá
+          </button>
+        </header>
+        <div className="flex-1 p-3 pb-16 max-w-xl w-full mx-auto">
+          <RemotePanel
+            playbackState={remotePlaybackState}
+            currentMedia={remoteMediaItem}
+            currentEpisode={remoteEpisodeItem}
+            connectedScreenName={connectedScreenName}
+            isScreenReconnecting={isScreenReconnecting}
+            onSendCommand={sendRemoteCommand}
+            onOpenAudioModal={() => setIsAudioModalOpen(true)}
+            onOpenCastModal={() => {
+              try { sessionStorage.removeItem('cinecast_only_remote'); } catch (_) {}
+              setOnlyRemoteMode(false);
+              navigate('/pantallas');
+            }}
+            onOpenGuestModal={() => setIsGuestModalOpen(true)}
+            onNavigateToCatalog={() => {
+              try { sessionStorage.removeItem('cinecast_only_remote'); } catch (_) {}
+              setOnlyRemoteMode(false);
+              navigate('/explorar');
+            }}
+            onNavigateToPartidos={() => {
+              try { sessionStorage.removeItem('cinecast_only_remote'); } catch (_) {}
+              setOnlyRemoteMode(false);
+              navigate('/deportes');
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <>
       <HubRouteSynchronizer />
@@ -2633,6 +2758,7 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
           preferLocalPlay={preferLocalPlay}
           hasConnectedScreen={hasConnectedScreen}
           onToggleQuickRole={togglePlayTarget}
+          onOpenGuestQr={() => setIsGuestModalOpen(true)}
           bottomSlot={
             deviceRole === 'remote' ? (
               <>

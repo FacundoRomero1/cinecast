@@ -280,11 +280,17 @@ export class DeviceSyncService {
     return '';
   }
 
-  public getPairingUrl(role = 'remote'): string {
+  public getPairingUrl(role = 'remote', onlyRemote = true): string {
+    const extra = onlyRemote ? '&onlyRemote=1' : '';
+    const activeBase = getActiveApiBase();
+    // Si la TV/app está conectada al servidor en la nube (Render) o a una LAN activa, usar esa base real
+    if (activeBase && /^https?:\/\//i.test(activeBase) && !/localhost|127\.0\.0\.1/i.test(activeBase)) {
+      return `${activeBase.replace(/\/+$/, '')}/?role=${role}&room=${this.roomId}${extra}`;
+    }
     const ip = this.getLanIp();
     const port = this.lanPort || 3000;
     if (ip) {
-      return `http://${ip}:${port}/?role=${role}&room=${this.roomId}`;
+      return `http://${ip}:${port}/?role=${role}&room=${this.roomId}${extra}`;
     }
     if (
       typeof window !== 'undefined' &&
@@ -292,9 +298,9 @@ export class DeviceSyncService {
       window.location.hostname !== 'localhost' &&
       window.location.hostname !== '127.0.0.1'
     ) {
-      return `${window.location.origin}/?role=${role}&room=${this.roomId}`;
+      return `${window.location.origin}/?role=${role}&room=${this.roomId}${extra}`;
     }
-    return `http://192.168.1.100:${port}/?role=${role}&room=${this.roomId}`;
+    return `https://cinecast-server.onrender.com/?role=${role}&room=${this.roomId}${extra}`;
   }
 
   private initDeviceId() {

@@ -53,19 +53,25 @@ export const GuestShareModal: React.FC<GuestShareModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
-      <div 
-        className="w-full max-w-lg max-h-[85vh] flex flex-col rounded-2xl bg-zinc-950 border border-zinc-800 shadow-2xl overflow-hidden"
+    <div
+      role="dialog"
+      data-tv-modal="true"
+      aria-label="Control Remoto en tu Celular"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-fadeIn"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg max-h-[88vh] flex flex-col rounded-2xl bg-zinc-950 border border-zinc-800 shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header Fijo */}
         <div className="shrink-0 px-5 py-3.5 border-b border-zinc-800/80 flex items-center justify-between bg-zinc-950">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-red-600/20 border border-red-500/30 flex items-center justify-center text-red-500 shrink-0">
-              <Users className="w-4 h-4" />
+              <QrCode className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-white">Vincular Celular / Invitados</h3>
+              <h3 className="text-sm font-bold text-white">Control Remoto en tu Celular (QR)</h3>
               <p className="text-[11px] text-zinc-400">
                 Pantalla: <strong className="text-zinc-200">{screenName}</strong>
               </p>
@@ -81,31 +87,35 @@ export const GuestShareModal: React.FC<GuestShareModalProps> = ({
 
         {/* Cuerpo Scrolleable */}
         <div className="p-5 overflow-y-auto space-y-4 custom-scrollbar text-center">
-          <p className="text-xs text-zinc-400">
-            Escaneá con la cámara de tu celular para abrir el control remoto y manejar películas, series, Spotify o YouTube:
+          <p className="text-xs text-zinc-300">
+            Escaneá este QR con la cámara de tu celular (Android o iPhone) para usarlo <strong>solo como control remoto</strong> de esta pantalla:
           </p>
 
-          {/* QR Code Container (Compacto w-40 h-40) */}
+          {/* QR Code Container */}
           <div className="py-1">
             <div className="p-3 bg-white rounded-2xl inline-block shadow-xl">
               {qrCodeDataUrl ? (
-                <img src={qrCodeDataUrl} alt="QR para invitados" className="w-40 h-40 rounded-xl object-contain mx-auto" />
+                <img src={qrCodeDataUrl} alt="QR de control remoto" className="w-48 h-48 rounded-xl object-contain mx-auto" />
               ) : (
-                <div className="w-40 h-40 flex items-center justify-center text-zinc-500 text-xs">
+                <div className="w-48 h-48 flex items-center justify-center text-zinc-500 text-xs">
                   Generando código QR...
                 </div>
               )}
             </div>
           </div>
 
-          {/* LAN IP Info for direct WiFi Pairing (Sin 127.0.0.1) */}
-          <div className="px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs flex items-center justify-between">
-            <div className="flex items-center gap-2 text-emerald-400 font-semibold">
+          {/* URL / Conexión Activa */}
+          <div className="px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-emerald-400 font-semibold shrink-0">
               <Wifi className="w-4 h-4 text-emerald-400 animate-pulse" />
-              <span>Red Local WiFi:</span>
+              <span>{pairingUrl.includes('onrender.com') ? 'Enlace Nube:' : 'Red Local WiFi:'}</span>
             </div>
-            <span className="font-mono text-white font-bold">
-              {lanIp && lanIp !== '127.0.0.1' ? `${lanIp}:3000` : 'Buscando IP WiFi...'}
+            <span className="font-mono text-white font-bold truncate">
+              {pairingUrl.includes('onrender.com')
+                ? 'cinecast-server.onrender.com'
+                : lanIp && lanIp !== '127.0.0.1'
+                  ? `${lanIp}:3000`
+                  : 'Conectado'}
             </span>
           </div>
 

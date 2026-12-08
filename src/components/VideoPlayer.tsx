@@ -665,6 +665,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const mediaKey = (media as any).tmdbId || media.id;
 
   const [isResolving, setIsResolving] = useState<boolean>(false);
+  const advanceGuardTimerRef = useRef<any>(null);
+
+  // Watchdog anti-cuelgue (especialmente en Modo Maratón): si isResolving supera 18s, destrabar UI sin obligar Ctrl+R
+  useEffect(() => {
+    if (!isResolving) return;
+    const t = setTimeout(() => {
+      console.warn('[VideoPlayer] Watchdog 18s: destrabando resolución colgada');
+      isAdvancingEpisodeRef.current = false;
+      setIsResolving(false);
+    }, 18000);
+    return () => clearTimeout(t);
+  }, [isResolving]);
   const [autoCommitDoneAt, setAutoCommitDoneAt] = useState<number>(0);
   const userInteractedRef = useRef<boolean>(false);
   const autoCommittedKeyRef = useRef<string | null>(null);
@@ -3045,14 +3057,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           hlsSuccessCallbackRef.current = markHlsSuccess;
 
           const reseekStart = pendingMmReseekTimeRef.current > 0 ? pendingMmReseekTimeRef.current : -1;
+          const isLiveStream = mediaRef.current?.category === 'live_tv';
           hlsInstance = new Hls({
             enableWorker: false,
-            lowLatencyMode: true,
+            lowLatencyMode: !isLiveStream,
             startLevel: 0,
             startPosition: reseekStart,
-            maxBufferLength: 15,
+            maxBufferLength: isLiveStream ? 30 : 15,
             maxMaxBufferLength: 60,
-            liveSyncDurationCount: 3,
+            backBufferLength: isLiveStream ? 20 : 30,
+            liveSyncDurationCount: isLiveStream ? 5 : 3,
+            liveMaxLatencyDurationCount: isLiveStream ? 12 : 10,
+            fragLoadingMaxRetry: isLiveStream ? 6 : 3,
+            fragLoadingRetryDelay: 800,
+            manifestLoadingMaxRetry: isLiveStream ? 4 : 2,
+            levelLoadingMaxRetry: isLiveStream ? 4 : 2,
           });
           if (typeof window !== 'undefined') {
             (window as any).__hlsInstance = hlsInstance;
@@ -3197,25 +3216,81 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }
             }
             if (mmRemintInFlightRef.current) return;
-            // En TV en vivo (IPTV con tokens de redirect efímeros, ej. TNT/Fox/ESPN), si caduca el token del level (404/403/410),
-            // recargar la URL base original para obtener un token fresco sin cortar la transmisión.
-            if (
-              mediaRef.current?.category === 'live_tv' &&
-              (data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR || data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR) &&
-              (respCode === 404 || respCode === 403 || respCode === 410)
-            ) {
-              const nowReload = Date.now();
-              if (nowReload - (hlsInstance as any).__lastLiveTokenReloadAt > 4000 || !(hlsInstance as any).__lastLiveTokenReloadAt) {
-                (hlsInstance as any).__lastLiveTokenReloadAt = nowReload;
-                console.log(`[VideoPlayer] [LiveTV] Token de nivel caducado (${respCode}) -> refrescando URL base`);
-                try {
-                  hlsInstance?.loadSource(videoSrc);
-                  hlsInstance?.startLoad();
-                } catch (_) { }
+            // En TV en vivo (streamtp / IPTV con tokens efímeros), recuperar automáticamente ante
+            // tokens vencidos (403/404/410) o saturación del CDN en partidos picantes (502/503/504/0)
+            // pidiendo un token fresco (?refresh=1) en lugar de cortar la transmisión.
+            if (mediaRef.current?.category === 'live_tv') {
+              const isNetworkStall =
+                data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR ||
+                data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
+                data.details === Hls.ErrorDetails.LEVEL_LOAD_TIMEOUT ||
+                data.details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT ||
+                data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR ||
+                data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT;
+
+              if (data.type === Hls.ErrorTypes.MEDIA_ERROR && data.fatal) {
+                const nowRec = Date.now();
+                const lastRec = (hlsInstance as any).__lastMediaRecAt || 0;
+                const recCount = nowRec - lastRec > 30000 ? 0 : ((hlsInstance as any).__mediaRecCount || 0);
+                if (recCount < 3) {
+                  (hlsInstance as any).__lastMediaRecAt = nowRec;
+                  (hlsInstance as any).__mediaRecCount = recCount + 1;
+                  console.log(`[VideoPlayer] [LiveTV] Recuperando MEDIA_ERROR (${recCount + 1}/3)...`);
+                  try {
+                    hlsInstance?.recoverMediaError();
+                  } catch (_) {}
+                  return;
+                }
+              }
+
+              if (isNetworkStall) {
+                fragErrorCount += 1;
+                const needsFreshToken =
+                  respCode === 403 ||
+                  respCode === 404 ||
+                  respCode === 410 ||
+                  respCode === 502 ||
+                  respCode === 503 ||
+                  respCode === 504 ||
+                  fragErrorCount >= 3;
+
+                if (fragErrorCount < 7) {
+                  const nowReload = Date.now();
+                  const lastReload = (hlsInstance as any).__lastLiveTokenReloadAt || 0;
+                  if (needsFreshToken && nowReload - lastReload > 4500) {
+                    (hlsInstance as any).__lastLiveTokenReloadAt = nowReload;
+                    const sep = videoSrc.includes('?') ? '&' : '?';
+                    const cleanBase = videoSrc.replace(/[?&](?:refresh|rt)=[^&]*/g, '');
+                    const refreshedSrc = `${cleanBase}${cleanBase.includes('?') ? '&' : sep}refresh=1&rt=${nowReload}`;
+                    console.log(`[VideoPlayer] [LiveTV] Reconectando señal con token fresco (intento ${fragErrorCount}/6, code=${respCode})`);
+                    try {
+                      hlsInstance?.loadSource(refreshedSrc);
+                      hlsInstance?.startLoad();
+                    } catch (_) {}
+                  } else {
+                    try {
+                      hlsInstance?.startLoad();
+                    } catch (_) {}
+                  }
+                  return;
+                }
+                console.warn('[VideoPlayer] [LiveTV] 6 intentos fallidos -> rotando a señal de respaldo');
+                fragErrorCount = 0;
+                hlsSuccessCallbackRef.current = null;
+                hlsInstance?.destroy();
+                advanceToNextServerRef.current('Señal en vivo inestable, probando respaldo');
                 return;
               }
             }
-            // En error de fragmento reintentar startLoad(), y si falla 3 veces marcar fallo
+            // Para películas/series VOD: si ocurre un error fatal de media, intentar 1 recuperación antes de cambiar servidor
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && data.fatal && !(hlsInstance as any).__vodMediaRecovered) {
+              (hlsInstance as any).__vodMediaRecovered = true;
+              try {
+                hlsInstance?.recoverMediaError();
+                return;
+              } catch (_) {}
+            }
+            // En error de fragmento VOD reintentar startLoad(), y si falla 3 veces marcar fallo
             if (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR) {
               fragErrorCount += 1;
               console.warn('[VideoPlayer] Falló carga de fragmento HLS (reintento ' + fragErrorCount + '):', data.frag?.url);
@@ -3625,6 +3700,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       );
 
       isAdvancingEpisodeRef.current = true;
+      if (advanceGuardTimerRef.current) clearTimeout(advanceGuardTimerRef.current);
+      advanceGuardTimerRef.current = setTimeout(() => {
+        if (isAdvancingEpisodeRef.current) {
+          console.warn('[VideoPlayer] Guard 8s: liberando bloqueo de avance de episodio');
+          isAdvancingEpisodeRef.current = false;
+          setIsResolving(false);
+        }
+      }, 8000);
       if (!isIframeMode && videoRef.current) {
         try {
           videoRef.current.pause();
@@ -3688,6 +3771,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     } else {
       const nextEp = selectedEpisodeRef.current + delta;
       isAdvancingEpisodeRef.current = true;
+      if (advanceGuardTimerRef.current) clearTimeout(advanceGuardTimerRef.current);
+      advanceGuardTimerRef.current = setTimeout(() => {
+        if (isAdvancingEpisodeRef.current) {
+          console.warn('[VideoPlayer] Guard 8s: liberando bloqueo de avance de episodio');
+          isAdvancingEpisodeRef.current = false;
+          setIsResolving(false);
+        }
+      }, 8000);
       onRequestEpisodeChange?.(selectedSeasonRef.current, nextEp);
     }
     simulatedTimeRef.current = 0;
@@ -4699,6 +4790,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             >
               <span>⬅️ Volver al catálogo</span>
             </button>
+            {isEpisodic && (
+              <button
+                onClick={() => {
+                  isAdvancingEpisodeRef.current = false;
+                  setAllServersExhausted(false);
+                  handleAdvanceEpisode(1);
+                }}
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm flex items-center gap-2 shadow-lg transition"
+              >
+                <SkipForward className="w-4 h-4" />
+                <span>Saltar al siguiente capítulo</span>
+              </button>
+            )}
             <button
               onClick={() => {
                 const servers = availableServersRef.current || [];

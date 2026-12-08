@@ -5,6 +5,7 @@ import {
   Gamepad2,
   Home,
   Music,
+  QrCode,
   Search,
   Settings,
   Smartphone,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import React from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { isAndroidTvDevice } from '../services/apiOrigin';
 import type { DeviceType } from '../types';
 
 import { useScrollRestoration } from './useScrollRestoration';
@@ -32,6 +34,7 @@ export interface AppShellProps {
   preferLocalPlay?: boolean | undefined;
   hasConnectedScreen?: boolean | undefined;
   onToggleQuickRole?: (() => void) | undefined;
+  onOpenGuestQr?: (() => void) | undefined;
 }
 
 interface NavItemConfig {
@@ -69,11 +72,16 @@ export const AppShell: React.FC<AppShellProps> = ({
   preferLocalPlay = true,
   hasConnectedScreen = false,
   onToggleQuickRole,
+  onOpenGuestQr,
 }) => {
   useScrollRestoration();
   useViewportPin();
   const location = useLocation();
   const navigate = useNavigate();
+  const isTv = isAndroidTvDevice();
+  const sidebarItems = isTv
+    ? DESKTOP_MAIN_ITEMS.filter((it) => it.to !== '/musica')
+    : DESKTOP_MAIN_ITEMS;
 
   const handleTabClick = (item: NavItemConfig, e: React.MouseEvent) => {
     const curPath = location.pathname;
@@ -127,7 +135,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
 
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-          {DESKTOP_MAIN_ITEMS.map((item) => {
+          {sidebarItems.map((item) => {
             const Icon = item.icon;
             return (
               <NavLink
@@ -149,7 +157,18 @@ export const AppShell: React.FC<AppShellProps> = ({
             );
           })}
 
-          {onOpenControl && (
+          {onOpenGuestQr && (
+            <button
+              type="button"
+              onClick={onOpenGuestQr}
+              className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition text-left text-emerald-300 bg-emerald-950/30 hover:bg-emerald-900/40 border border-emerald-800/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+            >
+              <QrCode className="w-5 h-5 shrink-0 text-emerald-400" />
+              <span>Control en Celu (QR)</span>
+            </button>
+          )}
+
+          {!isTv && onOpenControl && (
             <button
               type="button"
               onClick={onOpenControl}

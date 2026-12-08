@@ -8,6 +8,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -112,6 +113,14 @@ public class MainActivity extends BridgeActivity {
                         }
                     }
                     return super.shouldInterceptRequest(view, request);
+                }
+
+                @Override
+                public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                    // Si Android mató el proceso WebView tras estar en segundo plano, recrear la Activity
+                    // en vez de dejar la pantalla en negro permanentemente.
+                    runOnUiThread(() -> recreate());
+                    return true;
                 }
 
                 @Override

@@ -122,7 +122,86 @@ export function createSportsRouter(options: SportsOptions = {}): Router {
       .join('\n');
   }
 
-  // GET /api/sports/hls-proxy?url=...&ref=... : Proxy HLS server-side (misma IP que el token streamtp + CORS abierto)
+  // Caché corta LRU en memoria (máx ~16 MB, TTL 15s para segmentos .ts y 2.5s para playlists .m3u8)
+  // + deduplicación de descargas en vuelo (in-flight coalescing): si 5 usuarios ven el mismo partido
+  // en simultáneo por Render, solo se hace 1 descarga al CDN evitando saturación y cortes en momentos picantes.
+  interface CachedProxyEntry {
+    body: Buffer | string;
+    contentType: string;
+    expiresAt: number;
+    size: number;
+  }
+  const hlsProxyCache = new Map<string, CachedProxyEntry>();
+  const hlsProxyInFlight = new Map<string, Promise<CachedProxyEntry | null>>();
+  let hlsProxyCacheBytes = 0;
+  const HLS_PROXY_MAX_BYTES = 16 * 1024 * 1024;
+
+  function putHlsProxyCache(key: string, entry: CachedProxyEntry) {
+    const existing = hlsProxyCache.get(key);
+    if (existing) {
+      hlsProxyCacheBytes -= existing.size;
+      hlsProxyCache.delete(key);
+    }
+    const now = Date.now();
+    for (const [k, v] of hlsProxyCache.entries()) {
+      if (v.expiresAt <= now) {
+        hlsProxyCacheBytes -= v.size;
+        hlsProxyCache.delete(k);
+      }
+    }
+    while (hlsProxyCacheBytes + entry.size > HLS_PROXY_MAX_BYTES && hlsProxyCache.size > 0) {
+      const oldestKey = hlsProxyCache.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = hlsProxyCache.get(oldestKey);
+      if (oldest) hlsProxyCacheBytes -= oldest.size;
+      hlsProxyCache.delete(oldestKey);
+    }
+    if (entry.size <= 4 * 1024 * 1024) {
+      hlsProxyCache.set(key, entry);
+      hlsProxyCacheBytes += entry.size;
+    }
+  }
+
+  async function fetchUpstreamWithRetry(
+    targetUrl: string,
+    referer: string,
+    timeoutMs = 10000
+  ): Promise<Response | null> {
+    let originHeader = 'https://streamtp99a.sbs';
+    try {
+      originHeader = new URL(referer).origin;
+    } catch (_) {}
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(targetUrl, {
+          headers: {
+            'User-Agent': SPORTS_PROXY_UA,
+            Referer: referer,
+            Origin: originHeader,
+            Accept: '*/*',
+          },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (res.ok) return res;
+        // Reintentar 1 vez en errores transitorios del CDN bajo alta carga (502/503/504/429)
+        if ((res.status === 502 || res.status === 503 || res.status === 504 || res.status === 429) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 350));
+          continue;
+        }
+        return res;
+      } catch (_) {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 350));
+          continue;
+        }
+        return null;
+      }
+    }
+    return null;
+  }
+
+  // GET /api/sports/hls-proxy?url=...&ref=... : Proxy HLS server-side con deduplicación, caché corta y reintento
   router.get('/sports/hls-proxy', async (req, res) => {
     try {
       const targetUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
@@ -134,44 +213,75 @@ export function createSportsRouter(options: SportsOptions = {}): Router {
         res.status(400).json({ error: 'URL inválida' });
         return;
       }
-      const upstream = await fetch(targetUrl, {
-        headers: {
-          'User-Agent': SPORTS_PROXY_UA,
-          Referer: referer,
-          Origin: new URL(referer).origin,
-          Accept: '*/*',
-        },
-        signal: AbortSignal.timeout(12000),
-      });
-      if (!upstream.ok) {
-        res.status(upstream.status).end();
+
+      const now = Date.now();
+      const cached = hlsProxyCache.get(targetUrl);
+      if (cached && cached.expiresAt > now) {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Content-Type', cached.contentType);
+        res.send(cached.body);
         return;
       }
-      const ct = (upstream.headers.get('content-type') || '').toLowerCase();
-      const isPlaylist =
-        ct.includes('mpegurl') ||
-        ct.includes('m3u') ||
-        /\.m3u8?(?:\?|$)/i.test(targetUrl);
 
+      let pending = hlsProxyInFlight.get(targetUrl);
+      if (!pending) {
+        pending = (async (): Promise<CachedProxyEntry | null> => {
+          const upstream = await fetchUpstreamWithRetry(targetUrl, referer, 12000);
+          if (!upstream || !upstream.ok) {
+            return null;
+          }
+          const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+          const isPlaylist =
+            ct.includes('mpegurl') ||
+            ct.includes('m3u') ||
+            /\.m3u8?(?:\?|$)/i.test(targetUrl);
+
+          if (isPlaylist) {
+            const text = await upstream.text();
+            if (text.trimStart().startsWith('#EXTM3U')) {
+              const rewritten = rewriteHlsPlaylistForProxy(text, upstream.url || targetUrl, referer);
+              const entry: CachedProxyEntry = {
+                body: rewritten,
+                contentType: 'application/vnd.apple.mpegurl; charset=utf-8',
+                expiresAt: Date.now() + 2000, // 2s TTL para playlists live (coincide con varios espectadores)
+                size: Buffer.byteLength(rewritten, 'utf8'),
+              };
+              putHlsProxyCache(targetUrl, entry);
+              return entry;
+            }
+            return {
+              body: text,
+              contentType: ct || 'text/plain',
+              expiresAt: Date.now() + 2000,
+              size: Buffer.byteLength(text, 'utf8'),
+            };
+          }
+
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          const entry: CachedProxyEntry = {
+            body: buf,
+            contentType: ct || 'video/mp2t',
+            expiresAt: Date.now() + 15000, // 15s TTL para segmentos .ts inmutables
+            size: buf.length,
+          };
+          putHlsProxyCache(targetUrl, entry);
+          return entry;
+        })().finally(() => {
+          hlsProxyInFlight.delete(targetUrl);
+        });
+        hlsProxyInFlight.set(targetUrl, pending);
+      }
+
+      const result = await pending;
+      if (!result) {
+        res.status(502).json({ error: 'Segmento temporalmente no disponible' });
+        return;
+      }
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cache-Control', 'no-store');
-
-      if (isPlaylist) {
-        const text = await upstream.text();
-        if (text.trimStart().startsWith('#EXTM3U')) {
-          const rewritten = rewriteHlsPlaylistForProxy(text, upstream.url || targetUrl, referer);
-          res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
-          res.send(rewritten);
-          return;
-        }
-        res.setHeader('Content-Type', ct || 'text/plain');
-        res.send(text);
-        return;
-      }
-
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      res.setHeader('Content-Type', ct || 'video/mp2t');
-      res.send(buf);
+      res.setHeader('Content-Type', result.contentType);
+      res.send(result.body);
     } catch (err: any) {
       res.status(502).json({ error: err?.message || 'Error en proxy HLS' });
     }
