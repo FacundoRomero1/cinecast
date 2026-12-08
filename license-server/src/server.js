@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { initDb } from './db.js';
 import { createAdminRouter } from './routes/admin.js';
 import { createClientRouter } from './routes/client.js';
+import { createInvitesRouter } from './routes/invites.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4000);
@@ -28,6 +29,7 @@ export async function buildApp() {
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
 
   app.use('/api/client', createClientRouter());
+  app.use(createInvitesRouter());
   app.use('/admin/api', createAdminRouter({ adminPassword, secureCookies: IS_PROD }));
 
   // Panel (HTML/JS estático) con cabeceras estrictas.
@@ -46,7 +48,10 @@ export async function buildApp() {
     },
     express.static(path.join(__dirname, '..', 'public', 'admin'), { index: 'index.html' })
   );
-  app.get('/', (_req, res) => res.redirect('/admin/'));
+  app.get('/', (_req, res) => {
+    if (process.env.HIDE_ROOT_REDIRECT === '1') return res.status(404).type('text/plain').send('Not Found');
+    return res.redirect('/admin/');
+  });
   app.get('/robots.txt', (_req, res) => res.type('text/plain').send('User-agent: *\nDisallow: /\n'));
 
   app.use((err, _req, res, _next) => {

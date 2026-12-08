@@ -86,6 +86,19 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT 
 
 INSERT INTO settings (key, value) VALUES ('registration_open', 'true') ON CONFLICT (key) DO NOTHING;
 INSERT INTO settings (key, value) VALUES ('referral_promo', 'true') ON CONFLICT (key) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS invite_links (
+  id            SERIAL PRIMARY KEY,
+  token         TEXT NOT NULL UNIQUE,
+  label         TEXT NOT NULL DEFAULT '',
+  referral_code TEXT NOT NULL DEFAULT '',
+  expires_at    TIMESTAMPTZ NOT NULL,
+  revoked_at    TIMESTAMPTZ,
+  views         INTEGER NOT NULL DEFAULT 0,
+  downloads     INTEGER NOT NULL DEFAULT 0,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS invite_links_expires_idx ON invite_links (expires_at);
 `;
 
 export async function initDb() {

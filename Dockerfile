@@ -14,6 +14,12 @@ RUN npm install --omit=dev --legacy-peer-deps --no-audit --no-fund && npm instal
 
 COPY . .
 
+# Opcional para VPS/Pi con dominio propio (en Render quedan vacíos y usa el default)
+ARG VITE_CLOUD_SERVER_URL=""
+ARG VITE_LICENSE_SERVER_URL=""
+ENV VITE_CLOUD_SERVER_URL=${VITE_CLOUD_SERVER_URL}
+ENV VITE_LICENSE_SERVER_URL=${VITE_LICENSE_SERVER_URL}
+
 # Compilar la PWA (iOS / Web) sin instalar Electron ni Playwright
 RUN npm run build
 

@@ -153,3 +153,17 @@ dialog::backdrop { background: rgba(0, 0, 0, .6); }
 .switch.on .knob { background: var(--ok); }
 .switch.on .knob::after { left: 17px; }
 .tag-admin { margin-left: 8px; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: #fbbf24; border: 1px solid #5a3d0a; background: #21180a; padding: 1px 6px; border-radius: 6px; vertical-align: middle; }
+
+/* ---------- Links temporales de descarga ---------- */
+.modal.wide { width: min(680px, 95vw); max-height: 90vh; overflow-y: auto; }
+.invites-wrap { padding: 22px; display: flex; flex-direction: column; gap: 16px; }
+.invites-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.invites-head h2 { margin: 0 0 3px; }
+.rel-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.rel-pill { font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); }
+.rel-pill.ok { color: var(--ok); border-color: #134e3a; background: #0b1f18; }
+.rel-pill.miss { color: var(--warn); border-color: #5a3d0a; background: #21180a; }
+.invite-box { padding: 14px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 12px; }
+.invite-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.invite-row label { flex: 1 1 140px; }
+.invite-actions { display: flex; gap: 6px; flex-wrap: wrap; }

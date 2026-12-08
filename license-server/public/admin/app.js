@@ -661,6 +661,208 @@ $('#create-form').addEventListener('submit', async (e) => {
 $('#create-cancel').addEventListener('click', () => $('#create').close());
 $('#gen-pass').addEventListener('click', () => ($('#create-form').password.value = randomPassword()));
 
+// ---------------------------------------------------------------- Links temporales de descarga
+
+function buildPublicInviteUrl(token, base) {
+  const b = (base || window.location.origin).replace(/\/+$/, '');
+  return `${b}/inv/${token}`;
+}
+
+function fmtLeft(sec) {
+  if (sec <= 0) return 'vencido';
+  const m = Math.ceil(sec / 60);
+  return m <= 1 ? '< 1 min' : `${m} min`;
+}
+
+async function openInvitesModal() {
+  const dlg = $('#invites-dialog');
+  if (!dlg.open) dlg.showModal();
+  dlg.replaceChildren(h('div', { class: 'invites-wrap' }, h('p', { class: 'sub' }, 'Cargando enlaces…')));
+  const data = await run(() => api('/invites'));
+  if (!data) {
+    dlg.close();
+    return;
+  }
+  renderInvitesModal(data);
+}
+
+function renderInvitesModal(data) {
+  const dlg = $('#invites-dialog');
+  const base = data.publicInviteBaseUrl || window.location.origin;
+
+  const head = h(
+    'div',
+    { class: 'invites-head' },
+    h(
+      'div',
+      {},
+      h('h2', {}, 'Links temporales de descarga'),
+      h('p', { class: 'sub' }, 'Generá un link que muestra CineCast y deja descargar los instaladores durante 15–30 min. Después vence solo.')
+    ),
+    h('button', { type: 'button', class: 'btn ghost small', onclick: () => dlg.close() }, 'Cerrar')
+  );
+
+  const relPills = h(
+    'div',
+    { class: 'rel-pills' },
+    ...(data.releases || []).map((r) =>
+      h(
+        'span',
+        { class: `rel-pill ${r.exists ? 'ok' : 'miss'}`, title: r.filename },
+        r.exists ? `✓ ${r.title} (${(r.sizeBytes / 1048576).toFixed(1)} MB)` : `⚠ Falta ${r.filename}`
+      )
+    )
+  );
+
+  const ttlSel = h(
+    'select',
+    { name: 'ttlMinutes' },
+    h('option', { value: '15' }, '15 minutos'),
+    h('option', { value: '20', selected: true }, '20 minutos'),
+    h('option', { value: '30' }, '30 minutos'),
+    h('option', { value: '60' }, '60 minutos')
+  );
+  const labelInp = h('input', { name: 'label', maxLength: 80, placeholder: 'Ej. Para Lucas (opcional)' });
+  const refInp = h('input', { name: 'referralCode', maxLength: 12, placeholder: 'Ej. K7QM2X (opcional)' });
+
+  const form = h(
+    'form',
+    {
+      class: 'invite-box',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const res = await run(() =>
+          api('/invites', {
+            method: 'POST',
+            body: {
+              ttlMinutes: Number(ttlSel.value),
+              label: labelInp.value.trim(),
+              referralCode: refInp.value.trim(),
+            },
+          })
+        );
+        if (!res) return;
+        const fullUrl = buildPublicInviteUrl(res.invite.token, data.publicInviteBaseUrl);
+        try {
+          await navigator.clipboard.writeText(fullUrl);
+          toast(`Link creado y copiado (${ttlSel.value} min)`);
+        } catch {
+          toast(`Link creado: ${fullUrl}`);
+        }
+        const refreshed = await run(() => api('/invites'));
+        if (refreshed) renderInvitesModal(refreshed);
+      },
+    },
+    h(
+      'div',
+      { class: 'invite-row' },
+      h('label', {}, 'Duración', ttlSel),
+      h('label', {}, 'Etiqueta / invitado', labelInp),
+      h('label', {}, 'Código de invitación', refInp)
+    ),
+    h(
+      'div',
+      { class: 'actions' },
+      h('button', { type: 'submit', class: 'btn primary' }, 'Generar y copiar link')
+    )
+  );
+
+  const items = data.invites || [];
+  const listSection = h(
+    'div',
+    {},
+    h('h3', {}, `Enlaces recientes (${items.filter((i) => i.active).length} activos)`),
+    items.length === 0
+      ? h('p', { class: 'sub' }, 'Todavía no generaste ningún enlace de descarga.')
+      : h(
+          'ul',
+          { class: 'list' },
+          ...items.map((inv) => {
+            const fullUrl = buildPublicInviteUrl(inv.token, data.publicInviteBaseUrl);
+            const stateBadge = inv.revokedAt
+              ? h('span', { class: 'badge SUSPENDED' }, 'Revocado')
+              : inv.active
+                ? h('span', { class: 'badge ACTIVE' }, `Activo · ${fmtLeft(inv.remainingSec)}`)
+                : h('span', { class: 'badge EXPIRED' }, 'Vencido');
+            return h(
+              'li',
+              {},
+              h(
+                'div',
+                {},
+                h(
+                  'div',
+                  {},
+                  stateBadge,
+                  ' ',
+                  inv.label ? h('strong', {}, inv.label) : h('span', { class: 'code' }, inv.token.slice(0, 10) + '…'),
+                  inv.referralCode ? h('span', { class: 'sub' }, ` · código ${inv.referralCode}`) : null
+                ),
+                h(
+                  'div',
+                  { class: 'meta' },
+                  `Vistas: ${inv.views} · Descargas: ${inv.downloads} · creado ${fmtRelative(inv.createdAt)}`
+                )
+              ),
+              h(
+                'div',
+                { class: 'invite-actions' },
+                inv.active
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'btn small',
+                        onclick: async () => {
+                          try {
+                            await navigator.clipboard.writeText(fullUrl);
+                            toast('Link copiado');
+                          } catch {
+                            toast(fullUrl);
+                          }
+                        },
+                      },
+                      'Copiar'
+                    )
+                  : null,
+                inv.active
+                  ? h(
+                      'a',
+                      {
+                        class: 'btn small ghost',
+                        href: `/inv/${inv.token}`,
+                        target: '_blank',
+                        rel: 'noopener noreferrer',
+                      },
+                      'Ver'
+                    )
+                  : null,
+                inv.active
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'btn small danger',
+                        onclick: async () => {
+                          const ok = await run(() => api(`/invites/${inv.id}`, { method: 'DELETE' }), 'Link revocado');
+                          if (ok) {
+                            const refreshed = await run(() => api('/invites'));
+                            if (refreshed) renderInvitesModal(refreshed);
+                          }
+                        },
+                      },
+                      'Revocar'
+                    )
+                  : null
+              )
+            );
+          })
+        )
+  );
+
+  dlg.replaceChildren(h('div', { class: 'invites-wrap' }, head, relPills, form, listSection));
+}
+
 // ---------------------------------------------------------------- Arranque
 
 $('#login-form').addEventListener('submit', async (e) => {
@@ -680,6 +882,7 @@ $('#btn-logout').addEventListener('click', async () => {
   showLogin();
 });
 $('#btn-new').addEventListener('click', openCreate);
+$('#btn-invites').addEventListener('click', openInvitesModal);
 
 let searchTimer;
 $('#search').addEventListener('input', () => {

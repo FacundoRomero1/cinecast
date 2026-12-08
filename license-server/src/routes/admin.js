@@ -11,6 +11,7 @@ import {
   parseCookies,
   safeEqualStrings,
 } from '../security.js';
+import { listAvailableReleases, newInviteToken } from './invites.js';
 
 const COOKIE = 'cc_admin';
 const USERNAME_RE = /^[a-z0-9._-]{3,32}$/;
@@ -386,6 +387,85 @@ export function createAdminRouter({ adminPassword, secureCookies }) {
       const id = Number(req.params.id);
       await query('DELETE FROM profiles WHERE id = $1 AND account_id = $2', [Number(req.params.profileId), id]);
       res.json(await accountDetail(id));
+    })
+  );
+
+  // ---------- Links temporales de presentación y descarga (15-30 min) ----------
+
+  function serializeInvite(r) {
+    const expMs = new Date(r.expires_at).getTime();
+    const revoked = Boolean(r.revoked_at);
+    const active = !revoked && expMs > Date.now();
+    return {
+      id: r.id,
+      token: r.token,
+      label: r.label,
+      referralCode: r.referral_code,
+      expiresAt: r.expires_at,
+      revokedAt: r.revoked_at,
+      active,
+      remainingSec: active ? Math.max(0, Math.floor((expMs - Date.now()) / 1000)) : 0,
+      views: Number(r.views || 0),
+      downloads: Number(r.downloads || 0),
+      createdAt: r.created_at,
+    };
+  }
+
+  router.get(
+    '/invites',
+    wrap(async (_req, res) => {
+      const { rows } = await query(
+        `SELECT * FROM invite_links
+          WHERE created_at > now() - interval '7 days'
+          ORDER BY created_at DESC
+          LIMIT 40`
+      );
+      const releases = listAvailableReleases().map(({ key, title, exists, filename, sizeBytes }) => ({
+        key,
+        title,
+        exists,
+        filename,
+        sizeBytes,
+      }));
+      res.json({
+        invites: rows.map(serializeInvite),
+        releases,
+        publicInviteBaseUrl: (process.env.PUBLIC_INVITE_BASE_URL || '').trim().replace(/\/+$/, ''),
+        publicPwaUrl: (process.env.PUBLIC_PWA_URL || '').trim().replace(/\/+$/, ''),
+      });
+    })
+  );
+
+  router.post(
+    '/invites',
+    wrap(async (req, res) => {
+      const ttlMinutes = int(req.body?.ttlMinutes, 5, 180) ?? 20;
+      const label = str(req.body?.label, 80) ?? '';
+      const rawRef = str(req.body?.referralCode, 16) ?? '';
+      const referralCode = rawRef.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+      const token = newInviteToken();
+      const row = await one(
+        `INSERT INTO invite_links (token, label, referral_code, expires_at)
+         VALUES ($1, $2, $3, now() + make_interval(mins => $4))
+         RETURNING *`,
+        [token, label, referralCode, ttlMinutes]
+      );
+      const base = (process.env.PUBLIC_INVITE_BASE_URL || '').trim().replace(/\/+$/, '');
+      res.status(201).json({
+        invite: serializeInvite(row),
+        path: `/inv/${row.token}`,
+        url: base ? `${base}/inv/${row.token}` : `/inv/${row.token}`,
+      });
+    })
+  );
+
+  router.delete(
+    '/invites/:id',
+    wrap(async (req, res) => {
+      await query('UPDATE invite_links SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1', [
+        Number(req.params.id),
+      ]);
+      res.json({ ok: true });
     })
   );
 

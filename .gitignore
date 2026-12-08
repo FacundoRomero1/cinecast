@@ -8,6 +8,7 @@ coverage/
 *.log
 .env*
 !.env.example
+!deploy/.env.vps.example
 *.apk
 *.zip
 *.tar.gz

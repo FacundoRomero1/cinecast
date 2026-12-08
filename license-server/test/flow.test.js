@@ -284,3 +284,60 @@ test('marca de administrador: se activa desde el panel y la app la recibe', asyn
   assert.equal((await login()).data.isAdmin, true);
   assert.equal((await admin(`/accounts/${ana.id}`, { method: 'PATCH', body: { isAdmin: 'si' } })).status, 400);
 });
+
+test('links temporales de descarga: presentación, descarga protegida y revocación inmediata', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const tmpRel = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-rel-'));
+  const prevRel = process.env.RELEASES_DIR;
+  process.env.RELEASES_DIR = tmpRel;
+  fs.writeFileSync(path.join(tmpRel, 'CineCast-Mobile.apk'), 'FAKE-APK-BYTES');
+
+  try {
+    // Crear link de 15 minutos con etiqueta y código
+    const created = await admin('/invites', {
+      method: 'POST',
+      body: { ttlMinutes: 15, label: 'Para Lucas', referralCode: 'k7qm2x' },
+    });
+    assert.equal(created.status, 201);
+    const { invite } = created.data;
+    assert.equal(invite.active, true);
+    assert.equal(invite.referralCode, 'K7QM2X');
+
+    // Abrir la landing temporal
+    const pageRes = await fetch(`${base}/inv/${invite.token}`);
+    assert.equal(pageRes.status, 200);
+    assert.equal(pageRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    const html = await pageRes.text();
+    assert.ok(html.includes('CINECAST'));
+    assert.ok(html.includes('Para Lucas'));
+    assert.ok(html.includes('K7QM2X'));
+    assert.ok(html.includes(`/dl/${invite.token}/mobile`));
+
+    // Descargar instalador válido
+    const dlRes = await fetch(`${base}/dl/${invite.token}/mobile`);
+    assert.equal(dlRes.status, 200);
+    assert.equal(await dlRes.text(), 'FAKE-APK-BYTES');
+
+    // Target inexistente o inválido -> 404
+    assert.equal((await fetch(`${base}/dl/${invite.token}/otro`)).status, 404);
+    assert.equal((await fetch(`${base}/inv/token-invalido-123456`)).status, 404);
+
+    // Contadores actualizados en el panel
+    const listed = await admin('/invites');
+    const found = listed.data.invites.find((i) => i.id === invite.id);
+    assert.equal(found.views, 1);
+    assert.equal(found.downloads, 1);
+
+    // Revocar -> corta página y descargas al instante
+    const rev = await admin(`/invites/${invite.id}`, { method: 'DELETE' });
+    assert.equal(rev.status, 200);
+    assert.equal((await fetch(`${base}/inv/${invite.token}`)).status, 404);
+    assert.equal((await fetch(`${base}/dl/${invite.token}/mobile`)).status, 404);
+  } finally {
+    if (prevRel === undefined) delete process.env.RELEASES_DIR;
+    else process.env.RELEASES_DIR = prevRel;
+    fs.rmSync(tmpRel, { recursive: true, force: true });
+  }
+});

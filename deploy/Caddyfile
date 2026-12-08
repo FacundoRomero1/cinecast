@@ -1,0 +1,73 @@
+# Caddyfile — HTTPS automático con Let's Encrypt y aislamiento estricto de /admin.
+# Requiere registros DNS A apuntando a la IP del servidor:
+#   @    (tudominio.com)      -> landing temporal (/inv/* y /dl/*)
+#   auth (auth.tudominio.com) -> API de cuentas (/api/client/*)
+#   api  (api.tudominio.com)  -> servidor CineCast + PWA + WebSockets
+
+{
+	# Desactivar página de admin local innecesaria
+	admin off
+}
+
+(security_headers) {
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		X-Robots-Tag "noindex, nofollow"
+	}
+}
+
+# 1) Dominio raíz: SOLO links temporales de presentación y descarga (/inv/* y /dl/*).
+#    Cualquier otro pedido (incluido / y /admin) recibe 404 neutro.
+{$DOMAIN} {
+	import security_headers
+
+	@invite_public {
+		path /inv/* /dl/* /robots.txt
+	}
+	handle @invite_public {
+		reverse_proxy license-server:4000 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		respond "Not Found" 404
+	}
+}
+
+# 2) Autenticación de clientes (app móvil, TV, PC, PWA).
+#    /admin queda bloqueado desde internet (solo accesible por Tailscale en puerto 4000).
+auth.{$DOMAIN} {
+	import security_headers
+
+	@client_api {
+		path /api/client/* /healthz /robots.txt
+	}
+	handle @client_api {
+		reverse_proxy license-server:4000
+	}
+
+	handle {
+		respond "Not Found" 404
+	}
+}
+
+# 3) Servidor principal de CineCast (catálogo, deportes HLS, WebSockets, PWA iPhone).
+api.{$DOMAIN} {
+	header {
+		-Server
+		X-Robots-Tag "noindex, nofollow"
+	}
+	reverse_proxy cinecast-server:3000 {
+		flush_interval -1
+	}
+}
+
+# --- Ejemplo para agregar futuras apps en el mismo VPS / Pi 400 ---
+# app2.{$DOMAIN} {
+# 	import security_headers
+# 	reverse_proxy mi-otra-app:8080
+# }
