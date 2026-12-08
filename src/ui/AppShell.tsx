@@ -12,9 +12,10 @@ import {
   Tv,
   Youtube,
 } from 'lucide-react';
-import React from 'react';
+import React, { useSyncExternalStore } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { isAndroidTvDevice } from '../services/apiOrigin';
+import { isAdminUser, subscribeLicenseStatus } from '../license/licenseClient';
 
 import { LayoutDebug } from './LayoutDebug';
 import { getRememberedTabUrl, saveTabScroll } from './navigationMemory';
@@ -77,6 +78,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const location = useLocation();
   const navigate = useNavigate();
   const isTv = isAndroidTvDevice();
+  const isAdmin = useSyncExternalStore(subscribeLicenseStatus, isAdminUser);
   const sidebarItems = isTv
     ? DESKTOP_MAIN_ITEMS.filter((it) => it.to !== '/musica' && it.to !== '/youtube')
     : DESKTOP_MAIN_ITEMS;
@@ -163,7 +165,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             </button>
           )}
 
-          {!isTv && onOpenControl && (
+          {!isTv && isAdmin && onOpenControl && (
             <button
               type="button"
               onClick={onOpenControl}

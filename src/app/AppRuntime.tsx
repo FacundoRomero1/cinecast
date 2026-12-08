@@ -15,6 +15,38 @@ import {
   migrateLegacyProfileStorageOnce,
 } from '../license/profileScope';
 import {
+  fetchCloudProfileSync,
+  getEffectiveProfileId,
+  pushCloudMyList,
+} from '../license/licenseClient';
+
+function canonicalMyListKey(it: any): string {
+  const isSeries = it?.type === 'series' || it?.category === 'series' || it?.category === 'anime';
+  const kind = isSeries ? 'tv' : 'movie';
+  const rawId = String(it?.id || '').trim().toLowerCase();
+  const tmdbNum = Number(it?.tmdbId || 0);
+  if (tmdbNum > 0) return `${kind}_tmdb_${tmdbNum}`;
+  const digits = rawId.match(/(?:tmdb|movie|tv|series)[-_:](\d{2,})$/)?.[1];
+  if (digits) return `${kind}_tmdb_${digits}`;
+  return rawId;
+}
+
+function dedupeMyListItems(items: any[]): any[] {
+  const seen = new Set<string>();
+  const out: any[] = [];
+  for (const it of items) {
+    if (!it || typeof it !== 'object') continue;
+    const id = String(it.id || '').trim();
+    if (!id) continue;
+    const k = canonicalMyListKey(it) || id.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(it);
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+import {
   AudioSettings,
   DeviceInfo,
   DeviceType,
@@ -352,12 +384,56 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (_) { }
   }, [isPlayingLocally, deviceRole]);
 
-  // Sincronización de "Mi lista" con el servidor central (/api/my-list), aislada por cuenta+perfil
+  // Sincronización de "Mi lista" con la nube del perfil (PC + Celular + TV) y /api/my-list sin duplicados
   useEffect(() => {
-    const syncMyListFromServer = () => {
+    let lastVisSync = 0;
+
+    const applyMyList = (nextItems: any[], v2Key: string, v1Key: string) => {
+      const cleaned = dedupeMyListItems(nextItems);
+      const ids = cleaned.map((x) => String(x.id));
+      try {
+        localStorage.setItem(v2Key, JSON.stringify(cleaned));
+        localStorage.setItem(v1Key, JSON.stringify(ids));
+      } catch (_) {}
+      setMyListItems(cleaned);
+      setMyListIds(ids);
+      return cleaned;
+    };
+
+    const syncMyListFromServer = async () => {
       const scopeBefore = getProfileStorageScope();
+      const profileId = getEffectiveProfileId();
       const v2Key = getScopedLocalKey('cinecast_my_list_v2');
       const v1Key = getScopedLocalKey('cinecast_my_list');
+      const tsKey = getScopedLocalKey('cinecast_mylist_cloud_ts');
+
+      if (profileId) {
+        const cloud = await fetchCloudProfileSync(profileId);
+        if (getProfileStorageScope() !== scopeBefore) return;
+        if (cloud) {
+          const localNow = readScopedMyList().items;
+          if (cloud.updatedAt) {
+            const prevTs = localStorage.getItem(tsKey) || '';
+            // Si la nube tiene cambios de otro dispositivo (ej. celular/PC/TV), adoptar lista deduplicada
+            if (cloud.updatedAt !== prevTs || cloud.myList.length > 0) {
+              applyMyList(cloud.myList, v2Key, v1Key);
+              try { localStorage.setItem(tsKey, cloud.updatedAt); } catch (_) {}
+              return;
+            }
+          } else if (localNow.length > 0) {
+            // Primera sincronización del perfil hacia la nube: subir Mi lista local deduplicada
+            const deduped = applyMyList(localNow, v2Key, v1Key);
+            const pushed = await pushCloudMyList(profileId, deduped);
+            if (pushed?.updatedAt) {
+              try { localStorage.setItem(tsKey, pushed.updatedAt); } catch (_) {}
+            }
+            return;
+          }
+          return;
+        }
+      }
+
+      // Fallback local/LAN (sin sesión o servidor de licencias sin conexión)
       const qs = buildHistoryQueryParams();
       fetch(`/api/my-list${qs}`)
         .then((r) => (r.ok ? r.json() : null))
@@ -366,59 +442,55 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           if (!data || !Array.isArray(data.items) || data.items.length === 0) return;
           setMyListItems((prev) => {
             if (getProfileStorageScope() !== scopeBefore) return prev;
-            const byId = new Map<string, any>();
-            for (const it of data.items) {
-              if (it && it.id) byId.set(String(it.id), it);
-            }
-            for (const it of prev) {
-              if (it && it.id && !byId.has(String(it.id))) byId.set(String(it.id), it);
-            }
-            const merged = Array.from(byId.values());
+            const merged = dedupeMyListItems([...data.items, ...prev]);
+            const ids = merged.map((x) => String(x.id));
             try {
               localStorage.setItem(v2Key, JSON.stringify(merged));
-              localStorage.setItem(v1Key, JSON.stringify(merged.map((x) => String(x.id))));
+              localStorage.setItem(v1Key, JSON.stringify(ids));
             } catch (_) {}
-            setMyListIds(merged.map((x) => String(x.id)));
+            setMyListIds(ids);
             return merged;
           });
         })
         .catch(() => {});
     };
 
-    syncMyListFromServer();
+    void syncMyListFromServer();
     const unsubBackendList = subscribeBackendState((st) => {
       if (st.activeUrl || st.mode === 'same-origin') {
-        syncMyListFromServer();
+        void syncMyListFromServer();
       }
     });
     const unsubRemoteList = deviceSync.onMyList((items, msgScope) => {
       const myScope = getProfileStorageScope();
       if (msgScope && msgScope !== myScope) return;
       if (!msgScope && myScope) return;
-      const v2Key = getScopedLocalKey('cinecast_my_list_v2');
-      const v1Key = getScopedLocalKey('cinecast_my_list');
-      try {
-        localStorage.setItem(v2Key, JSON.stringify(items));
-        localStorage.setItem(v1Key, JSON.stringify(items.map((x: any) => String(x?.id || '')).filter(Boolean)));
-      } catch (_) {}
-      setMyListItems(items);
-      setMyListIds(items.map((x: any) => String(x?.id || '')).filter(Boolean));
+      applyMyList(items, getScopedLocalKey('cinecast_my_list_v2'), getScopedLocalKey('cinecast_my_list'));
     });
     const onScopeSwitch = () => {
       const next = readScopedMyList();
-      setMyListItems(next.items);
+      setMyListItems(dedupeMyListItems(next.items));
       setMyListIds(next.ids);
-      syncMyListFromServer();
+      void syncMyListFromServer();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastVisSync > 30_000) {
+        lastVisSync = Date.now();
+        void syncMyListFromServer();
+        void watchHistoryService.syncWithServer().then(refreshContinueWatching);
+      }
     };
     window.addEventListener('cinecast:profile-changed', onScopeSwitch);
     window.addEventListener('cinecast:license-logout', onScopeSwitch);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       unsubBackendList();
       unsubRemoteList();
       window.removeEventListener('cinecast:profile-changed', onScopeSwitch);
       window.removeEventListener('cinecast:license-logout', onScopeSwitch);
+      document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [readScopedMyList]);
+  }, [readScopedMyList, refreshContinueWatching]);
 
   // TAREA 5: Sincronización central de "Continuar Viendo" aislada por cuenta+perfil
   useEffect(() => {
@@ -750,14 +822,20 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const altTmdbId = snapshot?.tmdbId ? String(snapshot.tmdbId) : '';
 
     setMyListItems((prevItems) => {
+      const targetCanon = canonicalMyListKey(snapshot ? { ...snapshot, id: cleanId } : { id: cleanId });
       const existsIdx = prevItems.findIndex(
         (it) =>
           String(it.id) === cleanId ||
-          (altTmdbId && String(it.tmdbId || '') === altTmdbId)
+          (altTmdbId && String(it.tmdbId || '') === altTmdbId) ||
+          (targetCanon && canonicalMyListKey(it) === targetCanon)
       );
       let nextItems: any[];
       if (existsIdx >= 0) {
-        nextItems = prevItems.filter((_, i) => i !== existsIdx);
+        nextItems = prevItems.filter((it, i) => {
+          if (i === existsIdx) return false;
+          if (targetCanon && canonicalMyListKey(it) === targetCanon) return false;
+          return true;
+        });
       } else {
         const entry = snapshot && typeof snapshot === 'object'
           ? {
@@ -778,11 +856,12 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               addedAt: Date.now(),
             }
           : { id: cleanId, title: cleanId, addedAt: Date.now() };
-        nextItems = [entry, ...prevItems];
+        nextItems = dedupeMyListItems([entry, ...prevItems]);
       }
 
       const nextIds = nextItems.map((x) => String(x.id));
       setMyListIds(nextIds);
+      const tsKey = getScopedLocalKey('cinecast_mylist_cloud_ts');
       try {
         localStorage.setItem(getScopedLocalKey('cinecast_my_list_v2'), JSON.stringify(nextItems));
         localStorage.setItem(getScopedLocalKey('cinecast_my_list'), JSON.stringify(nextIds));
@@ -794,6 +873,15 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ items: nextItems }),
       }).catch(() => {});
+
+      const profileId = getEffectiveProfileId();
+      if (profileId) {
+        void pushCloudMyList(profileId, nextItems).then((res) => {
+          if (res?.updatedAt) {
+            try { localStorage.setItem(tsKey, res.updatedAt); } catch (_) {}
+          }
+        });
+      }
 
       return nextItems;
     });

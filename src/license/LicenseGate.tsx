@@ -8,7 +8,6 @@ import {
   type RegisterResult,
   type SignupInfo,
   cachedAllows,
-  createProfile,
   fetchSignupInfo,
   fetchStatus,
   getReferralCodeFromUrl,
@@ -19,8 +18,10 @@ import {
   isCacheUsable,
   login,
   logout,
+  refreshProfiles,
   setActiveProfileId,
 } from './licenseClient';
+import { ProfileCreatorForm } from './ProfileCreatorForm';
 
 type View = 'checking' | 'login' | 'register' | 'welcome' | 'blocked' | 'offline' | 'profiles' | 'app';
 
@@ -348,79 +349,77 @@ const ProfilesScreen: React.FC<{
   onLogout: () => void;
 }> = ({ status, onPick, onProfilesChanged, onLogout }) => {
   const [adding, setAdding] = useState(false);
-  const [name, setName] = useState('');
-  const [error, setError] = useState('');
   const canAdd = status.profiles.length < status.maxProfiles;
 
-  const add = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) return;
-    setError('');
-    try {
-      onProfilesChanged(await createProfile(name.trim()));
-      setName('');
-      setAdding(false);
-    } catch (err) {
-      const reason = err instanceof LicenseError ? err.reason : 'NETWORK';
-      setError(reason === 'PROFILE_LIMIT' ? 'Llegaste al máximo de perfiles.' : LOGIN_ERRORS[reason] || 'No se pudo crear el perfil.');
-    }
-  };
+  // Traer perfiles nuevos creados en otros dispositivos (celular / PC / TV) al abrir esta pantalla.
+  useEffect(() => {
+    void refreshProfiles().then((fresh) => {
+      if (fresh?.profiles) onProfilesChanged(fresh.profiles);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <Screen>
-      <h1 className="text-2xl sm:text-3xl font-extrabold mb-8">¿Quién está mirando?</h1>
-      <div className="flex flex-wrap gap-5 justify-center max-w-3xl">
-        {status.profiles.map((p, i) => (
+      <h1 className="text-2xl sm:text-3xl font-extrabold mb-2">¿Quién está mirando?</h1>
+      <p className="text-sm text-zinc-400 mb-8">
+        Cada perfil sincroniza su propio historial y Mi lista entre celular, PC y TV.
+      </p>
+      {!adding ? (
+        <>
+          <div className="flex flex-wrap gap-6 justify-center max-w-3xl">
+            {status.profiles.map((p, i) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => onPick(p)}
+                autoFocus={i === 0}
+                className="group w-32 flex flex-col items-center gap-2.5 rounded-2xl p-2.5 transition transform focus:outline-none focus-visible:ring-4 focus-visible:ring-white focus-visible:scale-105"
+              >
+                <span
+                  className={`w-24 h-24 sm:w-28 sm:h-28 rounded-2xl ${AVATAR_COLORS[p.id % AVATAR_COLORS.length]} flex items-center justify-center text-4xl font-black shadow-lg group-hover:ring-4 group-hover:ring-white/70 transition`}
+                >
+                  {p.avatar || p.name.trim().charAt(0).toUpperCase()}
+                </span>
+                <span className="text-sm sm:text-base font-bold text-zinc-200 group-hover:text-white truncate max-w-full">
+                  {p.name}
+                </span>
+              </button>
+            ))}
+            {canAdd && (
+              <button
+                type="button"
+                onClick={() => setAdding(true)}
+                className="group w-32 flex flex-col items-center gap-2.5 rounded-2xl p-2.5 transition transform focus:outline-none focus-visible:ring-4 focus-visible:ring-white focus-visible:scale-105"
+              >
+                <span className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl border-2 border-dashed border-zinc-600 flex items-center justify-center text-4xl text-zinc-400 group-hover:text-white group-hover:border-white transition">
+                  +
+                </span>
+                <span className="text-sm sm:text-base font-semibold text-zinc-400 group-hover:text-white">
+                  Agregar perfil
+                </span>
+              </button>
+            )}
+          </div>
           <button
-            key={p.id}
             type="button"
-            onClick={() => onPick(p)}
-            autoFocus={i === 0}
-            className="group w-28 flex flex-col items-center gap-2 rounded-2xl p-2 focus:outline-none focus-visible:ring-4 focus-visible:ring-white/70"
+            className="mt-10 min-h-[44px] px-4 rounded-xl text-xs text-zinc-400 hover:text-zinc-200 underline focus:outline-none focus-visible:ring-4 focus-visible:ring-white/70"
+            onClick={onLogout}
           >
-            <span
-              className={`w-24 h-24 rounded-2xl ${AVATAR_COLORS[p.id % AVATAR_COLORS.length]} flex items-center justify-center text-4xl font-black group-hover:ring-4 group-hover:ring-white/70 transition`}
-            >
-              {p.avatar || p.name.trim().charAt(0).toUpperCase()}
-            </span>
-            <span className="text-sm text-zinc-300 group-hover:text-white truncate max-w-full">{p.name}</span>
+            Cerrar sesión en este dispositivo
           </button>
-        ))}
-        {canAdd && !adding && (
-          <button
-            type="button"
-            onClick={() => setAdding(true)}
-            className="group w-28 flex flex-col items-center gap-2 rounded-2xl p-2 focus:outline-none focus-visible:ring-4 focus-visible:ring-white/70"
-          >
-            <span className="w-24 h-24 rounded-2xl border-2 border-dashed border-zinc-600 flex items-center justify-center text-4xl text-zinc-500 group-hover:text-white group-hover:border-white">
-              +
-            </span>
-            <span className="text-sm text-zinc-400">Agregar perfil</span>
-          </button>
-        )}
-      </div>
-      {adding && (
-        <form onSubmit={add} className="flex flex-wrap gap-3 justify-center mt-8 w-full max-w-md">
-          <input
-            className={`${inputCls} flex-1 min-w-[180px]`}
-            placeholder="Nombre del perfil"
-            maxLength={30}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            autoFocus
-          />
-          <button type="submit" className={primaryBtn}>
-            Crear
-          </button>
-          <button type="button" className={secondaryBtn} onClick={() => setAdding(false)}>
-            Cancelar
-          </button>
-        </form>
+        </>
+      ) : (
+        <ProfileCreatorForm
+          existingProfiles={status.profiles}
+          onCancel={() => setAdding(false)}
+          onCreated={({ profile, profiles }) => {
+            onProfilesChanged(profiles);
+            setAdding(false);
+            onPick(profile);
+          }}
+        />
       )}
-      {error && <p className="text-sm text-red-400 mt-4">{error}</p>}
-      <button type="button" className="mt-10 text-xs text-zinc-500 hover:text-zinc-300 underline" onClick={onLogout}>
-        Cerrar sesión en este dispositivo
-      </button>
     </Screen>
   );
 };

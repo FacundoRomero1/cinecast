@@ -1,4 +1,10 @@
 import {
+  deleteCloudWatchHistoryItem,
+  fetchCloudProfileSync,
+  getEffectiveProfileId,
+  pushCloudWatchHistory,
+} from '../license/licenseClient';
+import {
   buildHistoryQueryParams,
   getScopedLocalKey,
   migrateLegacyProfileStorageOnce,
@@ -224,6 +230,17 @@ class WatchHistoryService {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ items: [newItem] }),
       }).catch(() => { });
+
+      // Sincronización central por perfil en PostgreSQL (unifica PC + Celular + TV sin duplicados)
+      const profileId = getEffectiveProfileId();
+      if (profileId) {
+        const tsKey = getScopedLocalKey('cinecast_history_cloud_ts');
+        void pushCloudWatchHistory(profileId, [newItem]).then((res) => {
+          if (res?.updatedAt) {
+            try { localStorage.setItem(tsKey, res.updatedAt); } catch (_) { }
+          }
+        });
+      }
     } catch (e) {
       console.error('Error saving watch progress:', e);
     }
@@ -234,36 +251,30 @@ class WatchHistoryService {
   }
 
   /**
-   * Sincroniza el historial local con el servidor central para paridad entre dispositivos del mismo perfil.
+   * Sincroniza el historial local con la nube del perfil (PC + Celular + TV) y el servidor local,
+   * deduplicando estrictamente películas, series y anime por clave canónica (TMDB / título).
    */
   public async syncWithServer(): Promise<WatchProgressItem[]> {
     const keyBefore = this.getStorageKey();
+    const profileId = getEffectiveProfileId();
     try {
-      const res = await fetch(`/api/watch-history${this.getRoomQuery()}`);
-      if (!res.ok) return this.getAll();
-      const data = await res.json();
+      const [cloudRes, localSrvItems] = await Promise.all([
+        profileId ? fetchCloudProfileSync(profileId) : Promise.resolve(null),
+        fetch(`/api/watch-history${this.getRoomQuery()}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => (Array.isArray(d?.items) ? (d.items as WatchProgressItem[]) : []))
+          .catch(() => [] as WatchProgressItem[]),
+      ]);
+
       // Si el usuario cambió de perfil o cerró sesión mientras viajaba la red, descartar.
       if (this.getStorageKey() !== keyBefore) return this.getAll();
-      const serverItems: WatchProgressItem[] = Array.isArray(data.items) ? data.items : [];
-      if (serverItems.length === 0) return this.getAll();
 
+      const cloudItems: WatchProgressItem[] = Array.isArray(cloudRes?.watchHistory)
+        ? (cloudRes!.watchHistory as WatchProgressItem[])
+        : [];
       const localItems = this.getAll();
+
       const map = new Map<string, WatchProgressItem>();
-
-      const getCanonicalKey = (it: WatchProgressItem) => {
-        const isSeries =
-          it.type === 'series' ||
-          it.category === 'series' ||
-          it.category === 'anime' ||
-          Boolean(it.seasonNumber);
-        if (!isSeries) return it.mediaId || it.id;
-        const tmdb = it.mediaItem?.tmdbId || (it.mediaId || it.id || '').match(/\d+$/)?.[0];
-        if (tmdb) return `series_tmdb_${tmdb}`;
-        const title = (it.title || it.mediaItem?.title || '').trim().toLowerCase();
-        if (title) return `series_title_${title}`;
-        return `series_${(it.mediaId || it.id || '').replace(/_s\d+_e\d+$/, '').toLowerCase()}`;
-      };
-
       const shouldReplace = (existing: WatchProgressItem, incoming: WatchProgressItem) => {
         const existingSeason = Number(existing.seasonNumber || 1);
         const incomingSeason = Number(incoming.seasonNumber || 1);
@@ -278,20 +289,51 @@ class WatchHistoryService {
         return (incoming.lastWatchedAt || 0) >= (existing.lastWatchedAt || 0);
       };
 
-      for (const it of serverItems) {
-        if (!it || !it.id) continue;
-        const key = getCanonicalKey(it);
-        const existing = map.get(key);
-        if (!existing || shouldReplace(existing, it)) {
-          map.set(key, it);
+      const ingest = (items: WatchProgressItem[]) => {
+        for (const it of items) {
+          if (!it || !it.id) continue;
+          const key = this.getDedupeKey(it);
+          const existing = map.get(key);
+          if (!existing || shouldReplace(existing, it)) {
+            map.set(key, it);
+          }
         }
-      }
-      for (const it of localItems) {
-        if (!it || !it.id) continue;
-        const key = getCanonicalKey(it);
-        const existing = map.get(key);
-        if (!existing || shouldReplace(existing, it)) {
-          map.set(key, it);
+      };
+
+      // Prioridad: nube del perfil (PC/Celular/TV) + servidor local (fallback) + progreso local
+      const tsKey = getScopedLocalKey('cinecast_history_cloud_ts');
+      const prevCloudTs = localStorage.getItem(tsKey) || '';
+      const cloudUpdatedMs = cloudRes?.updatedAt ? Date.parse(cloudRes.updatedAt) : 0;
+
+      ingest(cloudItems);
+      if (!profileId || !cloudRes) {
+        ingest(localSrvItems);
+        ingest(localItems);
+      } else if (cloudRes.updatedAt && cloudRes.updatedAt !== prevCloudTs && Number.isFinite(cloudUpdatedMs)) {
+        // Otro dispositivo actualizó la nube (incluidos borrados): conservar solo ítems locales vistos después
+        const newerLocal = localItems.filter((it) => Number(it.lastWatchedAt || 0) > cloudUpdatedMs);
+        ingest(newerLocal);
+        if (newerLocal.length > 0) {
+          void pushCloudWatchHistory(profileId, newerLocal).then((res) => {
+            if (res?.updatedAt) {
+              try { localStorage.setItem(tsKey, res.updatedAt); } catch (_) { }
+            }
+          });
+        } else {
+          try { localStorage.setItem(tsKey, cloudRes.updatedAt); } catch (_) { }
+        }
+      } else {
+        ingest(localItems);
+        // Primera sincronización del perfil a la nube: subir historial local deduplicado
+        if (cloudRes.updatedAt === null && localItems.length > 0) {
+          const initialMerged = Array.from(map.values())
+            .sort((a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0))
+            .slice(0, MAX_HISTORY_ITEMS);
+          void pushCloudWatchHistory(profileId, initialMerged).then((res) => {
+            if (res?.updatedAt) {
+              try { localStorage.setItem(tsKey, res.updatedAt); } catch (_) { }
+            }
+          });
         }
       }
 
@@ -300,6 +342,7 @@ class WatchHistoryService {
         .slice(0, MAX_HISTORY_ITEMS);
 
       if (this.getStorageKey() !== keyBefore) return this.getAll();
+
       localStorage.setItem(keyBefore, JSON.stringify(merged));
       this.notifyListeners();
       return merged;
@@ -338,10 +381,25 @@ class WatchHistoryService {
    */
   public remove(id: string): void {
     try {
-      const list = this.getAll().filter((item) => item.id !== id && item.mediaId !== id);
+      const targetItem = this.getAll().find((item) => item.id === id || item.mediaId === id);
+      const targetKey = targetItem ? this.getDedupeKey(targetItem) : '';
+      const list = this.getAll().filter((item) => {
+        if (item.id === id || item.mediaId === id) return false;
+        if (targetKey && this.getDedupeKey(item) === targetKey) return false;
+        return true;
+      });
       localStorage.setItem(this.getStorageKey(), JSON.stringify(list));
       this.notifyListeners();
       fetch(`/api/watch-history/${encodeURIComponent(id)}${this.getRoomQuery()}`, { method: 'DELETE' }).catch(() => { });
+      const profileId = getEffectiveProfileId();
+      if (profileId) {
+        const tsKey = getScopedLocalKey('cinecast_history_cloud_ts');
+        void deleteCloudWatchHistoryItem(profileId, targetKey || id).then((res) => {
+          if (res?.updatedAt) {
+            try { localStorage.setItem(tsKey, res.updatedAt); } catch (_) { }
+          }
+        });
+      }
     } catch (e) {
       console.error('Error removing watch progress:', e);
     }

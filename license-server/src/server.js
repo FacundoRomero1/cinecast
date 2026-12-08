@@ -24,7 +24,7 @@ export async function buildApp() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1); // Render está detrás de un proxy: req.ip / req.protocol correctos
-  app.use(express.json({ limit: '32kb' }));
+  app.use(express.json({ limit: '256kb' }));
 
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
 

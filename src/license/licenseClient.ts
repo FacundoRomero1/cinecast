@@ -93,6 +93,7 @@ export class LicenseError extends Error {
       | AccessReason
       | 'NETWORK'
       | 'PROFILE_LIMIT'
+      | 'PROFILE_DUPLICATE'
       | 'LAST_PROFILE'
       | 'REGISTRATION_CLOSED'
       | 'BAD_USERNAME'
@@ -300,17 +301,138 @@ export async function logout(): Promise<void> {
   }
 }
 
-export async function createProfile(name: string): Promise<LicenseProfile[]> {
+export async function createProfile(name: string, avatar = ''): Promise<{ profile: LicenseProfile; profiles: LicenseProfile[] }> {
   const session = getSession();
   if (!session) throw new LicenseError('SESSION_REVOKED');
-  const data = await request<{ profiles: LicenseProfile[] }>('/profiles', {
+  const data = await request<{ profile: LicenseProfile; profiles: LicenseProfile[] }>('/profiles', {
     method: 'POST',
     token: session.token,
-    body: JSON.stringify({ name }),
+    body: JSON.stringify({ name, avatar }),
   });
   const cache = getCachedStatus();
-  if (cache) writeJson(KEY_CACHE, { ...cache, profiles: data.profiles });
+  if (cache) saveCachedStatus({ ...cache, profiles: data.profiles });
+  return data;
+}
+
+export async function deleteProfile(profileId: number): Promise<LicenseProfile[]> {
+  const session = getSession();
+  if (!session) throw new LicenseError('SESSION_REVOKED');
+  const data = await request<{ profiles: LicenseProfile[] }>(`/profiles/${profileId}`, {
+    method: 'DELETE',
+    token: session.token,
+  });
+  const cache = getCachedStatus();
+  if (cache) saveCachedStatus({ ...cache, profiles: data.profiles });
+  if (getActiveProfileId() === profileId) {
+    setActiveProfileId(data.profiles[0]?.id ?? null);
+  }
   return data.profiles;
+}
+
+/** Refresca en segundo plano perfiles y estado de cuenta desde el servidor (silencioso si no hay red). */
+export async function refreshProfiles(): Promise<LicenseStatus | null> {
+  if (LICENSE_DISABLED || !getSession()) return null;
+  try {
+    return await fetchStatus();
+  } catch {
+    return null;
+  }
+}
+
+/** Devuelve el profileId activo efectivo para sincronizar historial/Mi lista en la nube. */
+export function getEffectiveProfileId(): number | null {
+  if (LICENSE_DISABLED || !getSession()) return null;
+  const active = getActiveProfileId();
+  if (active != null && active > 0) return active;
+  const cache = getCachedStatus();
+  if (cache?.profiles?.length === 1) return cache.profiles[0].id;
+  return null;
+}
+
+export interface CloudProfileSyncData {
+  watchHistory: any[];
+  myList: any[];
+  updatedAt: string | null;
+}
+
+export async function fetchCloudProfileSync(profileId: number): Promise<CloudProfileSyncData | null> {
+  const session = getSession();
+  if (LICENSE_DISABLED || !session || !profileId) return null;
+  try {
+    const data = await request<{ watchHistory?: any[]; myList?: any[]; updatedAt?: string | null }>(
+      `/profiles/${profileId}/sync`,
+      { token: session.token }
+    );
+    return {
+      watchHistory: Array.isArray(data.watchHistory) ? data.watchHistory : [],
+      myList: Array.isArray(data.myList) ? data.myList : [],
+      updatedAt: data.updatedAt || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function pushCloudWatchHistory(
+  profileId: number,
+  items: any[]
+): Promise<{ items: any[]; updatedAt: string | null } | null> {
+  const session = getSession();
+  if (LICENSE_DISABLED || !session || !profileId) return null;
+  try {
+    const data = await request<{ items?: any[]; updatedAt?: string | null }>(
+      `/profiles/${profileId}/watch-history`,
+      {
+        method: 'POST',
+        token: session.token,
+        body: JSON.stringify({ items }),
+      }
+    );
+    return { items: Array.isArray(data.items) ? data.items : [], updatedAt: data.updatedAt || null };
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteCloudWatchHistoryItem(
+  profileId: number,
+  itemId: string
+): Promise<{ items: any[]; updatedAt: string | null } | null> {
+  const session = getSession();
+  if (LICENSE_DISABLED || !session || !profileId || !itemId) return null;
+  try {
+    const data = await request<{ items?: any[]; updatedAt?: string | null }>(
+      `/profiles/${profileId}/watch-history/${encodeURIComponent(itemId)}`,
+      {
+        method: 'DELETE',
+        token: session.token,
+      }
+    );
+    return { items: Array.isArray(data.items) ? data.items : [], updatedAt: data.updatedAt || null };
+  } catch {
+    return null;
+  }
+}
+
+export async function pushCloudMyList(
+  profileId: number,
+  items: any[]
+): Promise<{ items: any[]; updatedAt: string | null } | null> {
+  const session = getSession();
+  if (LICENSE_DISABLED || !session || !profileId) return null;
+  try {
+    const data = await request<{ items?: any[]; updatedAt?: string | null }>(
+      `/profiles/${profileId}/my-list`,
+      {
+        method: 'POST',
+        token: session.token,
+        body: JSON.stringify({ items }),
+      }
+    );
+    return { items: Array.isArray(data.items) ? data.items : [], updatedAt: data.updatedAt || null };
+  } catch {
+    return null;
+  }
 }
 
 /**

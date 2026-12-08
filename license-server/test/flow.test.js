@@ -341,3 +341,82 @@ test('links temporales de descarga: presentación, descarga protegida y revocaci
     fs.rmSync(tmpRel, { recursive: true, force: true });
   }
 });
+
+test('perfiles: evita nombres duplicados y sincroniza historial + Mi lista por perfil sin duplicar', async () => {
+  const anaLogin = await call('/api/client/login', {
+    method: 'POST',
+    body: { username: 'ana', password: 'clave12', deviceId: 'dev-ana-0001' },
+  });
+  const anaTok = anaLogin.data.token;
+  const p1 = anaLogin.data.profiles[0].id;
+
+  // Crear perfil 2 con avatar
+  const c2 = await call('/api/client/profiles', {
+    method: 'POST',
+    token: anaTok,
+    body: { name: 'Living', avatar: '📺' },
+  });
+  assert.equal(c2.status, 200);
+  const p2 = c2.data.profile.id;
+  assert.equal(c2.data.profile.avatar, '📺');
+
+  // Evitar nombre duplicado (insensible a mayúsculas/espacios)
+  const dup = await call('/api/client/profiles', {
+    method: 'POST',
+    token: anaTok,
+    body: { name: '  living  ' },
+  });
+  assert.equal(dup.status, 409);
+  assert.equal(dup.data.reason, 'PROFILE_DUPLICATE');
+
+  // Guardar la misma película con dos IDs distintos en p1 -> deduplica por tmdbId
+  await call(`/api/client/profiles/${p1}/watch-history`, {
+    method: 'POST',
+    token: anaTok,
+    body: { items: [{ id: 'tmdb-550', mediaId: 'tmdb-550', tmdbId: 550, type: 'movie', title: 'Fight Club', currentTime: 100, duration: 5000, lastWatchedAt: 1000 }] },
+  });
+  const mergedHist = await call(`/api/client/profiles/${p1}/watch-history`, {
+    method: 'POST',
+    token: anaTok,
+    body: { items: [{ id: 'movie-550', mediaId: 'movie-550', tmdbId: 550, type: 'movie', title: 'El club de la pelea', currentTime: 900, duration: 5000, lastWatchedAt: 2000 }] },
+  });
+  assert.equal(mergedHist.status, 200);
+  assert.equal(mergedHist.data.items.length, 1, 'no duplica la misma película desde distintos dispositivos');
+  assert.equal(mergedHist.data.items[0].currentTime, 900);
+
+  // Guardar Mi lista en p1 con duplicado por tmdbId -> deduplica a 1
+  const ml = await call(`/api/client/profiles/${p1}/my-list`, {
+    method: 'POST',
+    token: anaTok,
+    body: {
+      items: [
+        { id: 'tmdb-603', tmdbId: 603, type: 'movie', title: 'Matrix' },
+        { id: 'movie-603', tmdbId: 603, type: 'movie', title: 'Matrix' },
+      ],
+    },
+  });
+  assert.equal(ml.status, 200);
+  assert.equal(ml.data.items.length, 1);
+
+  // Perfil 2 sigue completamente aislado (vacío)
+  const sync2 = await call(`/api/client/profiles/${p2}/sync`, { token: anaTok });
+  assert.equal(sync2.status, 200);
+  assert.equal(sync2.data.watchHistory.length, 0);
+  assert.equal(sync2.data.myList.length, 0);
+
+  // Otra cuenta (beto) NO puede acceder al sync de p1 de ana -> 404
+  const betoLogin = await call('/api/client/login', {
+    method: 'POST',
+    body: { username: 'beto', password: 'clave12', deviceId: 'dev-beto-001' },
+  });
+  const forbiddenSync = await call(`/api/client/profiles/${p1}/sync`, { token: betoLogin.data.token });
+  assert.equal(forbiddenSync.status, 404);
+
+  // Borrar item del historial por clave canónica
+  const del = await call(`/api/client/profiles/${p1}/watch-history/movie_tmdb_550`, {
+    method: 'DELETE',
+    token: anaTok,
+  });
+  assert.equal(del.status, 200);
+  assert.equal(del.data.items.length, 0);
+});

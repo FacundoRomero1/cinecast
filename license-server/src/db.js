@@ -101,6 +101,13 @@ CREATE TABLE IF NOT EXISTS invite_links (
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS invite_links_expires_idx ON invite_links (expires_at);
+
+CREATE TABLE IF NOT EXISTS profile_sync (
+  profile_id    INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+  watch_history JSONB NOT NULL DEFAULT '[]'::jsonb,
+  my_list       JSONB NOT NULL DEFAULT '[]'::jsonb,
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 `;
 
 export async function initDb() {

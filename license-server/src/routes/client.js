@@ -302,9 +302,16 @@ export function createClientRouter() {
 
   router.post('/profiles', requireDevice, requireAllowed, async (req, res, next) => {
     try {
-      const name = str(req.body?.name, 30);
+      const name = str(req.body?.name, 30).replace(/\s+/g, ' ');
       const avatar = str(req.body?.avatar, 16);
       if (!name) return res.status(400).json({ ok: false, reason: 'BAD_REQUEST' });
+      const dup = await one(
+        'SELECT id FROM profiles WHERE account_id = $1 AND lower(trim(name)) = lower($2)',
+        [req.account.id, name]
+      );
+      if (dup) {
+        return res.status(409).json({ ok: false, reason: 'PROFILE_DUPLICATE' });
+      }
       const { rows } = await query('SELECT count(*)::int AS n FROM profiles WHERE account_id = $1', [req.account.id]);
       if (rows[0].n >= req.account.max_profiles) {
         return res.status(403).json({ ok: false, reason: 'PROFILE_LIMIT' });
@@ -322,12 +329,20 @@ export function createClientRouter() {
 
   router.patch('/profiles/:id', requireDevice, requireAllowed, async (req, res, next) => {
     try {
-      const name = str(req.body?.name, 30);
+      const id = Number(req.params.id);
+      const name = str(req.body?.name, 30).replace(/\s+/g, ' ');
       const avatar = typeof req.body?.avatar === 'string' ? str(req.body.avatar, 16) : null;
+      if (name) {
+        const dup = await one(
+          'SELECT id FROM profiles WHERE account_id = $1 AND id <> $2 AND lower(trim(name)) = lower($3)',
+          [req.account.id, id, name]
+        );
+        if (dup) return res.status(409).json({ ok: false, reason: 'PROFILE_DUPLICATE' });
+      }
       const p = await one(
         `UPDATE profiles SET name = COALESCE(NULLIF($3, ''), name), avatar = COALESCE($4, avatar)
           WHERE id = $1 AND account_id = $2 RETURNING id, name, avatar`,
-        [Number(req.params.id), req.account.id, name, avatar]
+        [id, req.account.id, name, avatar]
       );
       if (!p) return res.status(404).json({ ok: false, reason: 'NOT_FOUND' });
       res.json({ ok: true, profile: p, profiles: await listProfiles(req.account.id) });
@@ -342,6 +357,186 @@ export function createClientRouter() {
       if (rows[0].n <= 1) return res.status(400).json({ ok: false, reason: 'LAST_PROFILE' });
       await query('DELETE FROM profiles WHERE id = $1 AND account_id = $2', [Number(req.params.id), req.account.id]);
       res.json({ ok: true, profiles: await listProfiles(req.account.id) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ----- Sincronización de historial y Mi lista por perfil (PC + Celular + TV, sin duplicados) -----
+
+  function normalizeText(v) {
+    return String(v || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim()
+      .toLowerCase();
+  }
+
+  function canonicalHistoryKey(it) {
+    const mediaItem = it?.mediaItem && typeof it.mediaItem === 'object' ? it.mediaItem : null;
+    const rawId = String(it?.mediaId || it?.id || '').replace(/_s\d+_e\d+$/i, '').trim().toLowerCase();
+    const tmdb = mediaItem?.tmdbId || it?.tmdbId || rawId.match(/\d{2,}$/)?.[0];
+    const isSeries =
+      it?.type === 'series' ||
+      it?.category === 'series' ||
+      it?.category === 'anime' ||
+      Boolean(it?.seasonNumber);
+    const kind = isSeries ? 'tv' : 'movie';
+    if (tmdb) return `${kind}_tmdb_${tmdb}`;
+    const title = normalizeText(it?.title || mediaItem?.title);
+    if (title) return `${kind}_title_${title}`;
+    return rawId || String(it?.id || '');
+  }
+
+  function shouldReplaceHistory(existing, incoming) {
+    const es = Number(existing?.seasonNumber || 1);
+    const is = Number(incoming?.seasonNumber || 1);
+    if (is > es) return true;
+    if (is < es) return false;
+    const ee = Number(existing?.episodeNumber || 1);
+    const ie = Number(incoming?.episodeNumber || 1);
+    if (ie > ee) return true;
+    if (ie < ee) return false;
+    return Number(incoming?.lastWatchedAt || 0) >= Number(existing?.lastWatchedAt || 0);
+  }
+
+  function mergeHistoryLists(existingList, incomingList) {
+    const map = new Map();
+    for (const raw of [...(Array.isArray(existingList) ? existingList : []), ...(Array.isArray(incomingList) ? incomingList : [])]) {
+      if (!raw || typeof raw !== 'object' || !raw.id) continue;
+      const key = canonicalHistoryKey(raw);
+      if (!key) continue;
+      const prev = map.get(key);
+      if (!prev || shouldReplaceHistory(prev, raw)) map.set(key, raw);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => Number(b.lastWatchedAt || 0) - Number(a.lastWatchedAt || 0))
+      .slice(0, 50);
+  }
+
+  function canonicalListKey(it) {
+    const isSeries = it?.type === 'series' || it?.category === 'series' || it?.category === 'anime';
+    const kind = isSeries ? 'tv' : 'movie';
+    const rawId = String(it?.id || '').trim().toLowerCase();
+    const tmdbNum = Number(it?.tmdbId || 0);
+    if (tmdbNum > 0) return `${kind}_tmdb_${tmdbNum}`;
+    const digits = rawId.match(/(?:tmdb|movie|tv|series)[-_:](\d{2,})$/)?.[1];
+    if (digits) return `${kind}_tmdb_${digits}`;
+    return rawId;
+  }
+
+  function dedupeMyList(items) {
+    const seen = new Set();
+    const out = [];
+    for (const raw of Array.isArray(items) ? items : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      const id = String(raw.id || '').trim();
+      if (!id) continue;
+      const key = canonicalListKey(raw) || id.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(raw);
+      if (out.length >= 200) break;
+    }
+    return out;
+  }
+
+  async function requireOwnedProfile(req, res) {
+    const profileId = Number(req.params.id);
+    if (!Number.isInteger(profileId) || profileId <= 0) {
+      res.status(400).json({ ok: false, reason: 'BAD_REQUEST' });
+      return null;
+    }
+    const p = await one('SELECT id FROM profiles WHERE id = $1 AND account_id = $2', [profileId, req.account.id]);
+    if (!p) {
+      res.status(404).json({ ok: false, reason: 'NOT_FOUND' });
+      return null;
+    }
+    return p.id;
+  }
+
+  router.get('/profiles/:id/sync', requireDevice, requireAllowed, async (req, res, next) => {
+    try {
+      const profileId = await requireOwnedProfile(req, res);
+      if (!profileId) return;
+      const row = await one('SELECT watch_history, my_list, updated_at FROM profile_sync WHERE profile_id = $1', [profileId]);
+      res.json({
+        ok: true,
+        watchHistory: mergeHistoryLists([], row?.watch_history || []),
+        myList: dedupeMyList(row?.my_list || []),
+        updatedAt: row?.updated_at || null,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/profiles/:id/watch-history', requireDevice, requireAllowed, async (req, res, next) => {
+    try {
+      const profileId = await requireOwnedProfile(req, res);
+      if (!profileId) return;
+      const incoming = Array.isArray(req.body?.items) ? req.body.items : req.body?.id ? [req.body] : [];
+      const row = await one('SELECT watch_history FROM profile_sync WHERE profile_id = $1', [profileId]);
+      const merged = mergeHistoryLists(row?.watch_history || [], incoming);
+      const saved = await one(
+        `INSERT INTO profile_sync (profile_id, watch_history, updated_at)
+              VALUES ($1, $2::jsonb, now())
+         ON CONFLICT (profile_id)
+         DO UPDATE SET watch_history = EXCLUDED.watch_history, updated_at = now()
+         RETURNING updated_at`,
+        [profileId, JSON.stringify(merged)]
+      );
+      res.json({ ok: true, items: merged, updatedAt: saved.updated_at });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/profiles/:id/watch-history/:itemId', requireDevice, requireAllowed, async (req, res, next) => {
+    try {
+      const profileId = await requireOwnedProfile(req, res);
+      if (!profileId) return;
+      const target = decodeURIComponent(String(req.params.itemId || '')).trim();
+      const targetLower = target.toLowerCase();
+      const row = await one('SELECT watch_history FROM profile_sync WHERE profile_id = $1', [profileId]);
+      const current = Array.isArray(row?.watch_history) ? row.watch_history : [];
+      const filtered = current.filter(
+        (it) =>
+          String(it?.id || '') !== target &&
+          String(it?.mediaId || '') !== target &&
+          canonicalHistoryKey(it) !== targetLower
+      );
+      const saved = await one(
+        `INSERT INTO profile_sync (profile_id, watch_history, updated_at)
+              VALUES ($1, $2::jsonb, now())
+         ON CONFLICT (profile_id)
+         DO UPDATE SET watch_history = EXCLUDED.watch_history, updated_at = now()
+         RETURNING updated_at`,
+        [profileId, JSON.stringify(filtered)]
+      );
+      res.json({ ok: true, items: filtered, updatedAt: saved.updated_at });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/profiles/:id/my-list', requireDevice, requireAllowed, async (req, res, next) => {
+    try {
+      const profileId = await requireOwnedProfile(req, res);
+      if (!profileId) return;
+      if (!Array.isArray(req.body?.items)) {
+        return res.status(400).json({ ok: false, reason: 'BAD_REQUEST' });
+      }
+      const cleaned = dedupeMyList(req.body.items);
+      const saved = await one(
+        `INSERT INTO profile_sync (profile_id, my_list, updated_at)
+              VALUES ($1, $2::jsonb, now())
+         ON CONFLICT (profile_id)
+         DO UPDATE SET my_list = EXCLUDED.my_list, updated_at = now()
+         RETURNING updated_at`,
+        [profileId, JSON.stringify(cleaned)]
+      );
+      res.json({ ok: true, items: cleaned, updatedAt: saved.updated_at });
     } catch (err) {
       next(err);
     }
