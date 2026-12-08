@@ -1,13 +1,14 @@
 import type { Server as HttpServer } from 'http';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import {
+  EMPTY_PLAYBACK_STATE,
   broadcastRoomDevices,
   commandHistory,
   commandSeqCounter,
   firstJoinSeqByDevice,
   getOrCreateRoom,
   globalDevices,
-  globalLatestPlaybackState,
+  hasActiveScreenInRoom,
   incrementCommandSeq,
   isLaunchAction,
   lastDeliveredSeqByDevice,
@@ -16,7 +17,7 @@ import {
   roomPlaybackStates,
   rooms,
   serverSessionEpochByDevice,
-  setLatestRemoteJoin,
+  setLatestRemoteJoinForRoom,
   startPruneTimer,
   recordRoomPresence,
   shouldNotifyRemoteJoin,
@@ -188,7 +189,7 @@ export function attachWebSocket(server: HttpServer): WebSocketServer {
             if (deviceType === 'remote') {
               if (isNewJoin) {
                 const seq = incrementCommandSeq();
-                setLatestRemoteJoin({
+                setLatestRemoteJoinForRoom(roomId, {
                   seq,
                   deviceId,
                   deviceName: deviceName || 'Celular',
@@ -202,8 +203,8 @@ export function attachWebSocket(server: HttpServer): WebSocketServer {
                 deviceName: deviceName || 'Celular',
                 isNewJoin,
               });
-              globalDevices.forEach((c) => {
-                if (c.deviceId !== deviceId && c.ws && c.ws.readyState === WebSocket.OPEN) {
+              room.forEach((c) => {
+                if (c.roomId === roomId && c.deviceId !== deviceId && c.ws && c.ws.readyState === WebSocket.OPEN) {
                   try {
                     c.ws.send(joinAlert);
                   } catch (_) { }
@@ -211,12 +212,18 @@ export function attachWebSocket(server: HttpServer): WebSocketServer {
               });
             }
 
-            const existingState = roomPlaybackStates.get(roomId) || globalLatestPlaybackState;
-            if (existingState) {
-              try {
-                ws.send(JSON.stringify({ type: 'sync_state', state: existingState }));
-              } catch (_) { }
-            }
+            // Solo entregar estado de la MISMA sala (nunca estado global de otros hogares).
+            // Si no hay pantalla activa en esta sala, enviar estado vacío para limpiar cachés viejos en el celular.
+            const roomHasScreen = hasActiveScreenInRoom(roomId);
+            const existingState = roomHasScreen ? roomPlaybackStates.get(roomId) : null;
+            const initialState = existingState || {
+              ...EMPTY_PLAYBACK_STATE,
+              screenSessionId: `empty_${now}`,
+              stateSeq: 0,
+            };
+            try {
+              ws.send(JSON.stringify({ type: 'sync_state', state: initialState }));
+            } catch (_) { }
 
             if (!msg.isReconnect) {
               const nextEpoch = (serverSessionEpochByDevice.get(deviceId) || 0) + 1;
@@ -358,6 +365,9 @@ export function attachWebSocket(server: HttpServer): WebSocketServer {
             if (cur === closedRef && cur.disconnectedAt && Date.now() - cur.disconnectedAt >= 8000) {
               globalDevices.delete(closedId);
               rooms.get(closedRoom)?.delete(closedId);
+              if (!hasActiveScreenInRoom(closedRoom)) {
+                roomPlaybackStates.delete(closedRoom);
+              }
               broadcastRoomDevices(closedRoom);
             }
           }, 8050);

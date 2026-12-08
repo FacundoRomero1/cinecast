@@ -353,6 +353,8 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
     return false;
   });
+  const isPlayingLocallyRef = useRef<boolean>(isPlayingLocally);
+  isPlayingLocallyRef.current = isPlayingLocally;
   const [playerInitialTime, setPlayerInitialTime] = useState<number>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -632,10 +634,12 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   // Last Command Received Trigger for VideoPlayer
   const [lastRemoteCommand, setLastRemoteCommand] = useState<{ cmd: RemoteCommand; timestamp: number } | null>(null);
 
-  // Remote Playback State (mirrors Screen playback when in mobile mode)
+  // Remote Playback State (mirrors Screen playback when in mobile mode; nunca hidrata estados viejos en celular sin pantalla)
   const [remotePlaybackState, setRemotePlaybackState] = useState<PlaybackState>(() => {
-    const cached = deviceSync.getCachedPlaybackState();
-    if (cached) return cached;
+    if (deviceRole !== 'remote') {
+      const cached = deviceSync.getCachedPlaybackState();
+      if (cached) return cached;
+    }
     return {
       mediaId: null,
       episodeId: null,
@@ -644,7 +648,7 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       duration: 0,
       buffered: 0,
       isStandby: true,
-      screenDeviceName: 'PC Sala',
+      screenDeviceName: 'Sin pantalla',
       audioSettings,
       playbackSettings,
       sleepTimer,
@@ -763,6 +767,8 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setRemotePlaybackState(state);
       if (state.mediaItem) {
         setActiveMedia(state.mediaItem);
+      } else if (state.mediaId === null) {
+        setActiveMedia((prev) => (isPlayingLocallyRef.current ? prev : null));
       }
       const incomingIsSeries = Boolean(
         state.mediaItem
@@ -2252,11 +2258,41 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
   }
 
-  // Currently playing item for handheld remote preview (reflects real active title, series, or anime)
+  const hasActiveRemoteScreen =
+    Boolean(connectedScreenName) &&
+    connectedScreenName !== 'Sin pantalla' &&
+    connectedScreenName !== 'Ninguna';
+
+  // Cuando el celular no tiene ninguna pantalla conectada, limpiar cualquier estado remoto fantasma
+  useEffect(() => {
+    if (deviceRole !== 'remote' || hasActiveRemoteScreen) return;
+    setRemotePlaybackState((prev) =>
+      prev.mediaId || prev.mediaItem || prev.isPlaying
+        ? {
+            ...prev,
+            mediaId: null,
+            episodeId: null,
+            mediaItem: undefined,
+            episodeItem: undefined,
+            isPlaying: false,
+            currentTime: 0,
+            duration: 0,
+            isStandby: true,
+          }
+        : prev
+    );
+    try {
+      localStorage.removeItem('cinecast_last_playback_state_' + roomId);
+    } catch (_) { }
+  }, [deviceRole, hasActiveRemoteScreen, roomId]);
+
+  // Currently playing item for handheld remote preview (solo si hay pantalla conectada)
   const remoteMediaItem =
-    remotePlaybackState.mediaItem ||
-    (remotePlaybackState.mediaId ? MEDIA_CATALOG.find((m) => m.id === remotePlaybackState.mediaId) : null) ||
-    activeMedia;
+    deviceRole === 'remote' && !hasActiveRemoteScreen
+      ? null
+      : remotePlaybackState.mediaItem ||
+        (remotePlaybackState.mediaId ? MEDIA_CATALOG.find((m) => m.id === remotePlaybackState.mediaId) : null) ||
+        activeMedia;
   const remoteEpisodeItem = isSeriesMediaItem(remoteMediaItem)
     ? remotePlaybackState.episodeItem ||
     remoteMediaItem?.episodes?.find((e) => e.id === remotePlaybackState.episodeId) ||

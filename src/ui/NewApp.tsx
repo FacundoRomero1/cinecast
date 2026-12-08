@@ -2769,8 +2769,8 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
           )}
           <div className={isLocalPlayerVisible ? 'hidden' : 'contents'}>
             <AppShell
-              extraBottomPadding={deviceRole === 'remote'}
-              hasMiniRemote={deviceRole === 'remote' && location.pathname !== '/control'}
+              extraBottomPadding={deviceRole === 'remote' && hasConnectedScreen}
+              hasMiniRemote={deviceRole === 'remote' && hasConnectedScreen && location.pathname !== '/control'}
               hasConnectedRemote={deviceRole !== 'remote' && hasConnectedRemote}
               onOpenControl={() => setIsRemoteSheetOpen((p) => !p)}
               isControlOpen={isRemoteSheetOpen}
@@ -2779,7 +2779,7 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
               onToggleQuickRole={togglePlayTarget}
               onOpenGuestQr={() => setIsGuestModalOpen(true)}
               bottomSlot={
-                deviceRole === 'remote' ? (
+                deviceRole === 'remote' && hasConnectedScreen ? (
                   <>
                     <div className="hidden md:block">
                       <RemoteControlDrawer

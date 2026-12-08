@@ -60,10 +60,21 @@ export const commandSeqById = new Map<string, number>();
 export const commandFirstSeenAtById = new Map<string, number>();
 export const serverSessionEpochByDevice = new Map<string, number>();
 
-// Store latest playback state per room + global latest state
+// Store latest playback state strictly per room (never leak across households on shared cloud servers)
 export const roomPlaybackStates = new Map<string, PlaybackStatePayload>();
 export let globalLatestPlaybackState: PlaybackStatePayload | null = null;
 export let globalStateSeq = 0;
+
+export const EMPTY_PLAYBACK_STATE: PlaybackStatePayload = {
+  mediaId: null,
+  episodeId: null,
+  mediaItem: null,
+  episodeItem: null,
+  isPlaying: false,
+  currentTime: 0,
+  duration: 0,
+  isStandby: true,
+};
 
 // Circular buffer of recent commands for HTTP polling fallback
 export let commandSeqCounter = 0;
@@ -90,8 +101,19 @@ export function isLaunchAction(action: unknown): boolean {
   return typeof action === 'string' && LAUNCH_ACTIONS.has(action);
 }
 
-// Track latest remote connection event so screens polling via HTTP also wake up from standby
+// Track latest remote connection event per room so screens polling via HTTP wake up only for their own room
 export let latestRemoteJoinEvent: RemoteJoinEvent | null = null;
+export const latestRemoteJoinByRoom = new Map<string, RemoteJoinEvent>();
+
+export function getLatestRemoteJoinForRoom(roomId: string): RemoteJoinEvent | null {
+  return latestRemoteJoinByRoom.get(roomId) || null;
+}
+
+export function setLatestRemoteJoinForRoom(roomId: string, event: RemoteJoinEvent | null): void {
+  if (!event) latestRemoteJoinByRoom.delete(roomId);
+  else latestRemoteJoinByRoom.set(roomId, event);
+  latestRemoteJoinEvent = event;
+}
 
 export function getOrCreateRoom(roomId: string): Map<string, ConnectedClient> {
   let existing = rooms.get(roomId);
@@ -100,6 +122,59 @@ export function getOrCreateRoom(roomId: string): Map<string, ConnectedClient> {
     rooms.set(roomId, existing);
   }
   return existing;
+}
+
+export function hasActiveScreenInRoom(roomId: string): boolean {
+  const room = rooms.get(roomId);
+  if (!room) return false;
+  const now = Date.now();
+  for (const client of room.values()) {
+    if (client.deviceType !== 'screen' && client.deviceType !== 'hybrid') continue;
+    if (client.ws) {
+      if (client.ws.readyState === WebSocket.OPEN && !client.disconnectedAt) return true;
+    } else if (!client.disconnectedAt && now - client.lastSeen <= 8000) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getActiveDevicesForRoom(roomId: string): ActiveDeviceSummary[] {
+  const now = Date.now();
+  const byId = new Map<string, ActiveDeviceSummary>();
+  const room = rooms.get(roomId);
+  if (!room) return [];
+  room.forEach((client) => {
+    let isConnected = false;
+    let discAt: number | undefined = client.disconnectedAt;
+
+    if (client.ws) {
+      if (client.ws.readyState === WebSocket.OPEN && !client.disconnectedAt) {
+        isConnected = true;
+      } else {
+        discAt = client.disconnectedAt || client.lastSeen || now;
+        if (now - discAt > 8000) return;
+        isConnected = false;
+      }
+    } else if (client.disconnectedAt) {
+      if (now - client.disconnectedAt > 8000) return;
+      isConnected = false;
+    } else {
+      if (now - client.lastSeen > 8000) return;
+      isConnected = true;
+    }
+
+    byId.set(client.deviceId, {
+      id: client.deviceId,
+      name: client.deviceName,
+      type: client.deviceType,
+      lastSeen: client.lastSeen,
+      roomId: client.roomId,
+      connected: isConnected,
+      disconnectedAt: isConnected ? undefined : discAt,
+    });
+  });
+  return Array.from(byId.values());
 }
 
 export function getAllActiveDevicesList(): ActiveDeviceSummary[] {
@@ -173,7 +248,12 @@ export function prune(): void {
       roomsToBroadcast.add(client.roomId);
     }
   });
-  roomsToBroadcast.forEach((roomId) => broadcastRoomDevices(roomId));
+  roomsToBroadcast.forEach((roomId) => {
+    if (!hasActiveScreenInRoom(roomId)) {
+      roomPlaybackStates.delete(roomId);
+    }
+    broadcastRoomDevices(roomId);
+  });
 }
 
 let activePruneTimer: ReturnType<typeof setInterval> | null = null;
@@ -194,14 +274,16 @@ export function startPruneTimer(): () => void {
 }
 
 export function broadcastRoomDevices(roomId: string): void {
-  const deviceList = getAllActiveDevicesList();
+  const deviceList = getActiveDevicesForRoom(roomId);
   const payload = JSON.stringify({
     type: 'device_list',
     roomId,
     devices: deviceList,
   });
 
-  globalDevices.forEach((client) => {
+  const room = rooms.get(roomId);
+  if (!room) return;
+  room.forEach((client) => {
     if (client.ws && client.ws.readyState === WebSocket.OPEN) {
       try {
         client.ws.send(payload);
@@ -284,11 +366,13 @@ export function recordAndBroadcastCommand(
   });
 
   let screensReached = 0;
-  globalDevices.forEach((client) => {
+  const room = rooms.get(roomId);
+  room?.forEach((client) => {
     const isScreen = client.deviceType === 'screen' || client.deviceType === 'hybrid';
     const matchesTarget = targetDeviceId ? client.deviceId === targetDeviceId : isScreen;
     const minAllowedSeq = firstJoinSeqByDevice.get(client.deviceId) ?? 0;
     if (
+      client.roomId === roomId &&
       client.deviceId !== fromDevice &&
       matchesTarget &&
       cmdSeq > minAllowedSeq &&
@@ -312,7 +396,6 @@ export function recordAndBroadcastState(
   state: PlaybackStatePayload
 ): void {
   roomPlaybackStates.set(roomId, state);
-  globalLatestPlaybackState = state;
   globalStateSeq += 1;
 
   const statePayload = JSON.stringify({
@@ -322,8 +405,9 @@ export function recordAndBroadcastState(
     stateSeq: globalStateSeq,
   });
 
-  globalDevices.forEach((client) => {
-    if (client.deviceId !== fromDevice && client.ws && client.ws.readyState === WebSocket.OPEN) {
+  const room = rooms.get(roomId);
+  room?.forEach((client) => {
+    if (client.roomId === roomId && client.deviceId !== fromDevice && client.ws && client.ws.readyState === WebSocket.OPEN) {
       try {
         client.ws.send(statePayload);
       } catch (_) {}

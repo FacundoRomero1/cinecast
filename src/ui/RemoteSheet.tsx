@@ -219,7 +219,38 @@ export const RemoteSheet: React.FC<RemoteSheetProps> = ({
 
         {/* Cuerpo del panel */}
         <div className="flex-1 overflow-y-auto p-2 sm:p-4">
-          {sheetView !== 'panel' ? (
+          {!connectedScreenName || connectedScreenName === 'Sin pantalla' || connectedScreenName === 'Ninguna' ? (
+            <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10 space-y-4">
+              <div className="w-14 h-14 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400">
+                <Tv className="w-7 h-7" />
+              </div>
+              <div className="space-y-1.5 max-w-xs">
+                <h3 className="text-base font-extrabold text-white">Sin pantalla conectada</h3>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  El control remoto solo se usa cuando vinculás una TV o PC. Si solo mirás en el celular, cerrá este panel y reproducí directo desde Inicio.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2.5 justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleClose();
+                    onOpenCastModal();
+                  }}
+                  className="min-h-[44px] px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold shadow"
+                >
+                  Vincular TV / PC
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClose}
+                  className="min-h-[44px] px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-bold"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          ) : sheetView !== 'panel' ? (
             <div className="space-y-4 max-w-md mx-auto">
               {/* Control de volumen de TV */}
               <div className="p-3.5 rounded-2xl bg-zinc-900/90 border border-zinc-800 space-y-2.5">

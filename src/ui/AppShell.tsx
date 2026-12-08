@@ -82,6 +82,11 @@ export const AppShell: React.FC<AppShellProps> = ({
   const sidebarItems = isTv
     ? DESKTOP_MAIN_ITEMS.filter((it) => it.to !== '/musica' && it.to !== '/youtube')
     : DESKTOP_MAIN_ITEMS;
+  // Si en el celular está en modo "Acá" y no hay pantalla vinculada, reemplazar "Control" por "Mi lista"
+  const mobileTabItems =
+    !hasConnectedScreen && preferLocalPlay
+      ? MOBILE_TAB_ITEMS.map((it) => (it.to === '/control' ? { to: '/lista', label: 'Mi lista', icon: Bookmark } : it))
+      : MOBILE_TAB_ITEMS;
 
   const handleTabClick = (item: NavItemConfig, e: React.MouseEvent) => {
     const curPath = location.pathname;
@@ -320,7 +325,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         }}
         className="fixed inset-x-0 h-[calc(60px+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)] md:hidden bg-zinc-950/95 backdrop-blur-md border-t border-zinc-800/80 z-cc-tabbar flex items-center justify-around px-1 py-1 select-none"
       >
-        {MOBILE_TAB_ITEMS.map((item) => {
+        {mobileTabItems.map((item) => {
           const Icon = item.icon;
           return (
             <NavLink

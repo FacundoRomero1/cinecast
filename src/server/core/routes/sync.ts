@@ -4,23 +4,24 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocket } from 'ws';
 import {
+  EMPTY_PLAYBACK_STATE,
   rooms,
   globalDevices,
   lastDeliveredSeqByDevice,
   roomPlaybackStates,
-  globalLatestPlaybackState,
   globalStateSeq,
   commandSeqCounter,
   commandHistory,
-  latestRemoteJoinEvent,
   getOrCreateRoom,
-  getAllActiveDevicesList,
+  getActiveDevicesForRoom,
+  getLatestRemoteJoinForRoom,
+  hasActiveScreenInRoom,
   broadcastRoomDevices,
   isLaunchAction,
   recordAndBroadcastCommand,
   recordAndBroadcastState,
   incrementCommandSeq,
-  setLatestRemoteJoin,
+  setLatestRemoteJoinForRoom,
   recordRoomPresence,
   shouldNotifyRemoteJoin,
   debugSyncLog,
@@ -124,7 +125,7 @@ export function createSyncRouter(): Router {
     if (deviceType === 'remote') {
       if (isNewJoin) {
         const seq = incrementCommandSeq();
-        setLatestRemoteJoin({
+        setLatestRemoteJoinForRoom(roomId, {
           seq,
           deviceId,
           deviceName: client.deviceName,
@@ -138,8 +139,8 @@ export function createSyncRouter(): Router {
         deviceName: client.deviceName,
         isNewJoin,
       });
-      globalDevices.forEach((c) => {
-        if (c.deviceId !== deviceId && c.ws && c.ws.readyState === WebSocket.OPEN) {
+      room.forEach((c) => {
+        if (c.roomId === roomId && c.deviceId !== deviceId && c.ws && c.ws.readyState === WebSocket.OPEN) {
           try {
             c.ws.send(joinAlert);
           } catch (_) {}
@@ -148,11 +149,14 @@ export function createSyncRouter(): Router {
     }
 
     broadcastRoomDevices(roomId);
+    const roomState = hasActiveScreenInRoom(roomId)
+      ? roomPlaybackStates.get(roomId) || null
+      : { ...EMPTY_PLAYBACK_STATE, screenSessionId: `empty_${now}`, stateSeq: 0 };
     res.json({
       ok: true,
       seq: commandSeqCounter,
-      devices: getAllActiveDevicesList(),
-      state: roomPlaybackStates.get(roomId) || globalLatestPlaybackState,
+      devices: getActiveDevicesForRoom(roomId),
+      state: roomState,
     });
   });
 
@@ -256,24 +260,30 @@ export function createSyncRouter(): Router {
       lastDeliveredSeqByDevice.set(deviceId, Math.max(baseline, maxSeq));
     }
 
+    const latestJoinForRoom = getLatestRemoteJoinForRoom(roomId);
     const remoteJoined =
-      latestRemoteJoinEvent &&
-      latestRemoteJoinEvent.seq > sinceSeq &&
-      latestRemoteJoinEvent.deviceId !== deviceId
-        ? latestRemoteJoinEvent
+      latestJoinForRoom &&
+      latestJoinForRoom.seq > sinceSeq &&
+      latestJoinForRoom.deviceId !== deviceId
+        ? latestJoinForRoom
         : null;
+
+    const roomState = hasActiveScreenInRoom(roomId)
+      ? roomPlaybackStates.get(roomId) || null
+      : { ...EMPTY_PLAYBACK_STATE, screenSessionId: 'empty', stateSeq: 0 };
 
     res.json({
       seq: commandSeqCounter,
-      devices: getAllActiveDevicesList(),
-      state: roomPlaybackStates.get(roomId) || globalLatestPlaybackState,
+      devices: getActiveDevicesForRoom(roomId),
+      state: roomState,
       commands: newCommands,
       remoteJoined,
     });
   });
 
-  router.get('/rooms/:roomId/devices', (_req, res) => {
-    res.json({ devices: getAllActiveDevicesList() });
+  router.get('/rooms/:roomId/devices', (req, res) => {
+    const roomId = String(req.params.roomId || 'cine-home-1');
+    res.json({ devices: getActiveDevicesForRoom(roomId) });
   });
 
   router.post('/sync/chaos/terminate-client', (req, res) => {
