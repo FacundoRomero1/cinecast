@@ -1455,6 +1455,94 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
     loadDirectStreamRef.current = loadDirectStream;
 
+    const hasAnimationGenreForRescue = (() => {
+      const rawGenres = [
+        ...(Array.isArray((media as any).genres) ? (media as any).genres : []),
+        ...(Array.isArray((media as any).genre) ? (media as any).genre : []),
+      ];
+      return rawGenres.some((g: any) => {
+        if (typeof g === 'number') return g === 16;
+        const name = typeof g === 'string' ? g : String(g?.name || '');
+        return /animaci[oó]n|animation|anime/i.test(name);
+      });
+    })();
+
+    const loadAnimeServers = (onFallback: () => void) => {
+      const expectedRuntime = media.runtime || 24;
+      // Calcular episodio absoluto si la temporada > 1 usando las temporadas ya cargadas en memoria
+      let absoluteEpisode = selectedEpisode;
+      if (selectedSeason > 1 && Array.isArray(media.seasons) && media.seasons.length > 0) {
+        let offset = 0;
+        let hasPrevCounts = false;
+        for (const st of media.seasons) {
+          const sn = Number((st as any).seasonNumber ?? (st as any).season_number ?? 0);
+          if (sn >= 1 && sn < selectedSeason) {
+            const cnt = Number((st as any).episodeCount ?? (st as any).episode_count ?? (Array.isArray((st as any).episodes) ? (st as any).episodes.length : 0));
+            if (cnt > 0) {
+              offset += cnt;
+              hasPrevCounts = true;
+            }
+          }
+        }
+        if (hasPrevCounts) absoluteEpisode = offset + selectedEpisode;
+      }
+      const absParam = selectedSeason > 1 && absoluteEpisode > selectedEpisode ? `&absoluteEpisode=${absoluteEpisode}` : '';
+      const animeUrl = `/api/anime/servers?tmdbId=${tmdbIdToUse}&title=${encodeURIComponent(media.title)}&season=${selectedSeason}&episode=${selectedEpisode}${absParam}&runtime=${expectedRuntime}`;
+      console.log(`[VideoPlayer] [Anime] Consultando Meta-Orquestador de Anime en ${animeUrl}...`);
+      fetch(animeUrl, { signal: abortController.signal })
+        .then(async (r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!isMounted || serversEpochRef.current !== epoch) return;
+          if (data?.success && Array.isArray(data.servers) && data.servers.length > 0) {
+            console.log(`[VideoPlayer] [Anime] ${data.servers.length} servidores especializados obtenidos.`);
+            const animeServers: StreamServer[] = data.servers.map((s: any, idx: number) => ({
+              id: s.id || `anime-${s.provider}-${s.name || idx}-${s.url}`,
+              providerId: s.provider,
+              name: s.name || `${s.provider.toUpperCase()} (${s.type === 'hls' ? 'HLS' : 'Embed'})`,
+              url: s.url,
+              type: s.type,
+              playable: s.type === 'hls' ? 'hls' : 'iframe',
+              language: s.language === 'latino' ? 'Latino' : 'Sub Español',
+              validated: true,
+              qualityScore: s.qualityScore,
+            }));
+
+            const traditionalServers = generateServersForMedia({
+              tmdbId: tmdbIdToUse,
+              title: media.title,
+              type: 'anime',
+              season: selectedSeason,
+              episode: selectedEpisode,
+            }).filter((s) => s.id !== 'direct-hls');
+
+            setResolvedServers((prev) => {
+              if (serversEpochRef.current !== epoch) return prev;
+              const combined = [...animeServers, ...(prev || []), ...traditionalServers];
+              return deduplicateServers(combined, episodeKey);
+            });
+            const first = animeServers[0];
+            if (first) {
+              setSelectedServerName(first.name);
+              if (first.type !== 'iframe' && first.url) {
+                setVideoSrc(first.url);
+              }
+            }
+            setIsResolving(false);
+            setIsPlaying(true);
+            setForceShowServerSelector(false);
+            return;
+          }
+
+          console.warn(`[VideoPlayer] [Anime] Ningún servidor de anime respondió o pasó validación.`);
+          onFallback();
+        })
+        .catch((err) => {
+          if (!isMounted || serversEpochRef.current !== epoch) return;
+          console.warn(`[VideoPlayer] [Anime] Error consultando /api/anime/servers:`, err?.message);
+          onFallback();
+        });
+    };
+
     // Acuñado HLS fallido: solo se ofrece el embed de MovieMaster si la lista realmente trae Latino/Castellano.
     // Si solo hay subtitulado/EN, se avisa claro y NO se finge Latino.
     const handleMmUnavailable = (reason: string) => {
@@ -1474,6 +1562,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             setNoSpanishAudio(true);
             triggerSignalToast('Este episodio no tiene audio Latino/Castellano en MovieMaster');
           } else if (langs.length === 0) {
+            // Si es una serie animada sin servidores en MovieMaster (ej. anime guardado antes sin originalLanguage),
+            // intentar rescate inmediato con el Meta-Orquestador de Anime antes de caer al embed vacío.
+            if (isSeriesOrAnime && !isAnimeContent && hasAnimationGenreForRescue) {
+              console.log(`[MM] 0 servidores para serie animada tmdb=${tmdbIdToUse} -> rescatando vía /api/anime/servers`);
+              loadAnimeServers(() => {
+                mmSpanishVerified = true;
+                loadTraditionalServers();
+              });
+              return;
+            }
             // Lista vacia por error/timeout de red: permitir fallback embed Latino en vez de mentir que es solo ingles
             mmSpanishVerified = true;
             triggerSignalToast('MovieMaster demoró en responder, abriendo reproductor alternativo...');
@@ -1653,79 +1751,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const isAnime = isAnimeContent;
 
     if (isAnime) {
-      const expectedRuntime = media.runtime || 24;
-      // Calcular episodio absoluto si la temporada > 1 usando las temporadas ya cargadas en memoria
-      let absoluteEpisode = selectedEpisode;
-      if (selectedSeason > 1 && Array.isArray(media.seasons) && media.seasons.length > 0) {
-        let offset = 0;
-        let hasPrevCounts = false;
-        for (const st of media.seasons) {
-          const sn = Number((st as any).seasonNumber ?? (st as any).season_number ?? 0);
-          if (sn >= 1 && sn < selectedSeason) {
-            const cnt = Number((st as any).episodeCount ?? (st as any).episode_count ?? (Array.isArray((st as any).episodes) ? (st as any).episodes.length : 0));
-            if (cnt > 0) {
-              offset += cnt;
-              hasPrevCounts = true;
-            }
-          }
-        }
-        if (hasPrevCounts) absoluteEpisode = offset + selectedEpisode;
-      }
-      const absParam = selectedSeason > 1 && absoluteEpisode > selectedEpisode ? `&absoluteEpisode=${absoluteEpisode}` : '';
-      const animeUrl = `/api/anime/servers?tmdbId=${tmdbIdToUse}&title=${encodeURIComponent(media.title)}&season=${selectedSeason}&episode=${selectedEpisode}${absParam}&runtime=${expectedRuntime}`;
-      console.log(`[VideoPlayer] [Anime] Consultando Meta-Orquestador de Anime en ${animeUrl}...`);
-      fetch(animeUrl, { signal: abortController.signal })
-        .then(async (r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (!isMounted || serversEpochRef.current !== epoch) return;
-          if (data?.success && Array.isArray(data.servers) && data.servers.length > 0) {
-            console.log(`[VideoPlayer] [Anime] ${data.servers.length} servidores especializados obtenidos.`);
-            const animeServers: StreamServer[] = data.servers.map((s: any, idx: number) => ({
-              id: s.id || `anime-${s.provider}-${s.name || idx}-${s.url}`,
-              providerId: s.provider,
-              name: s.name || `${s.provider.toUpperCase()} (${s.type === 'hls' ? 'HLS' : 'Embed'})`,
-              url: s.url,
-              type: s.type,
-              playable: s.type === 'hls' ? 'hls' : 'iframe',
-              language: s.language === 'latino' ? 'Latino' : 'Sub Español',
-              validated: true,
-              qualityScore: s.qualityScore,
-            }));
-
-            const traditionalServers = generateServersForMedia({
-              tmdbId: tmdbIdToUse,
-              title: media.title,
-              type: 'anime',
-              season: selectedSeason,
-              episode: selectedEpisode,
-            }).filter((s) => s.id !== 'direct-hls');
-
-            setResolvedServers((prev) => {
-              if (serversEpochRef.current !== epoch) return prev;
-              const combined = [...animeServers, ...(prev || []), ...traditionalServers];
-              return deduplicateServers(combined, episodeKey);
-            });
-            const first = animeServers[0];
-            if (first) {
-              setSelectedServerName(first.name);
-              if (first.type !== 'iframe' && first.url) {
-                setVideoSrc(first.url);
-              }
-            }
-            setIsResolving(false);
-            setIsPlaying(true);
-            setForceShowServerSelector(false);
-            return;
-          }
-
-          console.warn(`[VideoPlayer] [Anime] Ningún servidor de anime respondió o pasó validación.`);
-          loadTraditionalServers();
-        })
-        .catch((err) => {
-          if (!isMounted || serversEpochRef.current !== epoch) return;
-          console.warn(`[VideoPlayer] [Anime] Error consultando /api/anime/servers:`, err?.message);
-          loadTraditionalServers();
-        });
+      loadAnimeServers(loadTraditionalServers);
     } else {
       loadMovieMasterDirect();
     }
@@ -2333,12 +2359,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const applyVolumeToElement = useCallback((targetEl?: HTMLVideoElement | null) => {
     const v = targetEl || videoRef.current;
     const vol01 = effectiveVolume01Ref.current;
+    const volPct = Math.round(vol01 * 100);
     const muted = Boolean(audioSettingsRef.current?.isMuted);
     audioPrefs.setVolume(vol01);
     audioPrefs.setMuted(muted);
     const effectiveSettings: AudioSettings = {
       ...audioSettingsRef.current,
-      volume: Math.round(vol01 * 100),
+      volume: volPct,
       isMuted: muted,
     };
     if (!isIframeMode) {
@@ -2350,6 +2377,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         v.volume = muted ? 0 : vol01;
       } catch (_) { }
     }
+    // Persistir también en el proceso principal de Electron para que iframes y webviews nuevos
+    // (cambios de capítulo o nuevo título) mantengan exactamente el volumen elegido por el usuario.
+    try {
+      window.electronAPI?.setMasterVolume?.({
+        volume: volPct,
+        isMuted: muted,
+      });
+    } catch (_) { }
   }, [isIframeMode]);
 
   // ── Motor de audio: reset + init (obligatorio en cada cambio de elemento) ─
@@ -3543,25 +3578,38 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const api = window.electronAPI;
     if (!api?.onEmbedFailed) return;
     const off = api.onEmbedFailed((err: any) => {
+      // Nunca tumbar un stream directo (<video> / HLS / MP4) por eventos de red de Electron;
+      // Hls.js y el propio elemento <video> gestionan sus errores reales.
+      if (!isIframeMode) return;
+      // Si el video ya arrancó y está reproduciendo, ignorar ruido de frames secundarios/trackers.
+      if (hasStartedWatchingRef.current || (videoRef.current && videoRef.current.currentTime > 1)) {
+        return;
+      }
+      const resType = String(err?.resourceType || '');
+      if (resType && resType !== 'mainFrame' && resType !== 'subFrame') {
+        return;
+      }
       const desc = String(err?.desc || err?.code || '');
       const failedUrl = String(err?.url || '').toLowerCase();
       const curSrv = availableServersRef.current[activeServerIndexRef.current];
       let curHost = '';
       try {
-        curHost = curSrv?.url ? new URL(curSrv.url).hostname.toLowerCase() : '';
+        curHost = curSrv?.url
+          ? new URL(curSrv.url, typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1').hostname.toLowerCase()
+          : '';
       } catch (_) { }
       const curRootDomain = curHost.split('.').slice(-2).join('.');
       const matchesActiveHost = Boolean(
-        curHost && (failedUrl.includes(curHost) || (curRootDomain && failedUrl.includes(curRootDomain)))
+        curHost &&
+        curHost !== '127.0.0.1' &&
+        curHost !== 'localhost' &&
+        (failedUrl.includes(curHost) || (curRootDomain && failedUrl.includes(curRootDomain)))
       );
-      if (failedUrl && curHost && !matchesActiveHost) {
+      if (!matchesActiveHost) {
         return;
       }
-      const isBlockedByClient = desc.includes('ERR_BLOCKED_BY_CLIENT');
-      if (isBlockedByClient || matchesActiveHost || isIframeMode) {
-        const reason = `Fallo crítico de red (${desc}, url: ${err?.url || 'n/a'})`;
-        advanceToNextServerRef.current(reason);
-      }
+      const reason = `Fallo crítico de red (${desc}, url: ${err?.url || 'n/a'})`;
+      advanceToNextServerRef.current(reason);
     });
     return () => off?.();
   }, [isIframeMode]);
@@ -3870,8 +3918,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const attemptSmartPlay = useCallback((videoEl: HTMLVideoElement | null) => {
     if (!videoEl || isIframeMode) return;
-    // Una sola vía de volumen: el motor decide (elemento si no hay grafo, gainNode si lo hay)
-    globalAudioEngine.applySettings({ ...audioSettings, isMuted: false });
+    const vol01 = effectiveVolume01Ref.current;
+    const muted = Boolean(audioSettingsRef.current?.isMuted);
+    // Respetar siempre el volumen y estado de silencio elegidos por el usuario
+    globalAudioEngine.applySettings({
+      ...audioSettingsRef.current,
+      volume: Math.round(vol01 * 100),
+      isMuted: muted,
+    });
+    try {
+      videoEl.muted = muted;
+      videoEl.volume = muted ? 0 : vol01;
+    } catch (_) { }
     const p = videoEl.play();
     if (p !== undefined) {
       p.then(() => { setIsPlaying(true); broadcastImmediate(true); })
@@ -3881,7 +3939,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             .catch(() => { setIsPlaying(false); broadcastImmediate(false); });
         });
     }
-  }, [broadcastImmediate, isIframeMode, audioSettings]);
+  }, [broadcastImmediate, isIframeMode]);
 
   const togglePlay = async () => {
     if (isPlaying) {

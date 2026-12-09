@@ -44,7 +44,11 @@ export function toMediaItem(
   detail?: MediaDetailItem | null
 ): MediaItem {
   const effectiveType = detail?.type || card.type;
-  const category = toCategory(detail?.category || card.category, effectiveType);
+  const rawCategory =
+    card.category === 'anime' || detail?.category === 'anime'
+      ? 'anime'
+      : (detail?.category || card.category);
+  const category = toCategory(rawCategory, effectiveType);
   const isSeries =
     effectiveType !== 'movie' &&
     (category === 'series' || category === 'anime' || effectiveType === 'series');
@@ -92,6 +96,16 @@ export function toMediaItem(
   };
 
   const item = mediaSync.movieToMediaItem(movie);
+  const origLang = detail?.originalLanguage || card.originalLanguage;
+  const origCountries = detail?.originCountry?.length ? detail.originCountry : card.originCountry;
+  if (origLang) {
+    (item as any).originalLanguage = origLang;
+    (item as any).original_language = origLang;
+  }
+  if (origCountries && origCountries.length > 0) {
+    (item as any).originCountry = origCountries;
+    (item as any).origin_country = origCountries;
+  }
 
   if (detail?.cast && detail.cast.length > 0) {
     item.cast = detail.cast.map((c) => c.name).filter((n) => n.length > 0);

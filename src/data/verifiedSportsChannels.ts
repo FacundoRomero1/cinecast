@@ -175,12 +175,6 @@ export const VERIFIED_SPORTS_CHANNELS: LiveSportsChannel[] = [
         type: 'hls',
         language: 'En Vivo',
       },
-      {
-        name: 'Fox Sports Argentina HD (Respaldo)',
-        url: 'http://45.184.109.10/live/69393EAE6ADBC65A68F942022362A202/1552.m3u8',
-        type: 'hls',
-        language: 'En Vivo',
-      },
     ],
   },
   {
@@ -341,12 +335,6 @@ export const VERIFIED_SPORTS_CHANNELS: LiveSportsChannel[] = [
         type: 'hls',
         language: 'En Vivo',
       },
-      {
-        name: 'TNT Sports Argentina HD (Respaldo)',
-        url: 'http://45.184.109.10/live/69393EAE6ADBC65A68F942022362A202/86.m3u8',
-        type: 'hls',
-        language: 'En Vivo',
-      },
     ],
   },
   {
@@ -402,14 +390,14 @@ export const VERIFIED_SPORTS_CHANNELS: LiveSportsChannel[] = [
     countryName: 'Colombia',
     countryFlag: '🇨🇴',
     logo: 'https://upload.wikimedia.org/wikipedia/commons/thumb/2/2f/ESPN_wordmark.svg/512px-ESPN_wordmark.svg.png',
-    streamUrl: 'http://38.211.118.56:50002/play/a0fa/index.m3u8',
+    streamUrl: '/api/sports/streamtp/espn2.m3u8',
     quality: '1080p HD',
     category: 'Fútbol & Champions League',
     isOnline: false,
     servers: [
       {
-        name: 'ESPN 2 LatAm Colombia HD',
-        url: 'http://38.211.118.56:50002/play/a0fa/index.m3u8',
+        name: 'ESPN 2 Latinoamérica (Full HD Directo)',
+        url: '/api/sports/streamtp/espn2.m3u8',
         type: 'hls',
         language: 'En Vivo',
       },
@@ -1017,6 +1005,9 @@ export function isTrustworthyIptvCandidate(ch: {
   category?: string;
 }): { ok: boolean; reason: string } {
   const combinedText = `${ch.id || ''} ${ch.name || ''} ${ch.groupTitle || ''} ${ch.streamUrl || ''}`;
+  if (/\[(?:not\s*24\/7|geo-?blocked)\]/i.test(ch.name || '')) {
+    return { ok: false, reason: 'canal intermitente [Not 24/7] o con bloqueo geográfico' };
+  }
   if (GARBAGE_OR_UNRELATED_RE.test(combinedText)) {
     return { ok: false, reason: 'canal no deportivo / contenido ajeno' };
   }

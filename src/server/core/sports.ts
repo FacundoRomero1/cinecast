@@ -7,23 +7,38 @@ import {
   isTrustworthyIptvCandidate,
   canPromoteCandidateToVerified,
 } from '../../data/verifiedSportsChannels.ts';
+import deadSportsData from '../../data/deadSportsChannels.json' with { type: 'json' };
 import type { StreamServer } from '../../types.ts';
 
 export const SPORTS_M3U_URL = 'https://iptv-org.github.io/iptv/categories/sports.m3u';
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hora para descarga cruda de iptv-org
-const SPORTS_VALIDATOR_VERSION = 6;
+const SPORTS_VALIDATOR_VERSION = 7;
 
 let deadUrlsSet: Set<string> | null = null;
 export function getDeadSportsUrls(): Set<string> {
   if (deadUrlsSet) return deadUrlsSet;
   deadUrlsSet = new Set<string>();
+  // 1. Cargar lista embebida (funciona siempre en Render ESM y en electron/core.cjs empaquetado)
   try {
-    const candidates = [
+    const embedded = (deadSportsData as { deadUrls?: unknown })?.deadUrls;
+    if (Array.isArray(embedded)) {
+      embedded.forEach((u) => {
+        if (typeof u === 'string' && u) deadUrlsSet!.add(u);
+      });
+    }
+  } catch (_) {}
+  // 2. Complementar desde disco si existe un archivo actualizado (sin crashear si __dirname no existe en ESM)
+  try {
+    const candidates: string[] = [
       path.join(process.cwd(), 'src', 'data', 'deadSportsChannels.json'),
       path.join(process.cwd(), 'data', 'deadSportsChannels.json'),
-      path.join(__dirname, '..', '..', 'data', 'deadSportsChannels.json'),
-      path.join(__dirname, 'deadSportsChannels.json'),
     ];
+    if (typeof __dirname === 'string' && __dirname) {
+      candidates.push(
+        path.join(__dirname, '..', '..', 'data', 'deadSportsChannels.json'),
+        path.join(__dirname, 'deadSportsChannels.json')
+      );
+    }
     for (const p of candidates) {
       if (fs.existsSync(p)) {
         const d = JSON.parse(fs.readFileSync(p, 'utf8'));
@@ -116,6 +131,11 @@ export function parseSportsM3u(m3uContent: string): ParsedSportsChannel[] {
       const commaIdx = line.lastIndexOf(',');
       let rawName = commaIdx >= 0 ? line.slice(commaIdx + 1).trim() : '';
       if (!rawName && nameMatch?.[1]) rawName = nameMatch[1];
+
+      if (/\[(?:not\s*24\/7|geo-?blocked)\]/i.test(rawName)) {
+        currentMeta = null;
+        continue;
+      }
 
       // Extraer calidad si viene en el nombre (ej. "5Plus (1080p)")
       let quality = 'HD';

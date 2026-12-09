@@ -1147,6 +1147,11 @@ function createWindow() {
 
   const notifyNetworkBlockIfRelevant = (details) => {
     if (!details || !details.url || !mainWindow || mainWindow.isDestroyed()) return;
+    // Solo notificar fallos críticos de navegación de frames (mainFrame / subFrame).
+    // Nunca rotar el servidor activo por subrecursos bloqueados (trackers, imágenes, scripts, XHR).
+    if (details.resourceType !== 'mainFrame' && details.resourceType !== 'subFrame') {
+      return;
+    }
     const err = String(details.error || '');
     if (
       err === 'net::ERR_BLOCKED_BY_CLIENT' ||
@@ -1266,6 +1271,9 @@ function createWindow() {
         if (/moviemaster\.lat/i.test(url)) {
           // Embed legitimo: solo el escudo anti-apuestas (sin tocar window.open ni el video)
           await f.executeJavaScript(GAMBLING_SHIELD, false).catch(() => {});
+          if (hasNonDefaultEmbedAudioChange || currentMasterMuted || currentMasterVolumePct < 100) {
+            await applyMasterVolumeToFrame(f).catch(() => {});
+          }
           continue;
         }
         if (/youtube\.com|google\.com|accounts\.google\.com|gstatic\.com|spotify\.com|scdn\.co|spotifycdn\.com/i.test(url)) continue;
@@ -1277,6 +1285,9 @@ function createWindow() {
         await f.executeJavaScript(GAMBLING_SHIELD, false).catch(() => {});
         await f.executeJavaScript(AD_CSS_INJECTOR, false).catch(() => {});
         await f.executeJavaScript(clickScript, false).catch(() => {});
+        if (hasNonDefaultEmbedAudioChange || currentMasterMuted || currentMasterVolumePct < 100) {
+          await applyMasterVolumeToFrame(f).catch(() => {});
+        }
       } catch (_) {}
     }
   };
@@ -1420,8 +1431,15 @@ function createWindow() {
           }
         } catch (_) {}
       };
+      const reapplyStoredMasterVolume = async () => {
+        if (!contents || contents.isDestroyed()) return;
+        if (!hasNonDefaultEmbedAudioChange && !currentMasterMuted && currentMasterVolumePct >= 100) return;
+        await applyMasterVolumeToWebContents(contents).catch(() => {});
+      };
       contents.on('dom-ready', runBetShield);
       contents.on('did-frame-finish-load', runBetShield);
+      contents.on('dom-ready', reapplyStoredMasterVolume);
+      contents.on('did-frame-finish-load', reapplyStoredMasterVolume);
       contents.on('will-navigate', blockGamblingNav);
       contents.on('will-frame-navigate', blockGamblingNav);
       contents.on('will-redirect', blockGamblingNav);
@@ -1730,14 +1748,107 @@ function getAllFrames() {
 
 // Control de volumen maestro en Electron (incluso en iframes, YouTube y Spotify)
 let hasNonDefaultEmbedAudioChange = false;
+let currentMasterVolumePct = 100;
+let currentMasterVolume01 = 1;
+let currentMasterMuted = false;
+
+function buildEmbedVolumeScript(vol01, muted) {
+  return `
+    (() => {
+      const target = { vol: ${vol01}, muted: ${muted} };
+      window.__ccMasterVol = target;
+      const applyEl = (el) => {
+        try {
+          const t = window.__ccMasterVol || target;
+          if (Math.abs((el.volume ?? 1) - t.vol) > 0.005) el.volume = t.vol;
+          if (Boolean(el.muted) !== Boolean(t.muted)) el.muted = Boolean(t.muted);
+          if (!el.__ccVolHooked) {
+            el.__ccVolHooked = true;
+            const enforce = () => {
+              const cur = window.__ccMasterVol;
+              if (!cur) return;
+              try {
+                if (Math.abs((el.volume ?? 1) - cur.vol) > 0.005) el.volume = cur.vol;
+                if (Boolean(el.muted) !== Boolean(cur.muted)) el.muted = Boolean(cur.muted);
+              } catch (_) {}
+            };
+            el.addEventListener('loadedmetadata', enforce);
+            el.addEventListener('play', enforce);
+          }
+        } catch (_) {}
+      };
+      let c = 0;
+      document.querySelectorAll('video, audio').forEach((el) => { applyEl(el); c++; });
+      if (!window.__ccMasterVolObs && typeof MutationObserver !== 'undefined' && document.documentElement) {
+        window.__ccMasterVolObs = new MutationObserver((mutations) => {
+          for (const m of mutations) {
+            for (const node of m.addedNodes) {
+              if (!node || node.nodeType !== 1) continue;
+              if (node.tagName === 'VIDEO' || node.tagName === 'AUDIO') applyEl(node);
+              else if (node.querySelectorAll) {
+                node.querySelectorAll('video, audio').forEach(applyEl);
+              }
+            }
+          }
+        });
+        try {
+          window.__ccMasterVolObs.observe(document.documentElement, { childList: true, subtree: true });
+        } catch (_) {}
+      }
+      return c;
+    })()
+  `;
+}
+
+async function applyMasterVolumeToFrame(frame, vol01 = currentMasterVolume01, muted = currentMasterMuted) {
+  if (!frame || perfDisableEmbedAudio) return 0;
+  try {
+    if (mainWindow && !mainWindow.isDestroyed() && frame === mainWindow.webContents.mainFrame) return 0;
+    const frameUrl = frame.url || '';
+    if (!frameUrl || /scdn\.co|spotify\.com/i.test(frameUrl)) return 0;
+    perfCounters.embedAudioScript++;
+    const count = await frame.executeJavaScript(buildEmbedVolumeScript(vol01, muted));
+    return typeof count === 'number' ? count : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+async function applyMasterVolumeToWebContents(wc, vol01 = currentMasterVolume01, muted = currentMasterMuted) {
+  if (!wc || wc.isDestroyed()) return 0;
+  try {
+    wc.setAudioMuted(Boolean(muted));
+  } catch (_) {}
+  if (perfDisableEmbedAudio) return 0;
+  let elementsCount = 0;
+  try {
+    const frames = wc.mainFrame && Array.isArray(wc.mainFrame.framesInSubtree)
+      ? wc.mainFrame.framesInSubtree
+      : [];
+    for (const frame of frames) {
+      elementsCount += await applyMasterVolumeToFrame(frame, vol01, muted);
+    }
+  } catch (_) {}
+  return elementsCount;
+}
+
 ipcMain.handle('set-master-volume', async (_event, payload) => {
   const { volume, isMuted, preset, bassGain, midGain, trebleGain, compressorEnabled } = payload || {};
-  const muted = Boolean(isMuted || (typeof volume === 'number' && volume <= 0));
-  const vol01 = Math.max(0, Math.min(1, Number(volume ?? 100) / 100));
+  const nextPct = typeof volume === 'number' && Number.isFinite(volume)
+    ? Math.max(0, Math.min(100, Math.round(volume)))
+    : currentMasterVolumePct;
+  const muted = typeof isMuted === 'boolean'
+    ? Boolean(isMuted || nextPct <= 0)
+    : Boolean(currentMasterMuted || nextPct <= 0);
+  const vol01 = Math.max(0, Math.min(1, nextPct / 100));
+
+  currentMasterVolumePct = nextPct;
+  currentMasterVolume01 = vol01;
+  currentMasterMuted = muted;
 
   const isNeutral =
     !muted &&
-    Number(volume ?? 100) === 100 &&
+    nextPct === 100 &&
     (!preset || preset === 'standard' || preset === 'estandar' || preset === 'normal') &&
     !bassGain &&
     !midGain &&
@@ -1765,29 +1876,11 @@ ipcMain.handle('set-master-volume', async (_event, payload) => {
     } catch (_) {}
   }
 
-  // 2. Inyectar volumen y muted en todos los <video> y <audio> de todos los frames
+  // 2. Inyectar volumen y muted en todos los <video> y <audio> de todos los frames (y observar nuevos nodos)
   if (!perfDisableEmbedAudio) {
     const frames = getAllFrames();
     for (const frame of frames) {
-      if (mainWindow && !mainWindow.isDestroyed() && frame === mainWindow.webContents.mainFrame) continue;
-      if (/scdn\.co|spotify\.com/i.test(frame.url || '')) continue;
-      try {
-        perfCounters.embedAudioScript++;
-        const count = await frame.executeJavaScript(`
-          (() => {
-            let c = 0;
-            document.querySelectorAll('video, audio').forEach(el => {
-              try {
-                el.volume = ${vol01};
-                el.muted = ${muted};
-                c++;
-              } catch (_) {}
-            });
-            return c;
-          })()
-        `);
-        if (typeof count === 'number') elementsCount += count;
-      } catch (_) {}
+      elementsCount += await applyMasterVolumeToFrame(frame, vol01, muted);
     }
   }
 

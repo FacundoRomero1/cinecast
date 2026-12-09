@@ -160,12 +160,17 @@ export async function resolveAnimeServers(
     validatedServers.push(srv);
   }
 
-  // Ordenarlos por tipo y score: type === 'hls' tiene prioridad 0, type === 'iframe' tiene prioridad 1
+  // Ordenarlos por tipo (HLS primero), idioma (Latino antes que Sub) y score de calidad
   validatedServers.sort((a, b) => {
     const priorityA = a.type === 'hls' ? 0 : 1;
     const priorityB = b.type === 'hls' ? 0 : 1;
     if (priorityA !== priorityB) {
       return priorityA - priorityB;
+    }
+    const langA = a.language === 'latino' ? 0 : 1;
+    const langB = b.language === 'latino' ? 0 : 1;
+    if (langA !== langB) {
+      return langA - langB;
     }
     const scoreDiff = (b.qualityScore ?? 1.0) - (a.qualityScore ?? 1.0);
     if (Math.abs(scoreDiff) > 0.001) return scoreDiff;

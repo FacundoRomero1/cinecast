@@ -4,6 +4,7 @@ import {
   assessMirrorTrust,
   isTrustworthyIptvCandidate,
 } from '../data/verifiedSportsChannels';
+import { getActiveApiBase } from './apiOrigin';
 import { LiveSportsChannel, MediaItem, StreamServer } from '../types';
 
 export { VERIFIED_SPORTS_CHANNELS };
@@ -12,8 +13,8 @@ const CHANNELS_API = 'https://iptv-org.github.io/api/channels.json';
 const STREAMS_API = 'https://iptv-org.github.io/api/streams.json';
 const LOGOS_API = 'https://iptv-org.github.io/api/logos.json';
 const PLUTO_API = 'https://api.pluto.tv/v2/channels.json';
-const CACHE_KEY = 'cinecast_iptv_sports_cache_v8';
-const LEGACY_CACHE_KEYS = ['cinecast_iptv_sports_cache_v4', 'cinecast_iptv_sports_cache_v5', 'cinecast_iptv_sports_cache_v6', 'cinecast_iptv_sports_cache_v7'];
+const CACHE_KEY = 'cinecast_iptv_sports_cache_v9';
+const LEGACY_CACHE_KEYS = ['cinecast_iptv_sports_cache_v4', 'cinecast_iptv_sports_cache_v5', 'cinecast_iptv_sports_cache_v6', 'cinecast_iptv_sports_cache_v7', 'cinecast_iptv_sports_cache_v8'];
 const CACHE_TTL_MS = 7 * 60 * 1000; // 7 minutos
 
 const CURATED_MIRROR_URLS = new Set<string>(
@@ -153,8 +154,25 @@ class IPTVService {
       if (allUrls.length === 0) return [];
 
       const mergedResults: Record<string, boolean> = {};
-      for (let i = 0; i < allUrls.length; i += 60) {
-        const chunk = allUrls.slice(i, i + 60);
+      const internalStreamtpUrls: string[] = [];
+      const externalUrls: string[] = [];
+      for (const u of allUrls) {
+        if (/\/api\/sports\/streamtp\//i.test(u)) {
+          internalStreamtpUrls.push(u);
+        } else {
+          externalUrls.push(u);
+        }
+      }
+
+      // Los espejos propios /api/sports/streamtp/<slug>.m3u8 se resuelven bajo demanda al reproducir
+      // (igual que validateHlsStream en backend): marcarlos vivos sin bombardear domhsd ni rechazarlos
+      // por isSafePublicHttpUrl en Electron probeStreams.
+      for (const u of internalStreamtpUrls) {
+        mergedResults[u] = /\/api\/sports\/streamtp\/[a-z0-9_-]+(?:\.m3u8)?$/i.test(u);
+      }
+
+      for (let i = 0; i < externalUrls.length; i += 60) {
+        const chunk = externalUrls.slice(i, i + 60);
         const partial = await window.electronAPI.probeStreams(chunk);
         if (partial && typeof partial === 'object') {
           Object.assign(mergedResults, partial);
@@ -294,7 +312,8 @@ class IPTVService {
 
       // 1. Consultar endpoint validado del servidor backend /api/sports/channels
       try {
-        const apiBase = typeof window !== 'undefined' ? (window.location?.origin || '') : '';
+        const activeBase = getActiveApiBase();
+        const apiBase = activeBase || (typeof window !== 'undefined' ? (window.location?.origin || '') : '');
         const query = forceRefresh ? '?refresh=true' : '';
         const res = await fetch(`${apiBase}/api/sports/channels${query}`, {
           signal: AbortSignal.timeout(20000),
@@ -384,6 +403,7 @@ class IPTVService {
         const esCountries = new Set(Object.keys(SPANISH_COUNTRIES_MAP));
         const filteredChannels = channelsData.filter((c) => {
           if (c.closed) return false;
+          if (/\[(?:not\s*24\/7|geo-?blocked)\]/i.test(c.name || '')) return false;
           if (!esCountries.has(c.country)) return false;
           const isArgentina = c.country === 'AR';
           const hasCategory = Array.isArray(c.categories) && c.categories.includes('sports');

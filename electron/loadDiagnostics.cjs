@@ -25,13 +25,17 @@ function upsertGroupedNetworkFailure(list, host, code, extra = {}) {
 /**
  * Mide DNS, TCP connect, TLS y TTFB vía Electron net.request con timeout global estricto.
  */
-function measureServerWithNetRequest(rawUrl, netModule, timeoutMs = DEFAULT_PROBE_TIMEOUT_MS) {
+function measureServerWithNetRequest(rawUrl, netModule, timeoutMs = DEFAULT_PROBE_TIMEOUT_MS, baseUrl = '') {
   return new Promise((resolve) => {
     const startedAt = Date.now();
     const deadline = startedAt + timeoutMs;
+    let resolvedUrl = String(rawUrl || '').trim();
+    if (resolvedUrl.startsWith('/') && baseUrl) {
+      resolvedUrl = `${String(baseUrl).replace(/\/+$/, '')}${resolvedUrl}`;
+    }
     let parsed;
     try {
-      parsed = new URL(rawUrl);
+      parsed = new URL(resolvedUrl);
     } catch (err) {
       resolve({
         url: rawUrl,
@@ -122,7 +126,19 @@ function measureServerWithNetRequest(rawUrl, netModule, timeoutMs = DEFAULT_PROB
       }
 
       try {
-        const req = netModule.request({ method: 'GET', url: rawUrl, redirect: 'manual' });
+        const req = netModule.request({ method: 'GET', url: resolvedUrl, redirect: 'manual' });
+        try {
+          req.setHeader(
+            'User-Agent',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36'
+          );
+          req.setHeader('Accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8');
+          req.setHeader('Accept-Language', 'es-AR,es;q=0.9,en;q=0.8');
+          req.setHeader('Referer', `${parsed.protocol}//${parsed.hostname}/`);
+          req.setHeader('Sec-Fetch-Dest', 'iframe');
+          req.setHeader('Sec-Fetch-Mode', 'navigate');
+          req.setHeader('Sec-Fetch-Site', 'cross-site');
+        } catch (_) {}
         activeReq = req;
         req.on('response', (res) => {
           const ttfbMs = Date.now() - reqStart;
@@ -741,9 +757,10 @@ function createLoadDiagnosticsManager({ app, session, webContents, net, getMainW
       };
     }
     const results = [];
+    const fallbackBase = payload?.baseUrl || 'http://127.0.0.1:4000';
     for (let i = 0; i < sourceList.length; i++) {
       const srv = sourceList[i];
-      const metric = await measureServerWithNetRequest(srv.url, net, DEFAULT_PROBE_TIMEOUT_MS);
+      const metric = await measureServerWithNetRequest(srv.url, net, DEFAULT_PROBE_TIMEOUT_MS, fallbackBase);
       results.push({
         index: i,
         name: String(srv.name || `Servidor ${i + 1}`),

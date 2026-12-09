@@ -106,6 +106,8 @@ function normalizeCardItem(raw: unknown): CardItem {
   const cleanTitleEs = sanitizeTitleValue(raw.titleEs);
   const cleanOrigTitle = sanitizeTitleValue(raw.originalTitle);
   const cleanTitle = sanitizeTitleValue(raw.title) || cleanTitleEs || cleanOrigTitle;
+  const originalLanguage = toStringSafe(raw.originalLanguage ?? raw.original_language).toLowerCase() || undefined;
+  const originCountry = toStringArray(raw.originCountry ?? raw.origin_country);
 
   return {
     id: toStringSafe(raw.id, `tmdb-${category}-${toNumberSafe(raw.tmdbId, 0)}`),
@@ -122,6 +124,8 @@ function normalizeCardItem(raw: unknown): CardItem {
     type,
     quality: toStringSafe(raw.quality, '1080p'),
     upcoming: Boolean(raw.upcoming),
+    ...(originalLanguage ? { originalLanguage } : {}),
+    ...(originCountry.length > 0 ? { originCountry } : {}),
   };
 }
 

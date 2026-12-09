@@ -496,7 +496,24 @@ export const RemotePanel: React.FC<RemotePanelProps> = ({
   const [dragVolume, setDragVolume] = useState<number>(100);
   const [lastVolumeReleasedAt, setLastVolumeReleasedAt] = useState<number>(0);
 
-  const rawVolume = playbackState?.audioSettings?.volume ?? 100;
+  const rawVolume = (() => {
+    const aVol = playbackState?.audioSettings?.volume;
+    if (typeof aVol === 'number' && Number.isFinite(aVol)) {
+      return Math.max(0, Math.min(100, Math.round(aVol <= 1 && aVol > 0 ? aVol * 100 : aVol)));
+    }
+    const pVol = playbackState?.playbackSettings?.volume;
+    if (typeof pVol === 'number' && Number.isFinite(pVol)) {
+      return Math.max(0, Math.min(100, Math.round(pVol <= 1 ? pVol * 100 : pVol)));
+    }
+    try {
+      const saved = typeof window !== 'undefined' ? localStorage.getItem('cinecast_volume_v1') : null;
+      if (saved !== null && saved !== '') {
+        const n = Number(saved);
+        if (Number.isFinite(n)) return Math.max(0, Math.min(100, Math.round(n <= 1 ? n * 100 : n)));
+      }
+    } catch (_) { }
+    return 100;
+  })();
   const isIgnoringVolumeUpdates = isDraggingVolume || (Date.now() - lastVolumeReleasedAt < 1200);
   const currentVolume = isDraggingVolume
     ? dragVolume

@@ -316,6 +316,11 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
   });
 
+  const playbackSettingsRef = useRef<PlaybackSettings>(playbackSettings);
+  playbackSettingsRef.current = playbackSettings;
+  const audioSettingsRef = useRef<AudioSettings>(audioSettings);
+  audioSettingsRef.current = audioSettings;
+
   // COPIA de App.tsx L174-202; borrar al eliminar la UI clásica
   // Current Playing Media on this Device (or controlled on Screen)
   const [activeMedia, setActiveMedia] = useState<MediaItem | null>(() => {
@@ -781,7 +786,9 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   // COPIA de App.tsx L303-332; borrar al eliminar la UI clásica
   // Keep a ref to the latest command handler to avoid stale closures
   const remoteCmdHandlerRef = useRef<(cmd: RemoteCommand, from?: string) => void>(() => { });
-  const handleBroadcastPlayerStateRef = useRef<(stateUpdate: Partial<PlaybackState>) => void>(() => { });
+  const handleBroadcastPlayerStateRef = useRef<
+    (stateUpdate: Partial<PlaybackState>, options?: { forceImmediate?: boolean }) => void
+  >(() => { });
 
   // Listen for remote commands (when acting as the Screen / PC / TV)
   useEffect(() => {
@@ -794,6 +801,12 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     });
 
     const unsubState = deviceSync.onStateSync((state: PlaybackState) => {
+      // Cuando este dispositivo es la Pantalla (PC / TV), él es la única fuente de verdad de su reproducción.
+      // Ignorar sync_state entrantes (ej. estado inicial vacío al reconectar WS o estado de un celular híbrido)
+      // para no limpiar activeEpisode ni desmontar/remonta <VideoPlayer> mientras está reproduciendo.
+      if (deviceRoleRef.current === 'screen') {
+        return;
+      }
       setRemotePlaybackState(state);
       if (state.mediaItem) {
         setActiveMedia(state.mediaItem);
@@ -1081,8 +1094,8 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             buffered: 0,
             isStandby: false,
             screenDeviceName: deviceSync.getDeviceName(),
-            audioSettings,
-            playbackSettings,
+            audioSettings: audioSettingsRef.current,
+            playbackSettings: playbackSettingsRef.current,
             isIntroActive: false,
             isRecapActive: false,
             nextEpisodeCountdown: null,
@@ -1181,8 +1194,8 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             buffered: 0,
             isStandby: false,
             screenDeviceName: deviceSync.getDeviceName(),
-            audioSettings,
-            playbackSettings,
+            audioSettings: audioSettingsRef.current,
+            playbackSettings: playbackSettingsRef.current,
             isIntroActive: false,
             isRecapActive: false,
             nextEpisodeCountdown: null,
@@ -1267,8 +1280,8 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             buffered: 0,
             isStandby: false,
             screenDeviceName: deviceSync.getDeviceName(),
-            audioSettings,
-            playbackSettings,
+            audioSettings: audioSettingsRef.current,
+            playbackSettings: playbackSettingsRef.current,
             isIntroActive: false,
             isRecapActive: false,
             nextEpisodeCountdown: null,
@@ -1325,7 +1338,9 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           ...remotePlaybackState,
           activeHub: targetHub,
           isStandby: false,
-          isPlaying: false,
+          isPlaying: targetHub === 'cinecast' ? isPlayingLocally : false,
+          audioSettings: audioSettingsRef.current,
+          playbackSettings: playbackSettingsRef.current,
         };
         deviceSync.broadcastPlaybackState(stateUpdate);
         setRemotePlaybackState(stateUpdate);
@@ -1508,6 +1523,8 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             buffered: 0,
             isStandby: false,
             activeHub: 'sports',
+            audioSettings: audioSettingsRef.current,
+            playbackSettings: playbackSettingsRef.current,
             servers: media.servers?.map((s) => ({ name: s.name, language: s.language })),
             activeServerIndex: 0,
           };
@@ -1573,45 +1590,70 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           localStorage.setItem('cinecast_volume_v1', String(vol01));
           localStorage.setItem('cinecast_muted_v1', 'false');
         } catch (_) { }
-        setPlaybackSettings((prev) => ({ ...prev, volume: vol01 }));
-        setAudioSettings((prev) => ({ ...prev, volume: volPct, isMuted: false }));
-        if (!(isPlayingLocally && activeHub === 'cinecast')) {
-          window.electronAPI?.setMasterVolume?.({ volume: volPct, isMuted: false });
-        }
+        const nextPlayback: PlaybackSettings = { ...playbackSettingsRef.current, volume: vol01 };
+        const nextAudio: AudioSettings = { ...audioSettingsRef.current, volume: volPct, isMuted: false };
+        playbackSettingsRef.current = nextPlayback;
+        audioSettingsRef.current = nextAudio;
+        setPlaybackSettings(nextPlayback);
+        setAudioSettings(nextAudio);
+        window.electronAPI?.setMasterVolume?.({ volume: volPct, isMuted: false });
+        handleBroadcastPlayerStateRef.current(
+          { audioSettings: nextAudio, playbackSettings: nextPlayback },
+          { forceImmediate: true }
+        );
         triggerNotification(`📱 Volumen PC: ${volPct}%`);
         break;
       }
       case 'toggleMute': {
-        setAudioSettings((prev) => {
-          const nextMuted = !prev.isMuted;
-          try { localStorage.setItem('cinecast_muted_v1', String(nextMuted)); } catch (_) { }
-          if (!(isPlayingLocally && activeHub === 'cinecast')) {
-            window.electronAPI?.setMasterVolume?.({ volume: prev.volume, isMuted: nextMuted });
-          }
-          return { ...prev, isMuted: nextMuted };
-        });
+        const nextMuted = !audioSettingsRef.current.isMuted;
+        try { localStorage.setItem('cinecast_muted_v1', String(nextMuted)); } catch (_) { }
+        const nextAudio: AudioSettings = { ...audioSettingsRef.current, isMuted: nextMuted };
+        audioSettingsRef.current = nextAudio;
+        setAudioSettings(nextAudio);
+        window.electronAPI?.setMasterVolume?.({ volume: nextAudio.volume, isMuted: nextMuted });
+        handleBroadcastPlayerStateRef.current(
+          { audioSettings: nextAudio, playbackSettings: playbackSettingsRef.current },
+          { forceImmediate: true }
+        );
         triggerNotification(`📱 Silencio alterado`);
         break;
       }
       case 'setAudioSettings': {
         const newSettings = cmd.payload || {};
+        if (typeof newSettings.isMuted === 'boolean') {
+          try { localStorage.setItem('cinecast_muted_v1', String(newSettings.isMuted)); } catch (_) { }
+        }
         if (typeof newSettings.volume === 'number' && Number.isFinite(newSettings.volume)) {
           const vol01 = newSettings.volume > 1
             ? Math.max(0, Math.min(1, newSettings.volume / 100))
             : Math.max(0, Math.min(1, newSettings.volume));
           const volPct = Math.round(vol01 * 100);
           try { localStorage.setItem('cinecast_volume_v1', String(vol01)); } catch (_) { }
-          setPlaybackSettings((prev) => ({ ...prev, volume: vol01 }));
-          setAudioSettings((prev) => ({ ...prev, ...newSettings, volume: volPct }));
+          const nextPlayback: PlaybackSettings = { ...playbackSettingsRef.current, volume: vol01 };
+          const nextAudio: AudioSettings = { ...audioSettingsRef.current, ...newSettings, volume: volPct };
+          playbackSettingsRef.current = nextPlayback;
+          audioSettingsRef.current = nextAudio;
+          setPlaybackSettings(nextPlayback);
+          setAudioSettings(nextAudio);
           window.electronAPI?.setMasterVolume?.({
             volume: volPct,
             ...(typeof newSettings.isMuted === 'boolean' ? { isMuted: newSettings.isMuted } : {}),
           });
+          handleBroadcastPlayerStateRef.current(
+            { audioSettings: nextAudio, playbackSettings: nextPlayback },
+            { forceImmediate: true }
+          );
         } else {
-          setAudioSettings((prev) => ({ ...prev, ...newSettings }));
+          const nextAudio: AudioSettings = { ...audioSettingsRef.current, ...newSettings };
+          audioSettingsRef.current = nextAudio;
+          setAudioSettings(nextAudio);
           if (typeof newSettings.isMuted === 'boolean') {
-            window.electronAPI?.setMasterVolume?.({ isMuted: newSettings.isMuted });
+            window.electronAPI?.setMasterVolume?.({ volume: nextAudio.volume, isMuted: newSettings.isMuted });
           }
+          handleBroadcastPlayerStateRef.current(
+            { audioSettings: nextAudio, playbackSettings: playbackSettingsRef.current },
+            { forceImmediate: true }
+          );
         }
         if (typeof newSettings.isMuted === 'boolean') {
           try { localStorage.setItem('cinecast_muted_v1', String(newSettings.isMuted)); } catch (_) { }
@@ -1986,6 +2028,8 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           episodeItem: nextEp,
           isPlaying: true,
           currentTime: 0,
+          audioSettings: audioSettingsRef.current,
+          playbackSettings: playbackSettingsRef.current,
         };
         deviceSync.broadcastPlaybackState(nextState);
         return nextState;
@@ -2563,8 +2607,8 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       activeHub: 'cinecast',
       servers: srvs.map((s) => ({ name: s.name, language: s.language })),
       activeServerIndex: 0,
-      audioSettings,
-      playbackSettings,
+      audioSettings: audioSettingsRef.current,
+      playbackSettings: playbackSettingsRef.current,
       isIntroActive: false,
       isRecapActive: false,
       nextEpisodeCountdown: null,
@@ -2601,14 +2645,14 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           mediaItem: activeMedia || prev.mediaItem || undefined,
           episodeItem: isSeries ? (activeEpisode || prev.episodeItem || undefined) : undefined,
           isPlaying: effectivePlaying,
-          currentTime: 0,
-          duration: 0,
-          buffered: 0,
+          currentTime: prev.currentTime ?? 0,
+          duration: prev.duration ?? 0,
+          buffered: prev.buffered ?? 0,
           isStandby: isScreenInStandby,
           screenDeviceName: deviceSync.getDeviceName(),
           activeHub,
-          audioSettings,
-          playbackSettings,
+          audioSettings: audioSettingsRef.current,
+          playbackSettings: playbackSettingsRef.current,
           marathon:
             typeof stateUpdate.marathon === 'boolean'
               ? stateUpdate.marathon

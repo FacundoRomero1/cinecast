@@ -136,10 +136,28 @@ export const RemoteSheet: React.FC<RemoteSheetProps> = ({
     setDragOffset(0);
   };
 
-  const currentVolume = Number.isFinite((playbackState as any)?.volume)
-    ? Math.round(Number((playbackState as any)?.volume))
-    : 100;
-  const isMuted = Boolean((playbackState as any)?.isMuted || currentVolume === 0);
+  const resolvedVol = (() => {
+    const aVol = playbackState?.audioSettings?.volume;
+    if (typeof aVol === 'number' && Number.isFinite(aVol)) return Math.round(aVol <= 1 && aVol > 0 ? aVol * 100 : aVol);
+    const pVol = playbackState?.playbackSettings?.volume;
+    if (typeof pVol === 'number' && Number.isFinite(pVol)) return Math.round(pVol <= 1 ? pVol * 100 : pVol);
+    const legacy = (playbackState as any)?.volume;
+    if (typeof legacy === 'number' && Number.isFinite(legacy)) return Math.round(legacy <= 1 && legacy > 0 ? legacy * 100 : legacy);
+    try {
+      const saved = typeof window !== 'undefined' ? localStorage.getItem('cinecast_volume_v1') : null;
+      if (saved !== null && saved !== '') {
+        const n = Number(saved);
+        if (Number.isFinite(n)) return Math.round(n <= 1 ? n * 100 : n);
+      }
+    } catch (_) {}
+    return 100;
+  })();
+  const currentVolume = Math.max(0, Math.min(100, resolvedVol));
+  const isMuted = Boolean(
+    playbackState?.audioSettings?.isMuted ||
+    (playbackState as any)?.isMuted ||
+    currentVolume === 0
+  );
 
   if (!isOpen) return null;
 

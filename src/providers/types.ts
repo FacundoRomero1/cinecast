@@ -13,6 +13,8 @@ export interface CardItem {
   type: string;
   quality: string;
   upcoming: boolean;
+  originalLanguage?: string;
+  originCountry?: string[];
 }
 
 export type CatalogSortOption = 'default' | 'rating' | 'year' | 'title' | 'added';

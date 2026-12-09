@@ -15,6 +15,7 @@ export interface TmdbDetailOptions {
 }
 
 interface TmdbGenre {
+  id?: number;
   name?: string;
 }
 
@@ -85,6 +86,8 @@ interface TmdbDetailResponse {
   name?: string;
   original_title?: string;
   original_name?: string;
+  original_language?: string;
+  origin_country?: string[];
   overview?: string;
   release_date?: string;
   first_air_date?: string;
@@ -213,9 +216,17 @@ export function createTmdbDetailRouter(options: TmdbDetailOptions): Router {
       try {
         const stats = fs.statSync(cacheFile);
         if (Date.now() - stats.mtimeMs < 86400000 * 7) {
-          const cached: unknown = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-          res.json(cached);
-          return;
+          const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8')) as Record<string, unknown>;
+          // Invalidar cachés viejos de series que no incluían originalLanguage/originCountry
+          // para que animes (ej. Ishura, Gun x Sword) se clasifiquen correctamente.
+          const hasLangMetadata =
+            cleanType !== 'tv' ||
+            typeof cached?.originalLanguage === 'string' ||
+            typeof cached?.original_language === 'string';
+          if (hasLangMetadata) {
+            res.json(cached);
+            return;
+          }
         }
       } catch (_) { }
     }
@@ -409,12 +420,34 @@ export function createTmdbDetailRouter(options: TmdbDetailOptions): Router {
             }))
           : [];
 
+      const originalLanguage = typeof d.original_language === 'string' ? d.original_language.toLowerCase() : '';
+      const originCountry = Array.isArray(d.origin_country)
+        ? d.origin_country.map((c) => String(c || '').toUpperCase()).filter(Boolean)
+        : [];
+      const hasAnimationGenre = Array.isArray(d.genres)
+        ? d.genres.some((g) => g.id === 16 || /animaci[oó]n|animation/i.test(g.name || ''))
+        : false;
+      const isJapaneseAnime =
+        cleanType === 'tv' &&
+        hasAnimationGenre &&
+        (originalLanguage === 'ja' || originCountry.includes('JP'));
+      const resolvedCategory =
+        isJapaneseAnime || type === 'anime'
+          ? 'anime'
+          : cleanType === 'tv'
+            ? 'series'
+            : 'movie';
+
       const payload = {
-        id: `tmdb-${type}-${tmdbId}`,
+        id: `tmdb-${resolvedCategory}-${tmdbId}`,
         tmdbId: Number(tmdbId),
         title,
         titleEs: title,
         originalTitle: origTitle,
+        originalLanguage,
+        original_language: originalLanguage,
+        originCountry,
+        origin_country: originCountry,
         overview: d.overview || 'Sinopsis no disponible en español.',
         releaseDate,
         year,
@@ -429,7 +462,7 @@ export function createTmdbDetailRouter(options: TmdbDetailOptions): Router {
         collection,
         recommendations,
         seasons,
-        category: type,
+        category: resolvedCategory,
         type: cleanType === 'tv' ? 'series' : 'movie',
       };
 
