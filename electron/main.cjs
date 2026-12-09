@@ -1189,6 +1189,37 @@ function createWindow() {
     },
   });
 
+  // Ocultar la barra de menú de desarrollo de Electron (File/Edit/View/DevTools al pulsar Alt)
+  mainWindow.setMenu(null);
+
+  mainWindow.on('enter-full-screen', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('fullscreen-changed', true);
+    }
+  });
+  mainWindow.on('leave-full-screen', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('fullscreen-changed', false);
+    }
+  });
+
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    if (input.key === 'F11') {
+      event.preventDefault();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setFullScreen(!mainWindow.isFullScreen());
+      }
+      return;
+    }
+    if ((input.control || input.meta) && input.shift && input.key.toLowerCase() === 'i') {
+      if (!app.isPackaged || process.env.CINECAST_DEBUG_PERF === '1') {
+        event.preventDefault();
+        mainWindow.webContents.toggleDevTools();
+      }
+    }
+  });
+
   mainWindow.webContents.setMaxListeners(100);
 
   mainWindow.webContents.setUserAgent(REAL_CHROME_USER_AGENT);
@@ -1319,8 +1350,11 @@ function createWindow() {
     }
   };
 
+  const configuredGuestWebviews = new WeakSet();
   const configureGuestWebview = (contents) => {
     if (!contents || contents.isDestroyed()) return;
+    if (configuredGuestWebviews.has(contents)) return;
+    configuredGuestWebviews.add(contents);
     try {
       contents.setMaxListeners(100);
     } catch (_) {}
@@ -1328,35 +1362,59 @@ function createWindow() {
     const isVideoSession = contents.session === videoSes;
     loadDiagnostics.hookGuestWebContents(contents);
 
-    const runClickScript = async () => {
-      if (!contents || contents.isDestroyed()) return;
-      try {
-        await contents.executeJavaScript(clickScript, false).catch(() => {});
-      } catch (_) {}
-    };
-
-    contents.on('dom-ready', runClickScript);
-    contents.on('did-frame-finish-load', runClickScript);
-
-    // Anti-apuestas en el webview del embed: escudo en todos los frames + bloqueo de navegacion/redirects
-    const runBetShield = async () => {
-      if (isDiagnosticMode || !contents || contents.isDestroyed()) return;
-      try {
-        for (const f of contents.mainFrame.framesInSubtree) {
-          await f.executeJavaScript(GAMBLING_SHIELD, false).catch(() => {});
+    // Reenviar F11 y Escape desde webviews guest (YouTube, Spotify, embeds) para evitar trampas de foco/pantalla completa
+    contents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || !mainWindow || mainWindow.isDestroyed()) return;
+      if (input.key === 'F11') {
+        event.preventDefault();
+        mainWindow.setFullScreen(!mainWindow.isFullScreen());
+        return;
+      }
+      if (input.key === 'Escape') {
+        if (mainWindow.isFullScreen()) {
+          event.preventDefault();
+          mainWindow.setFullScreen(false);
+          mainWindow.webContents.send('guest-key', { key: 'Escape', wasFullscreen: true });
+          return;
         }
-      } catch (_) {}
-    };
-    contents.on('dom-ready', runBetShield);
-    contents.on('did-frame-finish-load', runBetShield);
-    contents.on('will-navigate', blockGamblingNav);
-    contents.on('will-frame-navigate', blockGamblingNav);
-    contents.on('will-redirect', blockGamblingNav);
+        if (isVideoSession) {
+          event.preventDefault();
+          mainWindow.webContents.send('guest-key', { key: 'Escape', wasFullscreen: false });
+        }
+      }
+    });
+
+    // Solo inyectar auto-click de play y escudo anti-apuestas en webviews de video (NUNCA en YouTube ni Spotify)
+    if (isVideoSession) {
+      const runClickScript = async () => {
+        if (!contents || contents.isDestroyed()) return;
+        try {
+          await contents.executeJavaScript(clickScript, false).catch(() => {});
+        } catch (_) {}
+      };
+
+      contents.on('dom-ready', runClickScript);
+      contents.on('did-frame-finish-load', runClickScript);
+
+      const runBetShield = async () => {
+        if (isDiagnosticMode || !contents || contents.isDestroyed()) return;
+        try {
+          for (const f of contents.mainFrame.framesInSubtree) {
+            await f.executeJavaScript(GAMBLING_SHIELD, false).catch(() => {});
+          }
+        } catch (_) {}
+      };
+      contents.on('dom-ready', runBetShield);
+      contents.on('did-frame-finish-load', runBetShield);
+      contents.on('will-navigate', blockGamblingNav);
+      contents.on('will-frame-navigate', blockGamblingNav);
+      contents.on('will-redirect', blockGamblingNav);
+    }
 
     // Redirects del embed: se permiten los del mismo sitio (framextv.tech, vidfast.pro, ...) y los de hosts
     // de embed conocidos. Solo se cancela, en silencio, un redirect del frame principal hacia una red de anuncios.
     contents.on('will-redirect', (event, targetUrl, _isInPlace, isMainFrame) => {
-      if (isDiagnosticMode || !isMainFrame) return;
+      if (!isVideoSession || isDiagnosticMode || !isMainFrame) return;
       try {
         const from = contents.getURL();
         const sameSite =
@@ -2050,6 +2108,11 @@ ipcMain.handle('toggle-fullscreen', (_event, forceState) => {
   const next = typeof forceState === 'boolean' ? forceState : !mainWindow.isFullScreen();
   mainWindow.setFullScreen(next);
   return next;
+});
+
+ipcMain.handle('is-fullscreen', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  return Boolean(mainWindow.isFullScreen());
 });
 
 // Búsqueda de pistas multimedia sin DRM

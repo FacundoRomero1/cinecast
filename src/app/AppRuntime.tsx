@@ -7,7 +7,7 @@ import { authService } from '../services/authService';
 import { deviceSync } from '../services/deviceSync';
 import { generateServersForMedia, refreshProviderHealth } from '../services/embedService';
 import { watchHistoryService, WatchProgressItem } from '../services/watchHistoryService';
-import { subscribeBackendState } from '../services/apiOrigin';
+import { isAndroidTvDevice, subscribeBackendState } from '../services/apiOrigin';
 import {
   buildHistoryQueryParams,
   getProfileStorageScope,
@@ -1572,8 +1572,15 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           try { localStorage.setItem('cinecast_volume_v1', String(vol01)); } catch (_) { }
           setPlaybackSettings((prev) => ({ ...prev, volume: vol01 }));
           setAudioSettings((prev) => ({ ...prev, ...newSettings, volume: volPct }));
+          window.electronAPI?.setMasterVolume?.({
+            volume: volPct,
+            ...(typeof newSettings.isMuted === 'boolean' ? { isMuted: newSettings.isMuted } : {}),
+          });
         } else {
           setAudioSettings((prev) => ({ ...prev, ...newSettings }));
+          if (typeof newSettings.isMuted === 'boolean') {
+            window.electronAPI?.setMasterVolume?.({ isMuted: newSettings.isMuted });
+          }
         }
         if (typeof newSettings.isMuted === 'boolean') {
           try { localStorage.setItem('cinecast_muted_v1', String(newSettings.isMuted)); } catch (_) { }
@@ -2428,10 +2435,13 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     initialTime?: number,
     forceLocal: boolean = false
   ) => {
+    // En PC (Electron) y Android TV la reproducción siempre es local en esta pantalla (nunca queda bloqueada por cinecast_mobile_play_target)
+    const isDedicatedScreen =
+      isAndroidTvDevice() || (typeof window !== 'undefined' && Boolean((window as any).electronAPI?.isElectron));
     const targetMode =
       typeof localStorage !== 'undefined' ? localStorage.getItem('cinecast_mobile_play_target') : null;
-    const isTvPcModeSelected = targetMode === 'pc';
-    if (!forceLocal && (isTvPcModeSelected || (deviceRole === 'remote' && targetMode !== 'local'))) {
+    const isTvPcModeSelected = !isDedicatedScreen && targetMode === 'pc';
+    if (!isDedicatedScreen && !forceLocal && (isTvPcModeSelected || (deviceRole === 'remote' && targetMode !== 'local'))) {
       handleCastMediaToScreen(media, episode || undefined, initialTime);
       return;
     }

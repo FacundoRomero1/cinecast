@@ -55,6 +55,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   checkEmbedProviders: () => ipcRenderer.invoke('check-embed-providers'),
   getEmbedStatus: () => ipcRenderer.invoke('get-embed-status'),
   toggleFullscreen: (force) => ipcRenderer.invoke('toggle-fullscreen', force),
+  isFullScreen: () => ipcRenderer.invoke('is-fullscreen'),
+  onFullscreenChanged: (cb) => {
+    const listener = (_e, isFs) => cb(Boolean(isFs));
+    ipcRenderer.on('fullscreen-changed', listener);
+    return () => ipcRenderer.removeListener('fullscreen-changed', listener);
+  },
+  onGuestKey: (cb) => {
+    const listener = (_e, payload) => cb(payload);
+    ipcRenderer.on('guest-key', listener);
+    return () => ipcRenderer.removeListener('guest-key', listener);
+  },
   searchMediaTracks: (query) => ipcRenderer.invoke('search-media-tracks', query),
   getSavedAccounts: () => ipcRenderer.invoke('get-saved-accounts'),
   saveAccounts: (accounts) => ipcRenderer.invoke('save-accounts', accounts),

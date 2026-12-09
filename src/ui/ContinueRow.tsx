@@ -2,6 +2,7 @@ import React, { useRef, useMemo, useState, useEffect } from 'react';
 import { Play, Cast, X, Clock, ChevronLeft, ChevronRight, Info } from 'lucide-react';
 import type { MediaItem, Episode, MediaType } from '../types';
 import type { WatchProgressItem } from '../services/watchHistoryService';
+import { isAndroidTvDevice } from '../services/apiOrigin';
 import { createStyledPosterFallback } from '../utils/imageUtils';
 
 export interface ContinueRowProps {
@@ -149,25 +150,27 @@ export const ContinueRow: React.FC<ContinueRowProps> = ({
           </div>
         </div>
 
-        {/* Controles de desplazamiento para escritorio */}
-        <div className="hidden sm:flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => scroll('left')}
-            className="p-2 rounded-full bg-zinc-900/80 hover:bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-800 transition min-w-[36px] min-h-[36px]"
-            title="Desplazar a la izquierda"
-          >
-            <ChevronLeft size={18} />
-          </button>
-          <button
-            type="button"
-            onClick={() => scroll('right')}
-            className="p-2 rounded-full bg-zinc-900/80 hover:bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-800 transition min-w-[36px] min-h-[36px]"
-            title="Desplazar a la derecha"
-          >
-            <ChevronRight size={18} />
-          </button>
-        </div>
+        {/* Controles de desplazamiento para escritorio (ocultos en Android TV) */}
+        {!isAndroidTvDevice() && (
+          <div className="hidden sm:flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => scroll('left')}
+              className="p-2 rounded-full bg-zinc-900/80 hover:bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-800 transition min-w-[36px] min-h-[36px]"
+              title="Desplazar a la izquierda"
+            >
+              <ChevronLeft size={18} />
+            </button>
+            <button
+              type="button"
+              onClick={() => scroll('right')}
+              className="p-2 rounded-full bg-zinc-900/80 hover:bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-800 transition min-w-[36px] min-h-[36px]"
+              title="Desplazar a la derecha"
+            >
+              <ChevronRight size={18} />
+            </button>
+          </div>
+        )}
       </div>
 
       <div

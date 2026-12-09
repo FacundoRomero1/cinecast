@@ -3,6 +3,7 @@ import { Server, Smartphone, Tv, Radio, RefreshCw, CheckCircle2, Wifi, Cloud } f
 import { DeviceType } from '../types';
 import {
   BackendConnectionState,
+  isAndroidTvDevice,
   probeAndSelectBackend,
   setCloudServerUrl,
   setLanServerUrl,
@@ -95,6 +96,15 @@ export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
           ? { label: 'Nube (4G/Remoto)', color: 'text-sky-400 bg-sky-950/60 border-sky-800/80' }
           : { label: 'Sin servidor', color: 'text-amber-400 bg-amber-950/60 border-amber-800/80' };
 
+  const isTv = isAndroidTvDevice();
+  const isElectron = typeof window !== 'undefined' && Boolean((window as any).electronAPI?.isElectron);
+  const isDedicatedScreen = isTv || isElectron;
+
+  // En PC o Android TV para usuarios comunes (sin showServerConfig), no mostrar selector de roles móviles
+  if (isDedicatedScreen && !showServerConfig) {
+    return null;
+  }
+
   return (
     <section
       aria-label="Modo del dispositivo y servidor híbrido"
@@ -106,9 +116,13 @@ export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
             <Server className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-sm font-bold text-white">Modo del dispositivo y Servidor Híbrido</div>
+            <div className="text-sm font-bold text-white">
+              {isDedicatedScreen ? 'Servidor Híbrido (LAN / Nube)' : 'Modo del dispositivo'}
+            </div>
             <div className="text-xs text-zinc-400">
-              Usá tu celular como reproductor independiente o control remoto, y alterná entre PC WiFi y Nube.
+              {isDedicatedScreen
+                ? 'Esta pantalla reproduce localmente y puede recibir comandos desde tu celular.'
+                : 'Elegí si querés ver directo en tu celular o usarlo como control remoto de tu TV/PC.'}
             </div>
           </div>
         </div>
@@ -117,7 +131,8 @@ export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
         </span>
       </div>
 
-      {/* Selector de modo: Independiente vs Control Remoto vs Pantalla TV */}
+      {/* Selector de modo: solo visible en celular/web (en PC/TV siempre es pantalla principal) */}
+      {!isDedicatedScreen && (
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
         <button
           type="button"
@@ -173,6 +188,7 @@ export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
           </p>
         </button>
       </div>
+      )}
 
       {/* Configuración de Servidor Híbrido (LAN PC + Nube 4G) — solo administrador */}
       {showServerConfig && (
@@ -187,7 +203,7 @@ export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
               type="text"
               value={lanInput}
               onChange={(e) => setLanInput(e.target.value)}
-              placeholder="http://192.168.18.39:3000"
+              placeholder="http://192.168.1.100:3000"
               className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white font-mono outline-none focus:border-emerald-500"
             />
           </label>
@@ -226,7 +242,7 @@ export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
       </form>
       )}
 
-      {showServerConfig && statusMsg && (
+      {statusMsg && (
         <div
           className={`p-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
             statusMsg.ok

@@ -20,8 +20,9 @@ import {
   Volume2, VolumeX,
   X
 } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ResumeController, type ResumeState } from '../app/resumeController';
+import { isAdminUser, subscribeLicenseStatus } from '../license/licenseClient';
 import { isAndroidTvDevice, isCapacitorNative } from '../services/apiOrigin';
 import { globalAudioEngine } from '../services/audioEngine';
 import { audioPrefs, normalizeVolume01 } from '../services/audioPrefs';
@@ -190,8 +191,6 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
       try {
         webview.executeJavaScript(`
           try {
-            const video = document.querySelector('video');
-            if (video) {
             function attachVideoListeners(video) {
               const checkVideo = () => {
                 if (video.readyState >= 2 || video.currentTime > 0) {
@@ -483,8 +482,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const iframeLoadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hlsErrorTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // TAREA 1: Ocultar barra superior con persistencia y tecla 'H'
+  // TAREA 1: Ocultar barra superior con persistencia y tecla 'H' (en Android TV nunca arranca oculta)
+  const isAdmin = useSyncExternalStore(subscribeLicenseStatus, isAdminUser);
+  const isTvDevice = isAndroidTvDevice();
   const [isTopBarHidden, setIsTopBarHidden] = useState<boolean>(() => {
+    if (isAndroidTvDevice()) return false;
     try {
       return localStorage.getItem('cinecast_topbar_hidden') === 'true';
     } catch (_) {
@@ -558,56 +560,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       } catch (_) { }
     }
   }, [isDetailOpen]);
-
-  // B5: Atajos de teclado en window con capture:true (H abre/cierra panel, N siguiente, P anterior, Escape salir)
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (isDetailOpen) return;
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement ||
-        Boolean(target?.isContentEditable) ||
-        Boolean(target?.closest?.('[contenteditable="true"]'))
-      ) {
-        return;
-      }
-      if (e.key === 'h' || e.key === 'H') {
-        e.preventDefault();
-        const isCurrentlyVisible = !isTopBarHiddenRef.current && showControlsRef.current;
-        if (isCurrentlyVisible) {
-          if (controlsTimeoutRef.current) {
-            clearTimeout(controlsTimeoutRef.current);
-            controlsTimeoutRef.current = null;
-          }
-          setTopBarHiddenPersisted(true);
-          setShowControls(false);
-        } else {
-          panelGracePendingRef.current = true;
-          setTopBarHiddenPersisted(false);
-          setShowControls(true);
-        }
-      } else if (e.key === 'n' || e.key === 'N') {
-        if (isEpisodic) {
-          e.preventDefault();
-          handleAdvanceEpisodeRef.current?.(1);
-        }
-      } else if (e.key === 'p' || e.key === 'P') {
-        if (isEpisodic) {
-          e.preventDefault();
-          handleAdvanceEpisodeRef.current?.(-1);
-        }
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown, { capture: true });
-    return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
-  }, [setTopBarHiddenPersisted, onClose, isEpisodic, isDetailOpen]);
 
   // Detección reactiva de orientación/viewport y puente nativo de rotación para APK Android móvil
   const [viewport, setViewport] = useState<{ w: number; h: number }>(() => ({
@@ -699,20 +651,35 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [hasNativeOrientationControl, isLandscapePhone]);
 
   useEffect(() => {
-    if (typeof document === 'undefined') return;
+    if (window.electronAPI?.isFullScreen) {
+      window.electronAPI.isFullScreen().then((fs) => setIsFullscreen(Boolean(fs))).catch(() => { });
+    }
+    const unsubFs = window.electronAPI?.onFullscreenChanged?.((fs) => {
+      setIsFullscreen(Boolean(fs));
+    });
     const onFsChange = () => {
       if (!hasNativeOrientationControl && !window.electronAPI?.toggleFullscreen) {
         setIsFullscreen(Boolean(document.fullscreenElement));
       }
     };
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('fullscreenchange', onFsChange);
+    }
+    return () => {
+      unsubFs?.();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('fullscreenchange', onFsChange);
+      }
+    };
   }, [hasNativeOrientationControl]);
 
-  // Al cerrar/desmontar el reproductor, restaurar siempre orientación libre y barras del sistema
+  // Al cerrar/desmontar el reproductor, restaurar siempre orientación libre, barras del sistema y ventana normal en Electron
   useEffect(() => {
     return () => {
       void callNativePlayer('exitFullscreen');
+      if (window.electronAPI?.toggleFullscreen) {
+        window.electronAPI.toggleFullscreen(false).catch(() => { });
+      }
       try {
         (screen.orientation as any)?.unlock?.();
       } catch (_) { }
@@ -4471,6 +4438,202 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     scheduleAutoHide(4000);
   }, [scheduleAutoHide]);
 
+  // Botón Atrás de Android/TV dentro del reproductor: cerrar primero paneles internos antes de salir del video
+  useEffect(() => {
+    (window as any).__cinecastPlayerHandleBack = (): boolean => {
+      if (showSettingsMenu) {
+        setShowSettingsMenu(false);
+        return true;
+      }
+      if (showLiveChannelDrawer) {
+        setShowLiveChannelDrawer(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete (window as any).__cinecastPlayerHandleBack;
+    };
+  }, [showSettingsMenu, showLiveChannelDrawer]);
+
+  // Escape reenviado desde un <webview> de video en Electron (cuando el foco está dentro del embed)
+  useEffect(() => {
+    const unsub = window.electronAPI?.onGuestKey?.((payload) => {
+      if (isDetailOpen || payload?.key !== 'Escape') return;
+      if (showSettingsMenu) {
+        setShowSettingsMenu(false);
+        return;
+      }
+      if (showLiveChannelDrawer) {
+        setShowLiveChannelDrawer(false);
+        return;
+      }
+      // Si main.cjs ya salió de pantalla completa, solo sincronizar estado sin cerrar la película
+      if (payload.wasFullscreen) {
+        setIsFullscreen(false);
+        return;
+      }
+      onClose();
+    });
+    return () => unsub?.();
+  }, [isDetailOpen, showSettingsMenu, showLiveChannelDrawer, onClose]);
+
+  // Atajos de teclado (PC) + Control remoto / Teclas multimedia (Android TV y PC)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (isDetailOpen) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        Boolean(target?.isContentEditable) ||
+        Boolean(target?.closest?.('[contenteditable="true"]'))
+      ) {
+        return;
+      }
+
+      const kc = (e as any).keyCode || 0;
+      const hasOpenOverlay =
+        showSettingsMenu ||
+        showLiveChannelDrawer ||
+        allServersExhausted ||
+        tvSignalDown ||
+        (captchaRequired && !forceVisibleIframeForCaptcha) ||
+        (noSpanishAudio && !allowSubtitled && !isResolving);
+
+      // Teclas multimedia físicas (controles Android TV, Bluetooth y teclados PC)
+      if (e.key === 'MediaPlayPause' || e.key === 'MediaPlay' || e.key === 'MediaPause' || kc === 85 || kc === 126 || kc === 127) {
+        e.preventDefault();
+        handleMouseMove();
+        void togglePlay();
+        return;
+      }
+      if (e.key === 'MediaFastForward' || kc === 90) {
+        e.preventDefault();
+        handleMouseMove();
+        void seekRelative(10);
+        return;
+      }
+      if (e.key === 'MediaRewind' || kc === 89) {
+        e.preventDefault();
+        handleMouseMove();
+        void seekRelative(-10);
+        return;
+      }
+      if (e.key === 'MediaTrackNext' || kc === 87) {
+        if (isEpisodic) {
+          e.preventDefault();
+          handleAdvanceEpisodeRef.current?.(1);
+        }
+        return;
+      }
+      if (e.key === 'MediaTrackPrevious' || kc === 88) {
+        if (isEpisodic) {
+          e.preventDefault();
+          handleAdvanceEpisodeRef.current?.(-1);
+        }
+        return;
+      }
+
+      // Barra espaciadora para pausar/reanudar en PC cuando no hay un botón enfocado
+      if (e.key === ' ' && !hasOpenOverlay && target?.tagName !== 'BUTTON' && target?.tagName !== 'A') {
+        e.preventDefault();
+        handleMouseMove();
+        void togglePlay();
+        return;
+      }
+
+      // Control remoto D-Pad en Android TV: despertar controles, buscar +-10s y pausar/reanudar con OK
+      const isDpadArrow =
+        e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' ||
+        kc === 19 || kc === 20 || kc === 21 || kc === 22;
+      const isOkKey = e.key === 'Enter' || e.key === 'NumpadEnter' || kc === 23 || kc === 66;
+
+      if (isTvDevice && !hasOpenOverlay && (isDpadArrow || isOkKey)) {
+        if (!showControlsRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          setTopBarHiddenPersisted(false);
+          handleMouseMove();
+          if (e.key === 'ArrowLeft' || kc === 21) {
+            void seekRelative(-10);
+          } else if (e.key === 'ArrowRight' || kc === 22) {
+            void seekRelative(10);
+          } else if (isOkKey) {
+            void togglePlay();
+          }
+          return;
+        }
+        // Si los controles están visibles, mantenerlos encendidos mientras el usuario navega con el D-Pad
+        handleMouseMove();
+      }
+
+      if ((e.key === 'h' || e.key === 'H') && !isTvDevice) {
+        e.preventDefault();
+        const isCurrentlyVisible = !isTopBarHiddenRef.current && showControlsRef.current;
+        if (isCurrentlyVisible) {
+          if (controlsTimeoutRef.current) {
+            clearTimeout(controlsTimeoutRef.current);
+            controlsTimeoutRef.current = null;
+          }
+          setTopBarHiddenPersisted(true);
+          setShowControls(false);
+        } else {
+          panelGracePendingRef.current = true;
+          setTopBarHiddenPersisted(false);
+          setShowControls(true);
+        }
+      } else if (e.key === 'n' || e.key === 'N') {
+        if (isEpisodic) {
+          e.preventDefault();
+          handleAdvanceEpisodeRef.current?.(1);
+        }
+      } else if (e.key === 'p' || e.key === 'P') {
+        if (isEpisodic) {
+          e.preventDefault();
+          handleAdvanceEpisodeRef.current?.(-1);
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        if (showSettingsMenu) {
+          setShowSettingsMenu(false);
+          return;
+        }
+        if (showLiveChannelDrawer) {
+          setShowLiveChannelDrawer(false);
+          return;
+        }
+        // En Electron: si está en pantalla completa, Escape primero sale de pantalla completa en vez de cerrar el video
+        if (window.electronAPI?.toggleFullscreen && isFullscreen) {
+          window.electronAPI.toggleFullscreen(false).then((next) => setIsFullscreen(Boolean(next))).catch(() => setIsFullscreen(false));
+          return;
+        }
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
+  }, [
+    isDetailOpen,
+    isEpisodic,
+    isFullscreen,
+    isTvDevice,
+    showSettingsMenu,
+    showLiveChannelDrawer,
+    allServersExhausted,
+    tvSignalDown,
+    captchaRequired,
+    forceVisibleIframeForCaptcha,
+    noSpanishAudio,
+    allowSubtitled,
+    isResolving,
+    setTopBarHiddenPersisted,
+    handleMouseMove,
+    onClose,
+  ]);
+
   const tryAutoAdvanceEpisode = useCallback(() => {
     const chapterKey = `${media.id}_s${selectedSeasonRef.current}_e${selectedEpisodeRef.current}`;
     if (autoAdvancedChapterGuardRef.current === chapterKey) return;
@@ -4593,12 +4756,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       style={isDetailOpen ? { visibility: 'hidden' } : undefined}
       className="fixed inset-0 w-full h-[100dvh] bg-black overflow-hidden select-none flex items-center justify-center font-sans">
 
-      {/* Franjas invisibles de detección de mouse para cuando el iframe captura el cursor */}
-      <div onMouseEnter={handleMouseMove} onMouseMove={handleMouseMove} onTouchStart={handleMouseMove} className="absolute top-0 inset-x-0 h-6 z-50 pointer-events-auto" />
-      <div onMouseEnter={handleMouseMove} onMouseMove={handleMouseMove} onTouchStart={handleMouseMove} className="absolute bottom-0 inset-x-0 h-6 z-50 pointer-events-auto" />
       {/* Franjas invisibles de detección de mouse para cuando el iframe captura el cursor (debajo del panel z-40 cuando está visible) */}
-      <div onMouseEnter={handleMouseMove} onMouseMove={handleMouseMove} onTouchStart={handleMouseMove} className={`absolute top-0 inset-x-0 h-6 z-30 ${!isTopBarHidden && showControls ? 'pointer-events-none' : 'pointer-events-auto'}`} />
-      <div onMouseEnter={handleMouseMove} onMouseMove={handleMouseMove} onTouchStart={handleMouseMove} className="absolute bottom-0 inset-x-0 h-6 z-30 pointer-events-auto" />
+      <div onMouseEnter={handleMouseMove} onMouseMove={handleMouseMove} onTouchStart={handleMouseMove} className={`absolute top-0 inset-x-0 h-5 z-30 ${!isTopBarHidden && showControls ? 'pointer-events-none' : 'pointer-events-auto'}`} />
+      <div onMouseEnter={handleMouseMove} onMouseMove={handleMouseMove} onTouchStart={handleMouseMove} className={`absolute bottom-0 inset-x-0 h-5 z-20 ${showControls ? 'pointer-events-none' : 'pointer-events-auto'}`} />
 
       {/* Requisito 2: Spinner mientras resolveService resuelve los mejores servidores */}
       {isResolving && (
@@ -4633,7 +4793,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       )}
 
       {isResolving ? null : captchaRequired && !forceVisibleIframeForCaptcha ? (
-        <div className="w-full h-full flex flex-col items-center justify-center bg-black/95 z-30 select-none p-6 text-center animate-fadeIn">
+        <div data-tv-modal="true" role="dialog" aria-label="Verificación de seguridad" className="w-full h-full flex flex-col items-center justify-center bg-black/95 z-30 select-none p-6 text-center animate-fadeIn">
           <div className="w-16 h-16 rounded-full bg-amber-500/20 border-2 border-amber-500/60 flex items-center justify-center mb-4 text-3xl shadow-lg shadow-amber-900/30">
             🛡️
           </div>
@@ -4859,18 +5019,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             <RefreshCw className="w-3.5 h-3.5 text-red-400" />
             <span>Rotar espejo</span>
           </button>
-          <button
-            onClick={handleOpenExternalStream}
-            className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black transition flex items-center gap-1.5 shadow-md shadow-red-950/40"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>Abrir en navegador</span>
-          </button>
+          {!isTvDevice && (
+            <button
+              onClick={handleOpenExternalStream}
+              className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black transition flex items-center gap-1.5 shadow-md shadow-red-950/40"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Abrir en navegador</span>
+            </button>
+          )}
         </div>
       )}
 
       {!isIframeMode && media?.category !== 'live_tv' && tvSignalDown && (!videoRef.current || videoRef.current.currentTime === 0) && (
-        <div className="absolute inset-0 bg-black/95 flex flex-col items-center justify-center p-6 text-center z-50 animate-fadeIn">
+        <div data-tv-modal="true" role="dialog" aria-label="Señal caída" className="absolute inset-0 bg-black/95 flex flex-col items-center justify-center p-6 text-center z-50 animate-fadeIn">
           <div className="w-16 h-16 rounded-2xl bg-red-950/80 border border-red-700/80 flex items-center justify-center mb-4 text-3xl shadow-xl">
             📡
           </div>
@@ -4909,13 +5071,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 Probar otro servidor
               </button>
             )}
-            <button
-              onClick={handleOpenExternalStream}
-              className="px-4 py-2 rounded-xl bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-zinc-300 font-bold text-sm flex items-center gap-2 transition"
-            >
-              <ExternalLink className="w-4 h-4" />
-              <span>Abrir en navegador</span>
-            </button>
+            {!isTvDevice && (
+              <button
+                onClick={handleOpenExternalStream}
+                className="px-4 py-2 rounded-xl bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-zinc-300 font-bold text-sm flex items-center gap-2 transition"
+              >
+                <ExternalLink className="w-4 h-4" />
+                <span>Abrir en navegador</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -4988,27 +5152,31 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <RotateCcw className="w-4 h-4" />
               <span>Reintentar</span>
             </button>
-            <button
-              onClick={async () => {
-                await handleToggleDiagnosticMode(true);
-                autoSkipCountRef.current = 0;
-                consecutiveUnavailableCountRef.current = 0;
-                setAllServersExhausted(false);
-                setIframeReloadKey((k) => k + 1);
-              }}
-              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-extrabold text-sm flex items-center gap-2 shadow-lg transition"
-              title="Apaga adblock, shields, reescritura de headers y spoof de UA para probar directamente"
-            >
-              <Activity className="w-4 h-4 text-black" />
-              <span>{isDiagnosticMode ? 'Reintentar (Diag ON)' : 'Probar en Modo Diagnóstico'}</span>
-            </button>
-            <button
-              onClick={handleOpenExternalStream}
-              className="px-4 py-2 rounded-xl bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-zinc-300 font-bold text-sm flex items-center gap-2 transition"
-            >
-              <ExternalLink className="w-4 h-4" />
-              <span>Abrir en navegador</span>
-            </button>
+            {isAdmin && (
+              <button
+                onClick={async () => {
+                  await handleToggleDiagnosticMode(true);
+                  autoSkipCountRef.current = 0;
+                  consecutiveUnavailableCountRef.current = 0;
+                  setAllServersExhausted(false);
+                  setIframeReloadKey((k) => k + 1);
+                }}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-extrabold text-sm flex items-center gap-2 shadow-lg transition"
+                title="Apaga adblock, shields, reescritura de headers y spoof de UA para probar directamente"
+              >
+                <Activity className="w-4 h-4 text-black" />
+                <span>{isDiagnosticMode ? 'Reintentar (Diag ON)' : 'Probar en Modo Diagnóstico'}</span>
+              </button>
+            )}
+            {!isTvDevice && (
+              <button
+                onClick={handleOpenExternalStream}
+                className="px-4 py-2 rounded-xl bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-zinc-300 font-bold text-sm flex items-center gap-2 transition"
+              >
+                <ExternalLink className="w-4 h-4" />
+                <span>Abrir en navegador</span>
+              </button>
+            )}
           </div>
 
           {/* Requisito 3: Selector de servidores manual tras alcanzar los auto-avances */}
@@ -5231,73 +5399,99 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             )}
 
             {isEpisodic && (
-              <div className="flex items-center gap-1 bg-zinc-900/90 border border-zinc-700/80 px-1.5 py-0.5 rounded-xl shadow-lg shrink-0">
-                <select
-                  data-testid="season-select"
-                  value={selectedSeason}
-                  onChange={(e) => {
-                    const newS = Number(e.target.value);
-                    onRequestEpisodeChange?.(newS, 1);
-                    setIframeReloadKey((k) => k + 1);
-                  }}
-                  className="bg-zinc-800 text-white rounded-md px-1.5 py-0.5 text-[11px] font-bold border border-zinc-600 outline-none hover:bg-zinc-700 cursor-pointer"
-                >
-                  {(realSeasons.length > 0
-                    ? (realSeasons.some((s) => s.seasonNumber === selectedSeason)
-                      ? realSeasons
-                      : [...realSeasons, { seasonNumber: selectedSeason, name: `Temporada ${selectedSeason}`, episodeCount: 10 }].sort((a, b) => a.seasonNumber - b.seasonNumber))
-                    : Array.from({ length: Math.max(selectedSeason, media.seasonsCount || (media.seasons ? media.seasons.length : 1)) }, (_, i) => ({
-                      seasonNumber: i + 1,
-                      name: `Temporada ${i + 1}`,
-                      episodeCount: 10,
-                    }))
-                  ).map((s) => (
-                    <option key={s.seasonNumber} value={s.seasonNumber}>
-                      T{s.seasonNumber}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  data-testid="episode-select"
-                  value={selectedEpisode}
-                  onChange={(e) => {
-                    const newEp = Number(e.target.value);
-                    onRequestEpisodeChange?.(selectedSeason, newEp);
-                    setEpisodeNotExistsWarning(null);
-                    setIframeReloadKey((k) => k + 1);
-                  }}
-                  className="bg-zinc-800 text-white rounded-md px-1.5 py-0.5 text-[11px] font-bold border border-zinc-600 outline-none hover:bg-zinc-700 cursor-pointer"
-                >
-                  {(realEpisodes.length > 0
-                    ? (realEpisodes.some((e) => e.episode === selectedEpisode)
-                      ? realEpisodes
-                      : [...realEpisodes, { season: selectedSeason, episode: selectedEpisode, title: `Episodio ${selectedEpisode}` }].sort((a, b) => a.episode - b.episode))
-                    : Array.from({ length: Math.max(selectedEpisode, realSeasons.find((s) => s.seasonNumber === selectedSeason)?.episodeCount || 8) }, (_, i) => ({
-                      season: selectedSeason,
-                      episode: i + 1,
-                      title: `Episodio ${i + 1}`,
-                    }))
-                  ).map((e) => (
-                    <option key={e.episode} value={e.episode}>
-                      E{e.episode}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  data-testid="player-next-episode-btn"
-                  onClick={() => handleAdvanceEpisode(1)}
-                  title="Siguiente capítulo (N)"
-                  className="px-2 py-0.5 rounded-md bg-red-600/90 hover:bg-red-500 text-white text-[11px] font-bold flex items-center gap-1 transition cursor-pointer shrink-0"
-                >
-                  <span className="hidden sm:inline">Sig.</span>
-                  <SkipForward className="w-3 h-3" />
-                </button>
-              </div>
+              isTvDevice ? (
+                <div className="flex items-center gap-1.5 bg-zinc-900/90 border border-zinc-700/80 px-2 py-1 rounded-xl shadow-lg shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleAdvanceEpisode(-1)}
+                    title="Capítulo anterior"
+                    className="min-h-[34px] px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-bold transition"
+                  >
+                    Ant.
+                  </button>
+                  <span className="px-1.5 text-xs font-extrabold text-zinc-200 font-mono">
+                    T{selectedSeason} · E{selectedEpisode}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="player-next-episode-btn"
+                    onClick={() => handleAdvanceEpisode(1)}
+                    title="Siguiente capítulo"
+                    className="min-h-[34px] px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold flex items-center gap-1 transition"
+                  >
+                    <span>Sig.</span>
+                    <SkipForward className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1 bg-zinc-900/90 border border-zinc-700/80 px-1.5 py-0.5 rounded-xl shadow-lg shrink-0">
+                  <select
+                    data-testid="season-select"
+                    value={selectedSeason}
+                    onChange={(e) => {
+                      const newS = Number(e.target.value);
+                      onRequestEpisodeChange?.(newS, 1);
+                      setIframeReloadKey((k) => k + 1);
+                    }}
+                    className="bg-zinc-800 text-white rounded-md px-1.5 py-0.5 text-[11px] font-bold border border-zinc-600 outline-none hover:bg-zinc-700 cursor-pointer"
+                  >
+                    {(realSeasons.length > 0
+                      ? (realSeasons.some((s) => s.seasonNumber === selectedSeason)
+                        ? realSeasons
+                        : [...realSeasons, { seasonNumber: selectedSeason, name: `Temporada ${selectedSeason}`, episodeCount: 10 }].sort((a, b) => a.seasonNumber - b.seasonNumber))
+                      : Array.from({ length: Math.max(selectedSeason, media.seasonsCount || (media.seasons ? media.seasons.length : 1)) }, (_, i) => ({
+                        seasonNumber: i + 1,
+                        name: `Temporada ${i + 1}`,
+                        episodeCount: 10,
+                      }))
+                    ).map((s) => (
+                      <option key={s.seasonNumber} value={s.seasonNumber}>
+                        T{s.seasonNumber}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    data-testid="episode-select"
+                    value={selectedEpisode}
+                    onChange={(e) => {
+                      const newEp = Number(e.target.value);
+                      onRequestEpisodeChange?.(selectedSeason, newEp);
+                      setEpisodeNotExistsWarning(null);
+                      setIframeReloadKey((k) => k + 1);
+                    }}
+                    className="bg-zinc-800 text-white rounded-md px-1.5 py-0.5 text-[11px] font-bold border border-zinc-600 outline-none hover:bg-zinc-700 cursor-pointer"
+                  >
+                    {(realEpisodes.length > 0
+                      ? (realEpisodes.some((e) => e.episode === selectedEpisode)
+                        ? realEpisodes
+                        : [...realEpisodes, { season: selectedSeason, episode: selectedEpisode, title: `Episodio ${selectedEpisode}` }].sort((a, b) => a.episode - b.episode))
+                      : Array.from({ length: Math.max(selectedEpisode, realSeasons.find((s) => s.seasonNumber === selectedSeason)?.episodeCount || 8) }, (_, i) => ({
+                        season: selectedSeason,
+                        episode: i + 1,
+                        title: `Episodio ${i + 1}`,
+                      }))
+                    ).map((e) => (
+                      <option key={e.episode} value={e.episode}>
+                        E{e.episode}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    data-testid="player-next-episode-btn"
+                    onClick={() => handleAdvanceEpisode(1)}
+                    title="Siguiente capítulo (N)"
+                    className="px-2 py-0.5 rounded-md bg-red-600/90 hover:bg-red-500 text-white text-[11px] font-bold flex items-center gap-1 transition cursor-pointer shrink-0"
+                  >
+                    <span className="hidden sm:inline">Sig.</span>
+                    <SkipForward className="w-3 h-3" />
+                  </button>
+                </div>
+              )
             )}
           </div>
 
-          {/* Lado Derecho: SOLO Ruedita de Configuración + Pantalla Completa */}
+          {/* Lado Derecho: SOLO Ruedita de Configuración + Pantalla Completa (en Android TV ya corre a pantalla completa) */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
@@ -5313,15 +5507,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <Settings className={`w-4 h-4 sm:w-5 sm:h-5 transition-transform duration-300 ${showSettingsMenu ? 'rotate-90' : ''}`} />
             </button>
 
-            <button
-              type="button"
-              onClick={() => void toggleFullscreen()}
-              className="min-w-[42px] min-h-[42px] p-2.5 rounded-full bg-zinc-900/90 hover:bg-zinc-800 active:scale-95 text-zinc-200 hover:text-white border border-zinc-700/60 transition flex items-center justify-center"
-              title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla Completa'}
-              aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla Completa'}
-            >
-              {isFullscreen ? <Minimize className="w-4 h-4 sm:w-5 sm:h-5" /> : <Maximize className="w-4 h-4 sm:w-5 sm:h-5" />}
-            </button>
+            {!isTvDevice && (
+              <button
+                type="button"
+                onClick={() => void toggleFullscreen()}
+                className="min-w-[42px] min-h-[42px] p-2.5 rounded-full bg-zinc-900/90 hover:bg-zinc-800 active:scale-95 text-zinc-200 hover:text-white border border-zinc-700/60 transition flex items-center justify-center"
+                title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla Completa'}
+                aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla Completa'}
+              >
+                {isFullscreen ? <Minimize className="w-4 h-4 sm:w-5 sm:h-5" /> : <Maximize className="w-4 h-4 sm:w-5 sm:h-5" />}
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -5508,18 +5704,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 </button>
               )}
 
-              {/* Ocultar barra */}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSettingsMenu(false);
-                  setTopBarHiddenPersisted(true);
-                }}
-                className="w-full px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold flex items-center gap-2 transition"
-              >
-                <EyeOff className="w-3.5 h-3.5 text-amber-400" />
-                <span>Ocultar barra superior (H)</span>
-              </button>
+              {/* Ocultar barra (oculto en Android TV porque no hay tecla H ni borde táctil) */}
+              {!isTvDevice && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSettingsMenu(false);
+                    setTopBarHiddenPersisted(true);
+                  }}
+                  className="w-full px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold flex items-center gap-2 transition"
+                >
+                  <EyeOff className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Ocultar barra superior (H)</span>
+                </button>
+              )}
 
               {/* Reportar enlace caído */}
               <button
@@ -5574,6 +5772,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {/* Panel flotante in-player para cambiar de canal en vivo sin volver a la grilla */}
       {isLiveTv && showLiveChannelDrawer && (
         <aside
+          data-tv-modal="true"
+          role="dialog"
+          aria-label="Canales en vivo"
           data-testid="live-channel-switcher-panel"
           className={`fixed ${isPortraitPhone ? 'top-28' : 'top-16'} right-4 z-[101] w-72 sm:w-80 max-h-[70vh] rounded-2xl bg-zinc-950/95 backdrop-blur-xl border border-zinc-700/80 shadow-2xl flex flex-col overflow-hidden pointer-events-auto`}
         >
@@ -5595,7 +5796,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="p-2 overflow-y-auto space-y-1">
+          <div data-tv-scroll="true" className="p-2 overflow-y-auto space-y-1">
             {liveChannelsList.map((ch) => {
               const isCurrent = `iptv_${ch.id}` === media.id;
               return (
@@ -5654,7 +5855,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </button>
             )}
           </div>
-          <div className="space-y-2.5 sm:space-y-3 pointer-events-auto">
+          <div className={`space-y-2.5 sm:space-y-3 ${showControls ? 'pointer-events-auto' : 'pointer-events-none'}`}>
             <div className="flex sm:hidden items-center justify-between text-[11px] font-mono text-zinc-300 px-0.5">
               <span>{formatTime(currentTime)}</span>
               <span>{formatTime(duration)}</span>
@@ -5666,7 +5867,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1 sm:gap-4 min-w-0">
-                <button type="button" onClick={togglePlay} className="min-w-[40px] min-h-[40px] p-2 text-white hover:text-red-500 transition flex items-center justify-center">
+                <button type="button" data-testid="player-play-toggle" onClick={togglePlay} className="min-w-[40px] min-h-[40px] p-2 text-white hover:text-red-500 transition flex items-center justify-center">
                   {isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 fill-current" />}
                 </button>
                 <button type="button" onClick={() => seekRelative(-10)} className="min-w-[40px] min-h-[40px] p-2 text-zinc-300 hover:text-white transition flex items-center justify-center gap-0.5 sm:gap-1">
@@ -5694,16 +5895,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <span>{formatTime(currentTime)}</span><span className="mx-1">/</span><span>{formatTime(duration)}</span>
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => void toggleFullscreen()}
-                  aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla Completa'}
-                  className="min-w-[42px] min-h-[42px] p-2 text-zinc-200 hover:text-white active:scale-95 transition flex items-center justify-center"
-                >
-                  {isFullscreen ? <Minimize className="w-5 h-5" /> : <Maximize className="w-5 h-5" />}
-                </button>
-              </div>
+              {!isTvDevice && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void toggleFullscreen()}
+                    aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla Completa'}
+                    className="min-w-[42px] min-h-[42px] p-2 text-zinc-200 hover:text-white active:scale-95 transition flex items-center justify-center"
+                  >
+                    {isFullscreen ? <Minimize className="w-5 h-5" /> : <Maximize className="w-5 h-5" />}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>

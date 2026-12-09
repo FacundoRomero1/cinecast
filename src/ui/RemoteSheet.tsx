@@ -50,11 +50,12 @@ export const RemoteSheet: React.FC<RemoteSheetProps> = ({
       return;
     }
 
-    // Bloquear scroll de fondo mientras el panel esté abierto en móvil
-    const unlock = lockScroll();
+    // Bloquear scroll de fondo solo en móvil (< 768px); en escritorio es panel lateral fijo y el catálogo debe seguir scrolleando
+    const isMobileOverlay = typeof window !== 'undefined' && window.innerWidth < 768;
+    const unlock = isMobileOverlay ? lockScroll() : () => {};
 
-    // Agregar marcador en history solo si no lo tiene ya
-    if (!window.history.state?.ccRemoteSheet) {
+    // Agregar marcador en history solo en móvil para que el gesto Atrás cierre el sheet
+    if (isMobileOverlay && !window.history.state?.ccRemoteSheet) {
       window.history.pushState({ ccRemoteSheet: true }, '');
     }
 
@@ -101,6 +102,19 @@ export const RemoteSheet: React.FC<RemoteSheetProps> = ({
     }
     isClosingViaPopRef.current = false;
     onClose();
+  };
+
+  const handleCloseForNavigate = (afterClose: () => void) => {
+    setSheetView('panel');
+    isClosingViaPopRef.current = false;
+    // Evitar carrera con window.history.back() antes de navigate(): limpiar marcador del state actual y navegar directo
+    if (window.history.state?.ccRemoteSheet) {
+      try {
+        window.history.replaceState(null, '');
+      } catch (_) {}
+    }
+    onClose();
+    afterClose();
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
@@ -227,16 +241,13 @@ export const RemoteSheet: React.FC<RemoteSheetProps> = ({
               <div className="space-y-1.5 max-w-xs">
                 <h3 className="text-base font-extrabold text-white">Sin pantalla conectada</h3>
                 <p className="text-xs text-zinc-400 leading-relaxed">
-                  El control remoto solo se usa cuando vinculás una TV o PC. Si solo mirás en el celular, cerrá este panel y reproducí directo desde Inicio.
+                  El control remoto solo se usa cuando vinculás otra TV o PC. Para reproducir en este dispositivo, cerrá este panel y elegí desde Inicio.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2.5 justify-center pt-1">
                 <button
                   type="button"
-                  onClick={() => {
-                    handleClose();
-                    onOpenCastModal();
-                  }}
+                  onClick={() => handleCloseForNavigate(onOpenCastModal)}
                   className="min-h-[44px] px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold shadow"
                 >
                   Vincular TV / PC
@@ -335,14 +346,16 @@ export const RemoteSheet: React.FC<RemoteSheetProps> = ({
               onOpenGuestModal={onOpenGuestModal}
               onOpenBigPad={handleOpenDedicatedMode}
               onNavigateToCatalog={() => {
-                handleClose();
-                if (onNavigateToCatalog) onNavigateToCatalog();
+                handleCloseForNavigate(() => {
+                  if (onNavigateToCatalog) onNavigateToCatalog();
+                });
               }}
               onNavigateToPartidos={() => {
-                handleClose();
-                if (typeof window !== 'undefined') {
-                  window.location.hash = '#/deportes';
-                }
+                handleCloseForNavigate(() => {
+                  if (typeof window !== 'undefined') {
+                    window.location.hash = '#/deportes';
+                  }
+                });
               }}
             />
           )}

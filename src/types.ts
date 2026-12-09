@@ -358,6 +358,9 @@ export interface ElectronAPI {
   probeStreams?: (urls: string[]) => Promise<Record<string, boolean>>;
   checkEmbedProviders?: () => Promise<Array<{ name: string; ok: boolean; ms: number; status: number }>>;
   toggleFullscreen?: (force?: boolean) => Promise<boolean>;
+  isFullScreen?: () => Promise<boolean>;
+  onFullscreenChanged?: (callback: (isFs: boolean) => void) => () => void;
+  onGuestKey?: (callback: (payload: { key: string; wasFullscreen?: boolean }) => void) => () => void;
   searchMediaTracks?: (query: string) => Promise<Array<{ videoId: string; title: string; channel: string; duration: string; thumbnail: string }>>;
   getSavedAccounts?: () => Promise<any>;
   saveAccounts?: (accounts: any) => Promise<boolean>;

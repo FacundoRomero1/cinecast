@@ -4,6 +4,7 @@ import {
   type LicenseProfile,
   createProfile,
 } from './licenseClient';
+import { isAndroidTvDevice } from '../services/apiOrigin';
 
 const QUICK_NAMES = ['Mamá', 'Papá', 'Familia', 'Chicos', 'Invitado', 'Living', 'Dormitorio'];
 const AVATAR_OPTIONS = ['', '🎬', '🍿', '⚽', '🎮', '⭐', '🦸', '🐱', '🚀'];
@@ -86,6 +87,8 @@ export const ProfileCreatorForm: React.FC<ProfileCreatorFormProps> = ({
     }
   };
 
+  const isTv = isAndroidTvDevice();
+
   return (
     <form
       onSubmit={handleSubmit}
@@ -106,7 +109,7 @@ export const ProfileCreatorForm: React.FC<ProfileCreatorFormProps> = ({
       {availablePresets.length > 0 && (
         <div className="space-y-1.5">
           <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-            Elegí un nombre rápido (ideal para TV)
+            {isTv ? 'Elegí un nombre rápido con el control' : 'Sugerencias rápidas'}
           </div>
           <div className="flex flex-wrap gap-2">
             {availablePresets.map((preset, idx) => {
@@ -115,12 +118,13 @@ export const ProfileCreatorForm: React.FC<ProfileCreatorFormProps> = ({
                 <button
                   key={preset}
                   type="button"
-                  autoFocus={!compact && idx === 0}
+                  autoFocus={isTv && idx === 0}
                   onClick={() => {
                     setName(preset);
                     setError('');
-                    // En TV lleva el foco directo a "Crear perfil" para terminar con 1 toque más
-                    setTimeout(() => submitBtnRef.current?.focus(), 0);
+                    if (isTv) {
+                      setTimeout(() => submitBtnRef.current?.focus(), 0);
+                    }
                   }}
                   className={`min-h-[42px] px-3.5 rounded-xl text-sm font-bold border transition focus:outline-none focus-visible:ring-4 focus-visible:ring-white ${
                     selected
@@ -150,7 +154,7 @@ export const ProfileCreatorForm: React.FC<ProfileCreatorFormProps> = ({
           }}
           placeholder="Ej. Facu, Sofi, Sala…"
           maxLength={30}
-          autoFocus={compact || availablePresets.length === 0}
+          autoFocus={!isTv || availablePresets.length === 0}
           className="w-full min-h-[46px] px-4 rounded-xl bg-zinc-950 border border-zinc-700 text-white text-base outline-none focus:border-red-500 focus:ring-2 focus:ring-red-500/40"
         />
       </label>

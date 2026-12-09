@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import QRCode from 'qrcode';
 import { X, Copy, Check, Users, Sparkles, QrCode, Smartphone, Wifi } from 'lucide-react';
 import { deviceSync } from '../services/deviceSync';
+import { isAndroidTvDevice } from '../services/apiOrigin';
 
 interface GuestShareModalProps {
   isOpen: boolean;
@@ -42,7 +43,34 @@ export const GuestShareModal: React.FC<GuestShareModalProps> = ({
     });
   }, [isOpen, roomId]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
+
+  const isTv = isAndroidTvDevice();
+  const displayScreenName =
+    screenName && screenName !== 'Sin pantalla' && screenName !== 'Ninguna'
+      ? screenName
+      : deviceSync.getDeviceName() || (isTv ? 'CineCast TV' : 'Esta pantalla');
+
+  let displayHost = 'Conectado';
+  try {
+    const u = new URL(pairingUrl);
+    displayHost = u.host || displayHost;
+  } catch (_) {
+    if (lanIp && lanIp !== '127.0.0.1') displayHost = `${lanIp}:3000`;
+  }
 
   const copyToClipboard = () => {
     if (navigator.clipboard) {
@@ -73,7 +101,7 @@ export const GuestShareModal: React.FC<GuestShareModalProps> = ({
             <div>
               <h3 className="text-sm font-bold text-white">Control Remoto en tu Celular (QR)</h3>
               <p className="text-[11px] text-zinc-400">
-                Pantalla: <strong className="text-zinc-200">{screenName}</strong>
+                Pantalla: <strong className="text-zinc-200">{displayScreenName}</strong>
               </p>
             </div>
           </div>
@@ -86,7 +114,7 @@ export const GuestShareModal: React.FC<GuestShareModalProps> = ({
         </div>
 
         {/* Cuerpo Scrolleable */}
-        <div className="p-5 overflow-y-auto space-y-4 custom-scrollbar text-center">
+        <div data-tv-scroll="true" className="p-5 overflow-y-auto space-y-4 custom-scrollbar text-center">
           <p className="text-xs text-zinc-300">
             Escaneá este QR con la cámara de tu celular (Android o iPhone) para usarlo <strong>solo como control remoto</strong> de esta pantalla:
           </p>
@@ -111,11 +139,7 @@ export const GuestShareModal: React.FC<GuestShareModalProps> = ({
               <span>{pairingUrl.includes('onrender.com') ? 'Enlace Nube:' : 'Red Local WiFi:'}</span>
             </div>
             <span className="font-mono text-white font-bold truncate">
-              {pairingUrl.includes('onrender.com')
-                ? 'cinecast-server.onrender.com'
-                : lanIp && lanIp !== '127.0.0.1'
-                  ? `${lanIp}:3000`
-                  : 'Conectado'}
+              {displayHost}
             </span>
           </div>
 
@@ -133,26 +157,30 @@ export const GuestShareModal: React.FC<GuestShareModalProps> = ({
 
           {/* Action Buttons */}
           <div className="space-y-2 pt-1">
-            <button
-              onClick={copyToClipboard}
-              className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs transition flex items-center justify-center gap-2 shadow-lg shadow-red-900/30"
-            >
-              {copied ? (
-                <>
-                  <Check className="w-4 h-4 text-emerald-300" />
-                  <span>¡Enlace copiado al portapapeles!</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-4 h-4" />
-                  <span>Copiar enlace directo de control</span>
-                </>
-              )}
-            </button>
+            {!isTv && (
+              <button
+                type="button"
+                onClick={copyToClipboard}
+                className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs transition flex items-center justify-center gap-2 shadow-lg shadow-red-900/30"
+              >
+                {copied ? (
+                  <>
+                    <Check className="w-4 h-4 text-emerald-300" />
+                    <span>¡Enlace copiado al portapapeles!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4" />
+                    <span>Copiar enlace directo de control</span>
+                  </>
+                )}
+              </button>
+            )}
 
             <button
+              type="button"
               onClick={onClose}
-              className="w-full py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 font-semibold text-xs transition"
+              className="w-full py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 font-semibold text-xs transition"
             >
               Cerrar
             </button>

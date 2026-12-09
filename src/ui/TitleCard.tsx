@@ -1,6 +1,7 @@
 import { Play, Star, Trash2, Tv } from 'lucide-react';
 import React from 'react';
 import type { CardItem } from '../providers/types';
+import { isAndroidTvDevice } from '../services/apiOrigin';
 import { fetchTmdbTitleForCard, resolveSafeCardTitle } from '../services/catalogCache';
 import { getPosterProxyUrl, type PosterWidth } from './liteMode';
 
@@ -81,7 +82,8 @@ export const TitleCard: React.FC<TitleCardProps> = ({
           </div>
         )}
 
-        {(onPlay || onCast || onRemove) && (
+        {/* En Android TV no renderizar botones hover internos (atrapan el foco D-Pad al bajar de fila o volver al menú lateral) */}
+        {!isAndroidTvDevice() && (onPlay || onCast || onRemove) && (
           <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-end justify-between p-2 gap-1.5">
             <div className="flex items-center gap-1.5">
               {onPlay && (

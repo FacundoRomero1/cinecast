@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { isAndroidTvDevice } from '../services/apiOrigin';
 import { deviceSync } from '../services/deviceSync';
 
 export type LiteModePreference = 'auto' | 'on' | 'off';
@@ -41,8 +42,9 @@ export function isLowSpecAutoDevice(): boolean {
   try {
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (reduced) return true;
+    if (isAndroidTvDevice()) return true;
     const ua = navigator.userAgent || '';
-    if (/SmartTV|Tizen|Web0S|AFT[A-Z0-9]+|BRAVIA|GoogleTV|Android TV|MiBOX/i.test(ua)) {
+    if (/CineCastTV|SmartTV|Tizen|Web0S|AFT[A-Z0-9]+|BRAVIA|GoogleTV|Android TV|MiBOX/i.test(ua)) {
       return true;
     }
     const navExt = navigator as unknown as { deviceMemory?: number };

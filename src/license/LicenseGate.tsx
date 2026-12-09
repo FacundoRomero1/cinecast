@@ -175,6 +175,7 @@ const LoginScreen: React.FC<{
               setUsername(e.target.value);
               if (error) setError('');
             }}
+            autoFocus={Boolean(typeof window !== 'undefined' && (window as any).electronAPI?.isElectron)}
             autoCapitalize="none"
             autoCorrect="off"
             autoComplete="username"
@@ -243,6 +244,19 @@ const RegisterScreen: React.FC<{ onDone: (r: RegisterResult) => void; onBack: ()
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  // En Android / Android TV: botón Atrás vuelve al Login en vez de minimizar la app
+  useEffect(() => {
+    const prev = (window as any).__cinecastHandleBack;
+    (window as any).__cinecastHandleBack = () => {
+      onBack();
+      return true;
+    };
+    return () => {
+      if (prev) (window as any).__cinecastHandleBack = prev;
+      else delete (window as any).__cinecastHandleBack;
+    };
+  }, [onBack]);
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: e.target.value });
 
   const submit = async (e: React.FormEvent) => {
@@ -390,6 +404,20 @@ const ProfilesScreen: React.FC<{
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // En Android / Android TV: botón Atrás cierra el formulario "Nuevo perfil" en vez de minimizar la app
+  useEffect(() => {
+    if (!adding) return;
+    const prev = (window as any).__cinecastHandleBack;
+    (window as any).__cinecastHandleBack = () => {
+      setAdding(false);
+      return true;
+    };
+    return () => {
+      if (prev) (window as any).__cinecastHandleBack = prev;
+      else delete (window as any).__cinecastHandleBack;
+    };
+  }, [adding]);
 
   return (
     <Screen>

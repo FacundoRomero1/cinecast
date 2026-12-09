@@ -81,9 +81,10 @@ export const ScreensManagerView: React.FC = () => {
 
     const list = Array.isArray(stored.screens) ? stored.screens : [];
     const currentHost = typeof window !== 'undefined' && window.location.host ? window.location.host : '';
+    const isLocalhostHost = /^localhost(?::|$)|^127\.0\.0\.1(?::|$)/i.test(currentHost);
 
-    // Si no hay pantallas o la PC actual no está registrada, agregar la PC automáticamente
-    if (currentHost && !list.some((s) => s.address === currentHost)) {
+    // En Capacitor (Android/TV) no auto-agregar "localhost" porque apunta al propio teléfono/TV y siempre da offline
+    if (currentHost && !(isCapacitorNative() && isLocalhostHost) && !list.some((s) => s.address === currentHost)) {
       const defaultPc: SavedScreen = {
         id: 'screen-' + Date.now(),
         name: 'PC Principal',
@@ -173,9 +174,9 @@ export const ScreensManagerView: React.FC = () => {
     saveScreensToStorage(screens, screen.id);
     const currentHost = typeof window !== 'undefined' ? window.location.host : '';
 
-    // En APK Capacitor (Android / Android TV): NUNCA usar window.location.href hacia una IP externa
-    // porque Android abre Chrome. En su lugar, actualizar el origen LAN in-app y reconectar WebSocket.
-    if (isCapacitorNative()) {
+    // En APK Capacitor (Android / Android TV) y Electron PC: NUNCA usar window.location.href hacia una IP externa
+    // porque Android abre Chrome y Electron bloquea will-navigate hacia hosts remotos.
+    if (isCapacitorNative() || Boolean((window as any).electronAPI?.isElectron)) {
       setFeedbackMsg(`Conectando a ${screen.name}...`);
       setLanServerUrl(screen.address);
       const st = await probeAndSelectBackend();
@@ -184,7 +185,7 @@ export const ScreensManagerView: React.FC = () => {
       if (st.activeUrl) {
         setFeedbackMsg(`✓ Conectado a ${screen.name} (${st.activeUrl})`);
       } else {
-        setFeedbackMsg(`Dirección guardada (${screen.address}). Verificá que la PC esté en el mismo WiFi.`);
+        setFeedbackMsg(`Dirección guardada (${screen.address}). Verificá que el equipo esté en el mismo WiFi.`);
       }
       setTimeout(() => setFeedbackMsg(''), 3500);
       return;
@@ -293,11 +294,19 @@ export const ScreensManagerView: React.FC = () => {
     setDiscoveredIps([]);
     setScanProgress('Iniciando escaneo...');
 
-    // Obtener subred base desde window.location.hostname
+    // Obtener subred base desde IP LAN real (Electron/deviceSync) o window.location.hostname
     let baseSubnet = '192.168.1.';
-    const host = typeof window !== 'undefined' ? window.location.hostname : '';
-    if (host && host.includes('.')) {
-      const segs = host.split('.');
+    let detectedIp = '';
+    try {
+      if ((window as any).electronAPI?.getLocalIp) {
+        detectedIp = (await (window as any).electronAPI.getLocalIp()) || '';
+      }
+    } catch (_) {}
+    if (!detectedIp || detectedIp === '127.0.0.1') {
+      detectedIp = deviceSync.getLanIp() || (typeof window !== 'undefined' ? window.location.hostname : '');
+    }
+    if (detectedIp && detectedIp.includes('.') && detectedIp !== '127.0.0.1') {
+      const segs = detectedIp.split('.');
       if (segs.length === 4) {
         baseSubnet = `${segs[0]}.${segs[1]}.${segs[2]}.`;
       }
@@ -685,8 +694,18 @@ export const ScreensManagerView: React.FC = () => {
 
       {/* Modal confirmación de borrado */}
       {screenToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
-          <div className="w-full max-w-sm p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4 shadow-2xl">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar eliminación de pantalla"
+          data-tv-modal="true"
+          onClick={() => setScreenToDelete(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4 shadow-2xl"
+          >
             <div className="flex items-center gap-3 text-red-400">
               <div className="p-2.5 rounded-xl bg-red-500/20 border border-red-500/30">
                 <AlertTriangle className="w-6 h-6" />

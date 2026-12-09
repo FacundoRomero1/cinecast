@@ -11,7 +11,7 @@
 const LAN_SERVER_KEY = 'cinecast_lan_server_url';
 const CLOUD_SERVER_KEY = 'cinecast_cloud_server_url';
 const LEGACY_HOST_KEY = 'cinecast_last_server_host';
-const DEFAULT_LAN_FALLBACK = 'http://192.168.18.39:3000';
+const DEFAULT_LAN_FALLBACK = '';
 const DEFAULT_CLOUD_FALLBACK = 'https://cinecast-server.onrender.com';
 
 export type BackendMode = 'same-origin' | 'lan' | 'cloud' | 'unconfigured';

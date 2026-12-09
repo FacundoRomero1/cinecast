@@ -12,6 +12,7 @@ import {
   setActiveProfileId,
   subscribeLicenseStatus,
 } from './licenseClient';
+import { isAndroidTvDevice } from '../services/apiOrigin';
 import { ProfileCreatorForm } from './ProfileCreatorForm';
 
 const AVATAR_COLORS = [
@@ -67,15 +68,19 @@ export const AccountSettingsCard: React.FC = () => {
     ? `Te invito a CineCast 🎬 Creá tu cuenta con mi código ${referral.code} y tenés 1 mes gratis.`
     : '';
 
+  const isTv = isAndroidTvDevice();
+
   const share = async () => {
     if (!shareText) return;
-    try {
-      if (navigator.share) {
+    if (navigator.share) {
+      try {
         await navigator.share({ title: 'CineCast', text: shareText });
         return;
+      } catch (err: any) {
+        // Si el usuario canceló explícitamente el diálogo nativo, no copiar por sorpresa;
+        // si falló por no estar soportado en Electron/escritorio, caer al portapapeles.
+        if (err && err.name === 'AbortError') return;
       }
-    } catch (_) {
-      return;
     }
     try {
       await navigator.clipboard.writeText(shareText);
@@ -279,13 +284,15 @@ export const AccountSettingsCard: React.FC = () => {
             <span className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 font-mono text-base tracking-[0.2em] text-white select-all">
               {referral.code}
             </span>
-            <button
-              type="button"
-              onClick={share}
-              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-bold text-white focus:outline-none focus-visible:ring-4 focus-visible:ring-white"
-            >
-              {copied ? '¡Copiado!' : 'Compartir'}
-            </button>
+            {!isTv && (
+              <button
+                type="button"
+                onClick={share}
+                className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-bold text-white focus:outline-none focus-visible:ring-4 focus-visible:ring-white"
+              >
+                {copied ? '¡Copiado!' : 'Compartir'}
+              </button>
+            )}
           </div>
         </div>
       )}

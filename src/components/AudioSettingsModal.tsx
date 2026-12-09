@@ -61,9 +61,29 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
     },
   ];
 
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
+  }, [isOpen, onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
-      <div 
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Audio y reproducción inteligente"
+      data-tv-modal="true"
+      onClick={onClose}
+      className="fixed inset-0 z-[300] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-fadeIn"
+    >
+      <div
         className="w-full max-w-lg max-h-[85vh] flex flex-col rounded-2xl bg-zinc-950 border border-zinc-800 shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
@@ -77,14 +97,16 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Cerrar ajustes de audio"
             className="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-zinc-800 transition"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto space-y-6">
+        <div data-tv-scroll="true" className="p-5 sm:p-6 overflow-y-auto space-y-6">
           {/* Master Volume with Booster */}
           <div className="bg-zinc-950/60 p-4 rounded-xl border border-zinc-800">
             <div className="flex items-center justify-between mb-3">
@@ -114,7 +136,15 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
               </div>
             </div>
 
-            <div className="relative flex items-center">
+            <div className="relative flex items-center gap-2">
+              <button
+                type="button"
+                aria-label="Bajar volumen 10%"
+                onClick={() => onUpdateAudio({ volume: Math.max(0, audioSettings.volume - 10), isMuted: false })}
+                className="min-w-[36px] min-h-[34px] px-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-extrabold transition shrink-0"
+              >
+                -10
+              </button>
               <input
                 type="range"
                 min="0"
@@ -123,6 +153,14 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
                 onChange={(e) => onUpdateAudio({ volume: Number(e.target.value), isMuted: false })}
                 className="w-full h-2 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-red-600"
               />
+              <button
+                type="button"
+                aria-label="Subir volumen 10%"
+                onClick={() => onUpdateAudio({ volume: Math.min(150, audioSettings.volume + 10), isMuted: false })}
+                className="min-w-[36px] min-h-[34px] px-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-extrabold transition shrink-0"
+              >
+                +10
+              </button>
             </div>
             <div className="flex justify-between text-[11px] text-zinc-500 mt-1 font-mono">
               <span>0%</span>
@@ -181,50 +219,46 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
             </div>
 
             <div className="space-y-3">
-              <div>
-                <div className="flex justify-between text-xs mb-1 text-zinc-300">
-                  <span>Graves (Bass)</span>
-                  <span className="font-mono text-zinc-400">{audioSettings.bassGain > 0 ? `+${audioSettings.bassGain}` : audioSettings.bassGain} dB</span>
+              {(
+                [
+                  { label: 'Graves (Bass)', key: 'bassGain', val: audioSettings.bassGain },
+                  { label: 'Medios / Voces (Diálogos)', key: 'midGain', val: audioSettings.midGain },
+                  { label: 'Agudos / Claridad', key: 'trebleGain', val: audioSettings.trebleGain },
+                ] as const
+              ).map((band) => (
+                <div key={band.key}>
+                  <div className="flex justify-between text-xs mb-1 text-zinc-300">
+                    <span>{band.label}</span>
+                    <span className="font-mono text-zinc-400">{band.val > 0 ? `+${band.val}` : band.val} dB</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label={`Bajar ${band.label}`}
+                      onClick={() => onUpdateAudio({ [band.key]: Math.max(-10, band.val - 2), preset: 'standard' })}
+                      className="min-w-[32px] min-h-[30px] px-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold shrink-0"
+                    >
+                      −
+                    </button>
+                    <input
+                      type="range"
+                      min="-10"
+                      max="12"
+                      value={band.val}
+                      onChange={(e) => onUpdateAudio({ [band.key]: Number(e.target.value), preset: 'standard' })}
+                      className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-red-500"
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Subir ${band.label}`}
+                      onClick={() => onUpdateAudio({ [band.key]: Math.min(12, band.val + 2), preset: 'standard' })}
+                      className="min-w-[32px] min-h-[30px] px-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold shrink-0"
+                    >
+                      +
+                    </button>
+                  </div>
                 </div>
-                <input
-                  type="range"
-                  min="-10"
-                  max="12"
-                  value={audioSettings.bassGain}
-                  onChange={(e) => onUpdateAudio({ bassGain: Number(e.target.value), preset: 'standard' })}
-                  className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-red-500"
-                />
-              </div>
-
-              <div>
-                <div className="flex justify-between text-xs mb-1 text-zinc-300">
-                  <span>Medios / Voces (Diálogos)</span>
-                  <span className="font-mono text-zinc-400">{audioSettings.midGain > 0 ? `+${audioSettings.midGain}` : audioSettings.midGain} dB</span>
-                </div>
-                <input
-                  type="range"
-                  min="-10"
-                  max="12"
-                  value={audioSettings.midGain}
-                  onChange={(e) => onUpdateAudio({ midGain: Number(e.target.value), preset: 'standard' })}
-                  className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-red-500"
-                />
-              </div>
-
-              <div>
-                <div className="flex justify-between text-xs mb-1 text-zinc-300">
-                  <span>Agudos / Claridad</span>
-                  <span className="font-mono text-zinc-400">{audioSettings.trebleGain > 0 ? `+${audioSettings.trebleGain}` : audioSettings.trebleGain} dB</span>
-                </div>
-                <input
-                  type="range"
-                  min="-10"
-                  max="12"
-                  value={audioSettings.trebleGain}
-                  onChange={(e) => onUpdateAudio({ trebleGain: Number(e.target.value), preset: 'standard' })}
-                  className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-red-500"
-                />
-              </div>
+              ))}
             </div>
           </div>
 
@@ -234,37 +268,55 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
               Configuración de Maratón & Series
             </label>
 
-            <div className="flex items-center justify-between">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={playbackSettings.autoPlayNext}
+              onClick={() => onUpdatePlayback({ autoPlayNext: !playbackSettings.autoPlayNext })}
+              className="w-full flex items-center justify-between gap-3 text-left p-2 -mx-2 rounded-xl hover:bg-zinc-900/80 transition"
+            >
               <div className="flex items-start gap-2.5">
-                <PlayCircle className="w-4 h-4 text-emerald-400 mt-0.5" />
+                <PlayCircle className="w-4 h-4 text-emerald-400 mt-0.5 shrink-0" />
                 <div>
                   <p className="text-sm font-medium text-zinc-200">Pasar episodios automáticamente</p>
                   <p className="text-xs text-zinc-400">Reproduce el siguiente episodio sin tocar nada al terminar.</p>
                 </div>
               </div>
-              <input
-                type="checkbox"
-                checked={playbackSettings.autoPlayNext}
-                onChange={(e) => onUpdatePlayback({ autoPlayNext: e.target.checked })}
-                className="w-5 h-5 rounded bg-zinc-800 border-zinc-700 text-red-600 focus:ring-red-500 cursor-pointer"
-              />
-            </div>
+              <span
+                className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold border shrink-0 ${
+                  playbackSettings.autoPlayNext
+                    ? 'bg-emerald-600 text-white border-emerald-500'
+                    : 'bg-zinc-800 text-zinc-400 border-zinc-700'
+                }`}
+              >
+                {playbackSettings.autoPlayNext ? 'ON' : 'OFF'}
+              </span>
+            </button>
 
-            <div className="flex items-center justify-between pt-2 border-t border-zinc-800/80">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={playbackSettings.autoSkipIntro}
+              onClick={() => onUpdatePlayback({ autoSkipIntro: !playbackSettings.autoSkipIntro })}
+              className="w-full flex items-center justify-between gap-3 text-left p-2 -mx-2 rounded-xl hover:bg-zinc-900/80 transition border-t border-zinc-800/80 pt-3"
+            >
               <div className="flex items-start gap-2.5">
-                <FastForward className="w-4 h-4 text-amber-400 mt-0.5" />
+                <FastForward className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
                 <div>
                   <p className="text-sm font-medium text-zinc-200">Saltar intros automáticamente</p>
                   <p className="text-xs text-zinc-400">Se salta la introducción apenas comienza de forma inteligente.</p>
                 </div>
               </div>
-              <input
-                type="checkbox"
-                checked={playbackSettings.autoSkipIntro}
-                onChange={(e) => onUpdatePlayback({ autoSkipIntro: e.target.checked })}
-                className="w-5 h-5 rounded bg-zinc-800 border-zinc-700 text-red-600 focus:ring-red-500 cursor-pointer"
-              />
-            </div>
+              <span
+                className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold border shrink-0 ${
+                  playbackSettings.autoSkipIntro
+                    ? 'bg-emerald-600 text-white border-emerald-500'
+                    : 'bg-zinc-800 text-zinc-400 border-zinc-700'
+                }`}
+              >
+                {playbackSettings.autoSkipIntro ? 'ON' : 'OFF'}
+              </span>
+            </button>
           </div>
         </div>
 

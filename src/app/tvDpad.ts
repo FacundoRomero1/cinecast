@@ -27,6 +27,22 @@ function injectTvFocusStyles(): void {
       transform: scale(1.04) !important;
       border-color: #ef4444 !important;
     }
+    /* Margen seguro (overscan) para televisores */
+    .cinecast-tv-mode aside[aria-label="Navegación principal"] {
+      padding-top: 18px !important;
+      padding-bottom: 18px !important;
+      padding-left: 10px !important;
+    }
+    .cinecast-tv-mode main {
+      padding-top: 14px !important;
+      padding-right: 24px !important;
+      padding-bottom: 28px !important;
+    }
+    .cinecast-tv-mode [data-testid="player-top-panel"] {
+      padding-top: 22px !important;
+      padding-left: 28px !important;
+      padding-right: 28px !important;
+    }
   `;
   document.head.appendChild(style);
 }
@@ -112,6 +128,12 @@ export function initTvDpadNavigation(): void {
         scrollBox.scrollBy({ top: rect.bottom - (boxRect.bottom - marginY) + 30, behavior: 'auto' });
       } else if (rect.top < boxRect.top + marginY) {
         scrollBox.scrollBy({ top: rect.top - (boxRect.top + marginY) - 30, behavior: 'auto' });
+      }
+      // Soportar tiras horizontales (Saga / Recomendados) dentro de modales con data-tv-scroll
+      if (rect.right > boxRect.right - 24 || rect.left < boxRect.left + 24) {
+        try {
+          el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
+        } catch (_) {}
       }
     } else {
       const vh = window.innerHeight || 720;
@@ -304,12 +326,25 @@ export function initTvDpadNavigation(): void {
   window.addEventListener(
     'keydown',
     (e) => {
-      // Si el reproductor de video está abierto, SOLO permitir D-Pad cuando hay un cartel/overlay interactivo encima
-      const playerOpen = Boolean(document.querySelector('[data-testid="video-player"]'));
-      const activeModal = getActiveOverlayModal();
-      if (playerOpen && !activeModal) return;
-
       const kc = (e as any).keyCode || 0;
+      const isAndroidRemoteKey = kc === 19 || kc === 20 || kc === 21 || kc === 22 || kc === 23 || kc === 66;
+      // Solo activar navegación espacial D-Pad en Android TV o ante keyCodes de control remoto TV.
+      // En PC (mouse/teclado) nunca interceptar flechas de <select>/<input>/scroll ni activar marcos rojos TV.
+      if (!isAndroidTvDevice() && !isAndroidRemoteKey) return;
+
+      // Si el reproductor de video está abierto:
+      // - Si hay un modal/panel abierto (Ajustes, Canales en vivo, Error, Audio), navegar ese panel.
+      // - Si los controles del reproductor están visibles, permitir D-Pad sobre los controles del reproductor.
+      // - Si los controles están ocultos, dejar que VideoPlayer maneje OK/flechas (mostrar barra / buscar +-10s).
+      const playerEl = document.querySelector<HTMLElement>('[data-testid="video-player"]');
+      const activeModal = getActiveOverlayModal();
+      if (playerEl && !activeModal) {
+        const controlsVisible = Boolean(
+          document.querySelector('[data-testid="player-top-panel"][data-panel-visible="true"]')
+        );
+        if (!controlsVisible) return;
+      }
+
       const dir: 'up' | 'down' | 'left' | 'right' | null =
         e.key === 'ArrowRight' || kc === 22
           ? 'right'
@@ -325,22 +360,82 @@ export function initTvDpadNavigation(): void {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA') {
-        if (e.key === 'Escape' || dir === 'down' || dir === 'up') {
-          if (dir) {
+        const inputEl = target as HTMLInputElement;
+        if (inputEl.type === 'checkbox' || inputEl.type === 'radio') {
+          if (isOk) {
+            e.preventDefault();
+            e.stopPropagation();
+            inputEl.click();
+          } else if (dir) {
             e.preventDefault();
             moveFocus(dir, target);
-          } else {
-            target?.blur();
           }
+          return;
+        }
+        if (inputEl.type === 'range') {
+          if (dir === 'up' || dir === 'down') {
+            e.preventDefault();
+            moveFocus(dir, target);
+          }
+          return;
+        }
+        // En campos de texto: permitir salir con Arriba/Abajo, o Izquierda al principio / Derecha al final (evita trampas en Buscar)
+        if (e.key === 'Escape') {
+          target?.blur();
+          return;
+        }
+        if (dir === 'down' || dir === 'up') {
+          e.preventDefault();
+          moveFocus(dir, target);
+          return;
+        }
+        if (dir === 'left') {
+          const pos = inputEl.selectionStart ?? 0;
+          const end = inputEl.selectionEnd ?? 0;
+          if (pos === 0 && end === 0) {
+            e.preventDefault();
+            moveFocus('left', target);
+          }
+          return;
+        }
+        if (dir === 'right') {
+          const len = (inputEl.value || '').length;
+          const pos = inputEl.selectionStart ?? len;
+          const end = inputEl.selectionEnd ?? len;
+          if (pos === len && end === len) {
+            e.preventDefault();
+            moveFocus('right', target);
+          }
+          return;
         }
         return;
       }
 
       if (dir) {
         e.preventDefault();
+        if (playerEl && !activeModal) {
+          // Navegar dentro del propio VideoPlayer cuando los controles están visibles
+          const focusables = getFocusables(playerEl);
+          const cur = document.activeElement as HTMLElement | null;
+          if (!cur || !focusables.includes(cur)) {
+            const preferred =
+              playerEl.querySelector<HTMLElement>('[data-testid="player-play-toggle"]') ||
+              playerEl.querySelector<HTMLElement>('[data-testid="close-player"]') ||
+              focusables[0];
+            if (preferred) {
+              focusEl(preferred, playerEl);
+              return;
+            }
+          }
+        }
         moveFocus(dir);
       } else if (isOk && target) {
-        if (tag === 'A' || tag === 'BUTTON' || target.getAttribute('role') === 'button') {
+        if (
+          tag === 'A' ||
+          tag === 'BUTTON' ||
+          target.getAttribute('role') === 'button' ||
+          target.getAttribute('role') === 'switch'
+        ) {
           e.preventDefault();
           e.stopPropagation();
           target.click();

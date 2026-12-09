@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import QRCode from 'qrcode';
+import { deviceSync } from '../services/deviceSync';
+import { isAndroidTvDevice } from '../services/apiOrigin';
 import { MediaItem } from '../types';
 import { Tv, Smartphone, Clock, Sparkles, Volume2, ArrowRight } from 'lucide-react';
 
@@ -48,27 +50,35 @@ export const AmbientScreen: React.FC<AmbientScreenProps> = ({
     return () => clearInterval(interval);
   }, [recentMedia]);
 
-  // Generate QR code for mobile connection
+  // Generate QR code for mobile connection using LAN/pairing URL (never http://localhost)
   useEffect(() => {
-    const mobileUrl = typeof window !== 'undefined'
-      ? `${window.location.origin}/?role=remote`
-      : '';
-    QRCode.toDataURL(mobileUrl, {
-      width: 180,
-      margin: 1.5,
-      color: {
-        dark: '#000000',
-        light: '#ffffff',
-      },
-    })
-      .then(setQrCodeUrl)
-      .catch(console.error);
+    let cancelled = false;
+    deviceSync.fetchLocalIp().then(() => {
+      if (cancelled) return;
+      const mobileUrl = deviceSync.getPairingUrl('remote');
+      QRCode.toDataURL(mobileUrl, {
+        width: 180,
+        margin: 1.5,
+        color: {
+          dark: '#000000',
+          light: '#ffffff',
+        },
+      })
+        .then((url) => {
+          if (!cancelled) setQrCodeUrl(url);
+        })
+        .catch(console.error);
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [roomId]);
 
   const activePoster = recentMedia[backgroundIndex] || recentMedia[0];
+  const isTv = isAndroidTvDevice();
 
   return (
-    <div className="relative w-full h-screen overflow-hidden bg-black text-white select-none flex flex-col justify-between p-8 sm:p-12">
+    <div className="relative w-full min-h-screen overflow-y-auto bg-black text-white select-none flex flex-col justify-between gap-4 p-5 sm:p-8 lg:p-10">
       {/* Background Cinematic Backdrop with slow zoom */}
       {activePoster && (
         <div
@@ -186,11 +196,12 @@ export const AmbientScreen: React.FC<AmbientScreenProps> = ({
 
         <div className="flex items-center gap-3 w-full sm:w-auto justify-end">
           <button
+            type="button"
             onClick={onWakeScreen}
             className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs sm:text-sm font-semibold transition flex items-center justify-center gap-2"
           >
             <Tv className="w-4 h-4" />
-            Usar teclado / mouse en PC
+            {isTv ? 'Volver al catálogo (OK)' : 'Usar teclado / mouse en PC'}
           </button>
         </div>
       </div>

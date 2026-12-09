@@ -146,6 +146,23 @@ export const YouTubeHub: React.FC<YouTubeHubProps> = ({
     };
   }, [toggleHubFullscreen, exitHubFullscreen]);
 
+  useEffect(() => {
+    const onFsChanged = window.electronAPI?.onFullscreenChanged?.((isFs) => {
+      setIsFullscreen(isFs);
+      setShowExitBtn(isFs);
+    });
+    const onGuestKey = window.electronAPI?.onGuestKey?.((payload) => {
+      if (!isActiveRef.current) return;
+      if (payload?.key === 'Escape' && isFullscreenRef.current) {
+        void exitHubFullscreen();
+      }
+    });
+    return () => {
+      onFsChanged?.();
+      onGuestKey?.();
+    };
+  }, [exitHubFullscreen]);
+
   // Limpiar estado de pantalla completa al desmontar el componente
   useEffect(() => {
     return () => {
@@ -221,7 +238,7 @@ export const YouTubeHub: React.FC<YouTubeHubProps> = ({
   };
 
   return (
-    <div className="pt-20 px-4 sm:px-12 max-w-7xl mx-auto pb-16">
+    <div className="pt-4 px-4 sm:px-8 max-w-7xl mx-auto pb-12">
       {/* Toast de estado */}
       {statusMsg && !isFullscreen && (
         <div className="fixed top-8 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-2xl bg-zinc-900 border border-red-500/80 text-white text-xs font-bold shadow-2xl flex items-center gap-2 animate-bounce">
@@ -334,13 +351,13 @@ export const YouTubeHub: React.FC<YouTubeHubProps> = ({
           <button
             type="button"
             onClick={exitHubFullscreen}
-            className={`fixed top-4 right-4 z-[10000] min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl bg-zinc-900/75 hover:bg-zinc-900/95 border border-zinc-700/80 text-zinc-100 text-xs font-bold backdrop-blur-md shadow-xl flex items-center gap-1.5 transition-opacity duration-200 ${
-              showExitBtn ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            className={`fixed top-4 right-4 z-[10000] min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl bg-zinc-900/85 hover:bg-zinc-900 border border-zinc-700/80 text-zinc-100 text-xs font-bold backdrop-blur-md shadow-xl flex items-center gap-1.5 transition-opacity duration-200 ${
+              showExitBtn ? 'opacity-100' : 'opacity-45 hover:opacity-100'
             }`}
             title="Salir de pantalla completa (Esc / F11)"
           >
             <Minimize2 size={14} />
-            <span>Salir</span>
+            <span>Salir (Esc)</span>
           </button>
         )}
 

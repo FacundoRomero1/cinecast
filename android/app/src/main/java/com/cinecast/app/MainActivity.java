@@ -15,16 +15,20 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 public class MainActivity extends BridgeActivity {
     private boolean isLandscapeLocked = false;
     private boolean webViewConfigured = false;
+    private boolean preLoadConfigured = false;
     private static final List<String> AD_HOST_KEYWORDS = Arrays.asList(
         "quickcore.fun", "sapphirebet", "doubleclick.net", "googlesyndication",
         "imasdk.googleapis.com", "adservice.google", "adsterra", "exoclick",
@@ -49,11 +53,51 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    protected void load() {
+        // Configurar User-Agent ("CineCastTV"), script de arranque y puente JS ANTES de que Capacitor llame a webView.loadUrl()
+        configureWebViewBeforeLoad();
+        super.load();
+    }
+
+    private void configureWebViewBeforeLoad() {
+        if (preLoadConfigured) return;
+        WebView wv = findViewById(com.getcapacitor.android.R.id.webview);
+        if (wv == null) return;
+        preLoadConfigured = true;
+        WebSettings settings = wv.getSettings();
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setDomStorageEnabled(true);
+        settings.setSupportMultipleWindows(false);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        if (BuildConfig.IS_TV) {
+            String ua = settings.getUserAgentString();
+            if (ua != null && !ua.contains("CineCastTV")) {
+                settings.setUserAgentString(ua + " CineCastTV");
+            }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                try {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        wv,
+                        "window.__cinecastTvMode = true;",
+                        Collections.singleton("*")
+                    );
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        wv.addJavascriptInterface(new AndroidBridge(), "CineCastAndroid");
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         // Registrar plugin nativo ANTES de super.onCreate() para que esté disponible desde la primera carga del WebView
         registerPlugin(CineCastPlayerPlugin.class);
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (BuildConfig.IS_TV) {
+            setImmersiveMode(true);
+        }
         configureWebViewOnce();
 
         // Interceptar botón físico / gesto Atrás de Android para navegar dentro de CineCast en vez de cerrar la app
@@ -77,6 +121,14 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && BuildConfig.IS_TV) {
+            setImmersiveMode(true);
+        }
+    }
+
+    @Override
     public void onStart() {
         super.onStart();
         configureWebViewOnce();
@@ -87,19 +139,7 @@ public class MainActivity extends BridgeActivity {
         if (this.bridge != null && this.bridge.getWebView() != null) {
             webViewConfigured = true;
             WebView wv = this.bridge.getWebView();
-            WebSettings settings = wv.getSettings();
-            settings.setMediaPlaybackRequiresUserGesture(false);
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-            settings.setDomStorageEnabled(true);
-            settings.setSupportMultipleWindows(false);
-            settings.setJavaScriptCanOpenWindowsAutomatically(false);
-            if (BuildConfig.IS_TV) {
-                String ua = settings.getUserAgentString();
-                if (ua != null && !ua.contains("CineCastTV")) {
-                    settings.setUserAgentString(ua + " CineCastTV");
-                }
-            }
-            wv.addJavascriptInterface(new AndroidBridge(), "CineCastAndroid");
+            configureWebViewBeforeLoad();
 
             // Bloquear popups, intent:// (Shein, Play Store, casinos), anuncios VAST/pre-roll y redirecciones externas
             wv.setWebViewClient(new BridgeWebViewClient(this.bridge) {

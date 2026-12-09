@@ -170,7 +170,6 @@ class AuthService {
           if (sp.profile) {
             localStorage.setItem(SPOTIFY_USER_KEY, JSON.stringify(sp.profile));
           }
-          this.notify();
           return { connected: true, profile: sp.profile || null };
         }
       }

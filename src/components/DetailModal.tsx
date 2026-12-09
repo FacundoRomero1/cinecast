@@ -18,6 +18,7 @@ import { sanitizeCardTitle } from '../services/catalogCache';
 import { deviceSync } from '../services/deviceSync';
 import { generateServersForMedia } from '../services/embedService';
 import { Episode, MediaItem } from '../types';
+import { isAndroidTvDevice } from '../services/apiOrigin';
 import { createStyledPosterFallback } from '../utils/imageUtils';
 
 interface CastMember {
@@ -278,6 +279,18 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     onClose();
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
+  }, [onClose]);
+
   return (
     <div
       role="dialog"
@@ -362,6 +375,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   <div className="flex flex-wrap items-center gap-2.5">
                     {/* Botón Grande Ver aquí (reproduce en ESTE dispositivo siempre) */}
                     <button
+                      type="button"
+                      autoFocus={isAndroidTvDevice()}
                       onClick={() => handleStartPlay()}
                       className="px-6 py-3 bg-red-600 hover:bg-red-500 text-white rounded-2xl font-black text-sm transition flex items-center gap-2 shadow-xl shadow-red-900/40 transform hover:scale-102"
                     >
@@ -612,20 +627,31 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             {isSeries && (
               <div className="pt-4 border-t border-zinc-800 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <h3 className="text-lg font-bold text-white">Episodios</h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-lg font-bold text-white mr-1">Episodios</h3>
                     {detailedData?.seasons && detailedData.seasons.length > 1 && (
-                      <select
-                        value={selectedSeason}
-                        onChange={(e) => setSelectedSeason(Number(e.target.value))}
-                        className="px-3 py-1.5 bg-zinc-800 text-white text-xs font-bold rounded-xl border border-zinc-700 focus:outline-none focus:border-red-500"
-                      >
-                        {detailedData.seasons.map((s: any) => (
-                          <option key={s.seasonNumber} value={s.seasonNumber}>
-                            {s.name} ({s.episodeCount} eps)
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Temporadas">
+                        {detailedData.seasons.map((s: any) => {
+                          const active = selectedSeason === s.seasonNumber;
+                          return (
+                            <button
+                              key={s.seasonNumber}
+                              type="button"
+                              role="tab"
+                              aria-selected={active}
+                              onClick={() => setSelectedSeason(Number(s.seasonNumber))}
+                              className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                                active
+                                  ? 'bg-red-600 text-white border-red-500 shadow'
+                                  : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border-zinc-700'
+                              }`}
+                            >
+                              {s.name || `Temporada ${s.seasonNumber}`}
+                              {s.episodeCount ? ` (${s.episodeCount})` : ''}
+                            </button>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { CardItem } from '../providers/types';
+import { isAndroidTvDevice } from '../services/apiOrigin';
 import { TitleCard } from './TitleCard';
 import type { PosterWidth } from './liteMode';
 
@@ -65,26 +66,28 @@ export const Row: React.FC<RowProps> = ({
       <div className="flex items-center justify-between px-4 sm:px-8 mb-3">
         <h2 className="text-base sm:text-lg font-bold text-zinc-100 tracking-tight">{title}</h2>
 
-        <div className="hidden md:flex items-center gap-2">
-          <button
-            type="button"
-            tabIndex={0}
-            aria-label={`Desplazar ${title} a la izquierda`}
-            onClick={() => scrollByAmount('left')}
-            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
-          >
-            <ChevronLeft className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            tabIndex={0}
-            aria-label={`Desplazar ${title} a la derecha`}
-            onClick={() => scrollByAmount('right')}
-            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
-          >
-            <ChevronRight className="w-5 h-5" />
-          </button>
-        </div>
+        {!isAndroidTvDevice() && (
+          <div className="hidden md:flex items-center gap-2">
+            <button
+              type="button"
+              tabIndex={0}
+              aria-label={`Desplazar ${title} a la izquierda`}
+              onClick={() => scrollByAmount('left')}
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={0}
+              aria-label={`Desplazar ${title} a la derecha`}
+              onClick={() => scrollByAmount('right')}
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          </div>
+        )}
       </div>
 
       <div

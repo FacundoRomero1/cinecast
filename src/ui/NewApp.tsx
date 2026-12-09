@@ -40,6 +40,7 @@ import { getProfileStorageScope } from '../license/profileScope';
 import { CatalogProviderError, localCatalogProvider } from '../providers/localCatalogProvider';
 import type { CardItem, CatalogSortOption, GenreCountItem, HomeRow } from '../providers/types';
 import { isAndroidTvDevice } from '../services/apiOrigin';
+import { authService } from '../services/authService';
 import { deviceSync } from '../services/deviceSync';
 import { diagnosticService } from '../services/diagnosticService';
 import { watchHistoryService } from '../services/watchHistoryService';
@@ -1483,6 +1484,25 @@ const TitleDetailRouteView: React.FC = () => {
     );
   }
 
+  if (!media) {
+    return (
+      <div className="p-8 sm:p-12 max-w-lg mx-auto text-center space-y-4">
+        <h2 className="text-lg font-extrabold text-white">No se pudo cargar este título</h2>
+        <p className="text-xs text-zinc-400">
+          Verificá tu conexión o volvé al catálogo para intentarlo de nuevo.
+        </p>
+        <button
+          type="button"
+          onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/'))}
+          className="min-h-[44px] px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold inline-flex items-center gap-2 transition"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Volver</span>
+        </button>
+      </div>
+    );
+  }
+
   return (
     <DetailModal
       media={media}
@@ -1686,11 +1706,21 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
   const [isSavingTmdbKey, setIsSavingTmdbKey] = useState<boolean>(false);
   const [compatMode, setCompatMode] = useState<boolean>(false);
 
+  const isTv = isAndroidTvDevice();
+  const isElectron = typeof window !== 'undefined' && Boolean((window as any).electronAPI?.isElectron);
+  const roleLabel =
+    deviceRole === 'screen' ? 'Pantalla' : deviceRole === 'hybrid' ? 'Independiente' : 'Control remoto';
+  const qrScreenLabel =
+    connectedScreenName && connectedScreenName !== 'Sin pantalla' && connectedScreenName !== 'Ninguna'
+      ? connectedScreenName
+      : deviceSync.getDeviceName() || (isTv ? 'CineCast TV' : 'esta pantalla');
+
   useEffect(() => {
     const api = (window as any).electronAPI;
     if (api?.getCompatibilityMode) {
       api.getCompatibilityMode().then((res: any) => {
-        if (typeof res?.enabled === 'boolean') setCompatMode(res.enabled);
+        if (typeof res === 'boolean') setCompatMode(res);
+        else if (typeof res?.enabled === 'boolean') setCompatMode(res.enabled);
       }).catch(() => { });
     }
     if (api?.onCompatibilityModeChanged) {
@@ -1703,7 +1733,8 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
     setCompatMode(next);
     try {
       const res = await (window as any).electronAPI?.setCompatibilityMode?.(next);
-      if (typeof res?.enabled === 'boolean') setCompatMode(res.enabled);
+      if (typeof res === 'boolean') setCompatMode(res);
+      else if (typeof res?.enabled === 'boolean') setCompatMode(res.enabled);
     } catch (_) { }
   };
 
@@ -1797,7 +1828,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
         const p = typeof data.port === 'number' ? data.port : 3000;
         setLocalIp(ip);
         setPort(p);
-        const pairingUrl = `http://${ip}:${p}/?role=remote&room=${encodeURIComponent(roomId)}`;
+        const pairingUrl = `http://${ip}:${p}/?role=remote&onlyRemote=1&room=${encodeURIComponent(roomId)}`;
         QRCode.toDataURL(pairingUrl, {
           width: 180,
           margin: 1.5,
@@ -1832,24 +1863,26 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
 
       {/* Botones de configuración y gestión */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-        <button
-          type="button"
-          onClick={() => navigate('/pantallas')}
-          aria-label="Gestionar pantallas"
-          className="min-h-[64px] p-4 rounded-2xl bg-zinc-900 hover:bg-zinc-800/90 border border-zinc-800 text-left flex items-center justify-between gap-3 transition"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-red-600/20 border border-red-500/30 flex items-center justify-center text-red-400 shrink-0">
-              <Cast className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="text-sm font-bold text-white">Dispositivos y sala</div>
-              <div className="text-xs text-zinc-400">
-                Sala {roomId} • Rol: {deviceRole} ({devices.length} conectados)
+        {!isTv && (
+          <button
+            type="button"
+            onClick={() => navigate('/pantallas')}
+            aria-label="Gestionar pantallas"
+            className="min-h-[64px] p-4 rounded-2xl bg-zinc-900 hover:bg-zinc-800/90 border border-zinc-800 text-left flex items-center justify-between gap-3 transition"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-600/20 border border-red-500/30 flex items-center justify-center text-red-400 shrink-0">
+                <Cast className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-sm font-bold text-white">Dispositivos y sala</div>
+                <div className="text-xs text-zinc-400">
+                  Sala {roomId} • Modo: {roleLabel} ({devices.length} conectados)
+                </div>
               </div>
             </div>
-          </div>
-        </button>
+          </button>
+        )}
 
         <button
           type="button"
@@ -1873,7 +1906,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
         <button
           type="button"
           onClick={() => setIsGuestModalOpen(true)}
-          aria-label="Invitados"
+          aria-label="Control en Celu (QR)"
           className="min-h-[64px] p-4 rounded-2xl bg-zinc-900 hover:bg-zinc-800/90 border border-zinc-800 text-left flex items-center justify-between gap-3 transition"
         >
           <div className="flex items-center gap-3">
@@ -1881,9 +1914,9 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
               <Users className="w-5 h-5" />
             </div>
             <div>
-              <div className="text-sm font-bold text-white">Invitados</div>
+              <div className="text-sm font-bold text-white">Control desde el celular (QR)</div>
               <div className="text-xs text-zinc-400">
-                Compartir acceso QR a {connectedScreenName}
+                Compartir control remoto para {qrScreenLabel}
               </div>
             </div>
           </div>
@@ -1951,40 +1984,42 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
           />
         </div>
 
-        {/* PARTE 4 (Paso 12): Modo compatibilidad (Reproductor) */}
-        <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
-              <Sliders className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="text-sm font-bold text-white">Reproductor: Modo compatibilidad</div>
-              <div className="text-xs text-amber-300/90">
-                Desactiva el sandbox del reproductor embebido y permite contenido mixto (menor aislamiento de seguridad; aplica a los reproductores que se abran después).
+        {/* PARTE 4 (Paso 12): Modo compatibilidad (solo PC Electron) */}
+        {isElectron && (
+          <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+                <Sliders className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-sm font-bold text-white">Reproductor: Modo compatibilidad</div>
+                <div className="text-xs text-amber-300/90">
+                  Desactiva el sandbox del reproductor embebido y permite contenido mixto (menor aislamiento de seguridad; aplica a los reproductores que se abran después).
+                </div>
               </div>
             </div>
+            <Switch
+              checked={compatMode}
+              ariaLabel="Alternar Modo compatibilidad"
+              onChange={handleToggleCompatMode}
+            />
           </div>
-          <Switch
-            checked={compatMode}
-            ariaLabel="Alternar Modo compatibilidad"
-            onChange={handleToggleCompatMode}
-          />
-        </div>
+        )}
       </>)}
 
-      {/* IP y QR (/api/local-ip): útil en la app de PC (pantalla). En la web mostraría la IP interna del servidor. */}
-      {(isAdmin || Boolean((window as any).electronAPI?.isElectron)) && (
+      {/* IP y QR en red local: útil en la app de PC cuando se detectó una IP LAN válida */}
+      {isElectron && localIp && localIp !== '127.0.0.1' && (
         <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="space-y-1.5 text-center sm:text-left">
             <div className="inline-flex items-center gap-2 text-xs font-bold text-emerald-400">
               <Wifi className="w-4 h-4" />
-              <span>Red Local WiFi (/api/local-ip)</span>
+              <span>Control remoto en tu WiFi</span>
             </div>
             <div className="font-mono text-lg font-extrabold text-white">
               http://{localIp}:{port}
             </div>
             <p className="text-xs text-zinc-400">
-              Código de sala: <strong className="text-red-400 font-mono">{roomId}</strong> — Escanea el QR con tu celular para abrir el control remoto.
+              Código de sala: <strong className="text-red-400 font-mono">{roomId}</strong> — Escaneá el QR con tu celular para abrir el control remoto.
             </p>
           </div>
           {qrDataUrl && (
@@ -2078,8 +2113,10 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
         {/* Gestión de reportes de canales, películas, series y anime caídos */}
         <BrokenReportsPanel />
 
-        {/* Sección Spotify (dispositivo CineCast) */}
-        <SpotifySettingsSection isScreen={deviceRole === 'screen' || deviceRole === 'hybrid'} />
+        {/* Sección Spotify (dispositivo CineCast — solo en PC/Web, no en Android TV) */}
+        {!isTv && (
+          <SpotifySettingsSection isScreen={deviceRole === 'screen' || deviceRole === 'hybrid'} />
+        )}
 
         {/* Diagnóstico de conexión */}
         <ConnectionDiagnosticSection />
@@ -2179,33 +2216,40 @@ const SpotifyView: React.FC = () => {
     triggerNotification,
   } = useAppRuntime();
 
-  const [activeTab, setActiveTab] = useState<'device' | 'webplayer'>('device');
+  const isAdmin = useSyncExternalStore(subscribeLicenseStatus, isAdminUser);
+  const canUseConnect = isAdmin || Boolean(authService.getSpotifyClientId());
+  // Por defecto abrir Web Player Oficial en PC (funciona directo con la cuenta del usuario sin requerir Client ID de admin)
+  const [activeTab, setActiveTab] = useState<'device' | 'webplayer'>(() =>
+    canUseConnect && !window.electronAPI?.isElectron ? 'device' : 'webplayer'
+  );
 
   return (
     <div className="w-full flex flex-col h-full">
-      {/* Selector de modo: Dispositivo CineCast vs Web Player */}
-      <div className="flex items-center justify-center gap-2 p-2 bg-zinc-950/80 border-b border-zinc-800">
-        <button
-          type="button"
-          onClick={() => setActiveTab('device')}
-          className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${activeTab === 'device'
-              ? 'bg-emerald-600 text-white shadow'
-              : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-        >
-          <span>Spotify Connect</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('webplayer')}
-          className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${activeTab === 'webplayer'
-              ? 'bg-emerald-600 text-white shadow'
-              : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-        >
-          <span>Web Player Oficial</span>
-        </button>
-      </div>
+      {/* Selector de modo: solo mostrar Spotify Connect si hay Client ID o es administrador */}
+      {canUseConnect && (
+        <div className="flex items-center justify-center gap-2 p-2 bg-zinc-950/80 border-b border-zinc-800">
+          <button
+            type="button"
+            onClick={() => setActiveTab('webplayer')}
+            className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${activeTab === 'webplayer'
+                ? 'bg-emerald-600 text-white shadow'
+                : 'bg-zinc-900 text-zinc-400 hover:text-white'
+              }`}
+          >
+            <span>Web Player Oficial</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('device')}
+            className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${activeTab === 'device'
+                ? 'bg-emerald-600 text-white shadow'
+                : 'bg-zinc-900 text-zinc-400 hover:text-white'
+              }`}
+          >
+            <span>Spotify Connect</span>
+          </button>
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto">
         {activeTab === 'device' ? (
@@ -2479,11 +2523,25 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
   // Manejar botón físico / gesto Atrás en Android APK sin cerrar la app inesperadamente
   useEffect(() => {
     (window as any).__cinecastHandleBack = (): boolean => {
+      if (isAudioModalOpen) {
+        setIsAudioModalOpen(false);
+        return true;
+      }
+      if (isGuestModalOpen) {
+        setIsGuestModalOpen(false);
+        return true;
+      }
       if (playerDetailMedia) {
         setPlayerDetailMedia(null);
         return true;
       }
       if (isPlayingLocally && activeMedia) {
+        // Primero dejar que VideoPlayer cierre paneles abiertos (rueda de ajustes, canales en vivo, etc.)
+        if (typeof (window as any).__cinecastPlayerHandleBack === 'function') {
+          try {
+            if ((window as any).__cinecastPlayerHandleBack()) return true;
+          } catch (_) { }
+        }
         setPlayerDetailMedia(null);
         setIsPlayingLocally(false);
         setIsScreenInStandby(false);
@@ -2494,14 +2552,6 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
       }
       if (isRemoteSheetOpen) {
         setIsRemoteSheetOpen(false);
-        return true;
-      }
-      if (isAudioModalOpen) {
-        setIsAudioModalOpen(false);
-        return true;
-      }
-      if (isGuestModalOpen) {
-        setIsGuestModalOpen(false);
         return true;
       }
       if (location.pathname !== '/') {
@@ -2652,18 +2702,20 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
               }}
             />
           </Suspense>
-          <div className="absolute top-4 right-4 z-50 flex items-center gap-2">
-            <button
-              onClick={() => {
-                setDeviceRole('remote');
-                deviceSync.setDeviceType('remote');
-              }}
-              className="px-3 py-1.5 rounded-full bg-zinc-900/80 hover:bg-zinc-800 text-zinc-300 text-xs font-semibold border border-zinc-700/60 backdrop-blur-md flex items-center gap-1.5 transition"
-            >
-              <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
-              Cambiar a Modo Celular
-            </button>
-          </div>
+          {!isAndroidTvDevice() && !(typeof window !== 'undefined' && Boolean((window as any).electronAPI?.isElectron)) && (
+            <div className="absolute top-4 right-4 z-50 flex items-center gap-2">
+              <button
+                onClick={() => {
+                  setDeviceRole('remote');
+                  deviceSync.setDeviceType('remote');
+                }}
+                className="px-3 py-1.5 rounded-full bg-zinc-900/80 hover:bg-zinc-800 text-zinc-300 text-xs font-semibold border border-zinc-700/60 backdrop-blur-md flex items-center gap-1.5 transition"
+              >
+                <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
+                Cambiar a Modo Celular
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <>

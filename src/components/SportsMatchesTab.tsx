@@ -450,8 +450,13 @@ export const SportsMatchesTab: React.FC<SportsMatchesTabProps> = ({
     }
   };
 
+  const isDedicatedScreen =
+    (typeof window !== 'undefined' && Boolean((window as any).electronAPI?.isElectron)) ||
+    /CineCastTV|Android TV|GoogleTV|Leanback/i.test(typeof navigator !== 'undefined' ? navigator.userAgent : '') ||
+    (typeof window !== 'undefined' && (window as any).__cinecastTvMode === true);
+
   return (
-    <div className="pt-24 px-4 sm:px-10 max-w-7xl mx-auto pb-16">
+    <div className="pt-2 px-1 sm:px-2 max-w-7xl mx-auto pb-12">
       {/* Encabezado Principal */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
         <div>
@@ -469,9 +474,9 @@ export const SportsMatchesTab: React.FC<SportsMatchesTabProps> = ({
           </p>
         </div>
 
-        {/* Selector de Modo: En Vivo vs Repeticiones + Destino de reproducción */}
+        {/* Selector de Modo: En Vivo vs Repeticiones + Destino de reproducción (solo celular) */}
         <div className="flex flex-wrap items-center gap-2">
-          {onTogglePlayTarget && (
+          {onTogglePlayTarget && !isDedicatedScreen && (
             <button
               type="button"
               onClick={onTogglePlayTarget}
