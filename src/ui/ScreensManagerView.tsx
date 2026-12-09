@@ -346,8 +346,14 @@ export const ScreensManagerView: React.FC = () => {
         <div className="flex items-center gap-3">
           <button
             type="button"
-            onClick={() => navigate('/control')}
-            aria-label="Volver al control remoto"
+            onClick={() => {
+              if (window.history.length > 1) {
+                navigate(-1);
+              } else {
+                navigate('/');
+              }
+            }}
+            aria-label="Volver"
             className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 flex items-center justify-center transition"
           >
             <ArrowLeft className="w-5 h-5" />

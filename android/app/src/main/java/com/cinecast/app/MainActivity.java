@@ -1,6 +1,7 @@
 package com.cinecast.app;
 
 import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
@@ -23,6 +24,7 @@ import java.util.List;
 
 public class MainActivity extends BridgeActivity {
     private boolean isLandscapeLocked = false;
+    private boolean webViewConfigured = false;
     private static final List<String> AD_HOST_KEYWORDS = Arrays.asList(
         "quickcore.fun", "sapphirebet", "doubleclick.net", "googlesyndication",
         "imasdk.googleapis.com", "adservice.google", "adsterra", "exoclick",
@@ -48,8 +50,11 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Registrar plugin nativo ANTES de super.onCreate() para que esté disponible desde la primera carga del WebView
+        registerPlugin(CineCastPlayerPlugin.class);
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        configureWebViewOnce();
 
         // Interceptar botón físico / gesto Atrás de Android para navegar dentro de CineCast en vez de cerrar la app
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -74,7 +79,13 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onStart() {
         super.onStart();
+        configureWebViewOnce();
+    }
+
+    private void configureWebViewOnce() {
+        if (webViewConfigured) return;
         if (this.bridge != null && this.bridge.getWebView() != null) {
+            webViewConfigured = true;
             WebView wv = this.bridge.getWebView();
             WebSettings settings = wv.getSettings();
             settings.setMediaPlaybackRequiresUserGesture(false);
@@ -148,6 +159,13 @@ public class MainActivity extends BridgeActivity {
 
     private void setImmersiveMode(boolean enable) {
         runOnUiThread(() -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                lp.layoutInDisplayCutoutMode = enable
+                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+                getWindow().setAttributes(lp);
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 WindowInsetsController controller = getWindow().getInsetsController();
                 if (controller != null) {
@@ -178,39 +196,68 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    public boolean isCurrentlyLandscape() {
+        return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+    }
+
+    public void enterPlayerLandscapeNative() {
+        if (BuildConfig.IS_TV) return;
+        runOnUiThread(() -> {
+            isLandscapeLocked = true;
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            setImmersiveMode(true);
+        });
+    }
+
+    public void enterPlayerPortraitNative() {
+        if (BuildConfig.IS_TV) return;
+        runOnUiThread(() -> {
+            isLandscapeLocked = false;
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+            setImmersiveMode(false);
+        });
+    }
+
+    public void exitPlayerFullscreenNative() {
+        if (BuildConfig.IS_TV) return;
+        runOnUiThread(() -> {
+            isLandscapeLocked = false;
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            setImmersiveMode(false);
+        });
+    }
+
+    public boolean toggleOrientationNative() {
+        if (BuildConfig.IS_TV) return true;
+        boolean currentlyLandscape = isLandscapeLocked || isCurrentlyLandscape();
+        if (currentlyLandscape) {
+            enterPlayerPortraitNative();
+            return false;
+        } else {
+            enterPlayerLandscapeNative();
+            return true;
+        }
+    }
+
     private class AndroidBridge {
         @JavascriptInterface
         public void enterPlayerLandscape() {
-            if (BuildConfig.IS_TV) return;
-            runOnUiThread(() -> {
-                isLandscapeLocked = true;
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-                setImmersiveMode(true);
-            });
+            enterPlayerLandscapeNative();
+        }
+
+        @JavascriptInterface
+        public void enterPlayerPortrait() {
+            enterPlayerPortraitNative();
         }
 
         @JavascriptInterface
         public void exitPlayerFullscreen() {
-            if (BuildConfig.IS_TV) return;
-            runOnUiThread(() -> {
-                isLandscapeLocked = false;
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-                setImmersiveMode(false);
-            });
+            exitPlayerFullscreenNative();
         }
 
         @JavascriptInterface
         public void toggleOrientation() {
-            if (BuildConfig.IS_TV) return;
-            runOnUiThread(() -> {
-                if (isLandscapeLocked) {
-                    isLandscapeLocked = false;
-                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
-                } else {
-                    isLandscapeLocked = true;
-                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-                }
-            });
+            toggleOrientationNative();
         }
 
         @JavascriptInterface

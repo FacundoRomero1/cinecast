@@ -319,70 +319,79 @@ const HomeView: React.FC<HomeViewProps> = ({
         />
       )}
 
-      {/* Accesos rápidos en Inicio solo en celular (<768 px) */}
-      <div className="px-4 md:hidden py-1">
-        <div
-          aria-label="Accesos rápidos de inicio"
-          className="p-1.5 rounded-2xl bg-zinc-900/90 border border-zinc-800 grid grid-cols-3 gap-2 shadow"
-        >
-          <button
-            type="button"
-            aria-label="Abrir YouTube en TV"
-            onClick={() => {
-              const isConnected = Boolean(
-                connectedScreenName &&
-                connectedScreenName.trim() !== '' &&
-                connectedScreenName !== 'Sin pantalla' &&
-                connectedScreenName !== 'Ninguna'
-              );
-              if (!isConnected) {
-                navigate('/pantallas');
-                return;
-              }
-              sendRemoteCommand({ action: 'switchHub', payload: { hub: 'youtube' } });
-            }}
-            className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 transition border border-zinc-700/80 shadow"
-          >
-            <Youtube className="w-4 h-4 text-red-500 shrink-0" />
-            <span>YouTube</span>
-          </button>
+      {/* Accesos rápidos en Inicio solo en celular (<768 px):
+          YouTube/Spotify son controles para TV/PC, así que solo se muestran si hay una pantalla vinculada */}
+      {(() => {
+        const isScreenConnected = Boolean(
+          connectedScreenName &&
+          connectedScreenName.trim() !== '' &&
+          connectedScreenName !== 'Sin pantalla' &&
+          connectedScreenName !== 'Ninguna'
+        );
+        return (
+          <div className="px-4 md:hidden py-1">
+            <div
+              aria-label="Accesos rápidos de inicio"
+              className={`p-1.5 rounded-2xl bg-zinc-900/90 border border-zinc-800 grid ${isScreenConnected ? 'grid-cols-3' : 'grid-cols-2'} gap-2 shadow`}
+            >
+              {isScreenConnected && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Abrir YouTube en TV"
+                    onClick={() => {
+                      sendRemoteCommand({ action: 'switchHub', payload: { hub: 'youtube' } });
+                    }}
+                    className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 transition border border-zinc-700/80 shadow"
+                  >
+                    <Youtube className="w-4 h-4 text-red-500 shrink-0" />
+                    <span>YouTube</span>
+                  </button>
 
-          <button
-            type="button"
-            aria-label="Abrir Spotify en TV"
-            onClick={() => {
-              const isConnected = Boolean(
-                connectedScreenName &&
-                connectedScreenName.trim() !== '' &&
-                connectedScreenName !== 'Sin pantalla' &&
-                connectedScreenName !== 'Ninguna'
-              );
-              if (!isConnected) {
-                navigate('/pantallas');
-                return;
-              }
-              sendRemoteCommand({ action: 'switchHub', payload: { hub: 'spotify' } });
-            }}
-            className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 transition border border-zinc-700/80 shadow"
-          >
-            <Music className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>Spotify</span>
-          </button>
+                  <button
+                    type="button"
+                    aria-label="Abrir Spotify en TV"
+                    onClick={() => {
+                      sendRemoteCommand({ action: 'switchHub', payload: { hub: 'spotify' } });
+                    }}
+                    className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 transition border border-zinc-700/80 shadow"
+                  >
+                    <Music className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>Spotify</span>
+                  </button>
+                </>
+              )}
 
-          <button
-            type="button"
-            aria-label="Abrir Deportes"
-            onClick={() => {
-              // Navegar a Deportes en este dispositivo sin cortar lo que se reproduce en la TV/PC
-              navigate('/deportes');
-            }}
-            className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 transition border border-zinc-700/80 shadow"
-          >
-            <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>Deportes</span>
-          </button>
-        </div>
-      </div>
+              <button
+                type="button"
+                aria-label="Abrir Deportes"
+                onClick={() => {
+                  // Navegar a Deportes en este dispositivo sin cortar lo que se reproduce en la TV/PC
+                  navigate('/deportes');
+                }}
+                className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 transition border border-zinc-700/80 shadow"
+              >
+                <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>Deportes</span>
+              </button>
+
+              {!isScreenConnected && (
+                <button
+                  type="button"
+                  aria-label="Abrir Canales en vivo"
+                  onClick={() => {
+                    navigate('/canales');
+                  }}
+                  className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 transition border border-zinc-700/80 shadow"
+                >
+                  <Tv className="w-4 h-4 text-red-400 shrink-0" />
+                  <span>TV en vivo</span>
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       <Virtuoso
         useWindowScroll
@@ -1556,6 +1565,47 @@ const ControlView: React.FC = () => {
     setIsAudioModalOpen,
     setIsGuestModalOpen,
   } = useAppRuntime();
+
+  const hasConnectedScreen = Boolean(
+    connectedScreenName &&
+    connectedScreenName.trim() !== '' &&
+    connectedScreenName !== 'Sin pantalla' &&
+    connectedScreenName !== 'Ninguna'
+  );
+
+  if (!hasConnectedScreen) {
+    return (
+      <div className="p-4 sm:p-6 pb-40 max-w-xl mx-auto">
+        <div className="mt-6 rounded-3xl bg-zinc-900/90 border border-zinc-800 p-6 sm:p-8 flex flex-col items-center text-center space-y-4 shadow-xl">
+          <div className="w-14 h-14 rounded-2xl bg-zinc-950 border border-zinc-800 flex items-center justify-center text-zinc-400">
+            <Tv className="w-7 h-7" />
+          </div>
+          <div className="space-y-1.5 max-w-xs">
+            <h1 className="text-lg font-extrabold text-white">Sin pantalla conectada</h1>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              El control remoto solo se usa cuando vinculás una TV o PC. Si mirás desde este dispositivo, volvé a Inicio para reproducir directo acá.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2.5 justify-center pt-1">
+            <button
+              type="button"
+              onClick={() => navigate('/pantallas')}
+              className="min-h-[44px] px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold shadow"
+            >
+              Vincular TV / PC
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="min-h-[44px] px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-bold"
+            >
+              Ir a Inicio
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="p-2 sm:p-6 pb-40 max-w-xl mx-auto">

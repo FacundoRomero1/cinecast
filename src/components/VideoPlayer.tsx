@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ResumeController, type ResumeState } from '../app/resumeController';
+import { isAndroidTvDevice, isCapacitorNative } from '../services/apiOrigin';
 import { globalAudioEngine } from '../services/audioEngine';
 import { audioPrefs, normalizeVolume01 } from '../services/audioPrefs';
 import { diagnosticService } from '../services/diagnosticService';
@@ -608,20 +609,115 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
   }, [setTopBarHiddenPersisted, onClose, isEpisodic, isDetailOpen]);
 
-  // En APK Android móvil: entrar automáticamente en horizontal inmersivo al abrir el reproductor y restaurar al salir
+  // Detección reactiva de orientación/viewport y puente nativo de rotación para APK Android móvil
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    h: typeof window !== 'undefined' ? window.innerHeight : 720,
+  }));
+
   useEffect(() => {
-    const androidBridge = (window as any).CineCastAndroid;
-    if (androidBridge && typeof androidBridge.enterPlayerLandscape === 'function') {
-      try {
-        androidBridge.enterPlayerLandscape();
-      } catch (_) { }
-      return () => {
-        try {
-          androidBridge.exitPlayerFullscreen?.();
-        } catch (_) { }
-      };
-    }
+    if (typeof window === 'undefined') return;
+    const syncViewport = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      setViewport((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', syncViewport);
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', syncViewport);
+    };
   }, []);
+
+  const isPortraitPhone = !isAndroidTvDevice() && viewport.w < 768 && viewport.h > viewport.w;
+  const isLandscapePhone =
+    !isAndroidTvDevice() && (isCapacitorNative() || viewport.h < 540) && viewport.w > viewport.h;
+
+  const callNativePlayer = useCallback(
+    async (method: 'enterLandscape' | 'enterPortrait' | 'exitFullscreen' | 'toggleOrientation'): Promise<{ handled: boolean; landscape?: boolean }> => {
+      if (typeof window === 'undefined' || isAndroidTvDevice()) return { handled: false };
+      const cap = (window as any).Capacitor;
+      const plugin = cap?.Plugins?.CineCastPlayer;
+      if (plugin && typeof plugin[method] === 'function') {
+        try {
+          const res = await plugin[method]();
+          if (res && res.ok !== false) {
+            return { handled: true, landscape: Boolean(res.landscape) };
+          }
+        } catch (_) { }
+      }
+      if (cap && typeof cap.nativePromise === 'function' && cap.isNativePlatform?.()) {
+        try {
+          const res = await cap.nativePromise('CineCastPlayer', method, {});
+          if (res && res.ok !== false) {
+            return { handled: true, landscape: Boolean(res.landscape) };
+          }
+        } catch (_) { }
+      }
+      const androidBridge = (window as any).CineCastAndroid;
+      if (androidBridge) {
+        try {
+          if (method === 'enterLandscape' && typeof androidBridge.enterPlayerLandscape === 'function') {
+            androidBridge.enterPlayerLandscape();
+            return { handled: true, landscape: true };
+          }
+          if (method === 'enterPortrait' && typeof androidBridge.enterPlayerPortrait === 'function') {
+            androidBridge.enterPlayerPortrait();
+            return { handled: true, landscape: false };
+          }
+          if (method === 'exitFullscreen' && typeof androidBridge.exitPlayerFullscreen === 'function') {
+            androidBridge.exitPlayerFullscreen();
+            return { handled: true, landscape: false };
+          }
+          if (method === 'toggleOrientation' && typeof androidBridge.toggleOrientation === 'function') {
+            androidBridge.toggleOrientation();
+            return { handled: true };
+          }
+        } catch (_) { }
+      }
+      return { handled: false };
+    },
+    []
+  );
+
+  const hasNativeOrientationControl =
+    typeof window !== 'undefined' &&
+    !isAndroidTvDevice() &&
+    Boolean(
+      (window as any).Capacitor?.Plugins?.CineCastPlayer ||
+      (window as any).Capacitor?.isNativePlatform?.() ||
+      (window as any).CineCastAndroid?.toggleOrientation ||
+      (window as any).CineCastAndroid?.enterPlayerLandscape
+    );
+
+  // Sincronizar estado isFullscreen con la orientación real en móvil y con document.fullscreenElement en web
+  useEffect(() => {
+    if (hasNativeOrientationControl) {
+      setIsFullscreen(isLandscapePhone);
+    }
+  }, [hasNativeOrientationControl, isLandscapePhone]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onFsChange = () => {
+      if (!hasNativeOrientationControl && !window.electronAPI?.toggleFullscreen) {
+        setIsFullscreen(Boolean(document.fullscreenElement));
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, [hasNativeOrientationControl]);
+
+  // Al cerrar/desmontar el reproductor, restaurar siempre orientación libre y barras del sistema
+  useEffect(() => {
+    return () => {
+      void callNativePlayer('exitFullscreen');
+      try {
+        (screen.orientation as any)?.unlock?.();
+      } catch (_) { }
+    };
+  }, [callNativePlayer]);
 
   // Tarea A: Extracción robusta de TMDB ID que soporta tmdb-series-1418_s1_e15, slugs y números
   const tmdbIdToUse = useMemo(() => {
@@ -3926,13 +4022,57 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (next) setShowControls(false);
       return;
     }
+
+    // En APK Android móvil: rotar nativamente a horizontal inmersivo <-> vertical
+    if (hasNativeOrientationControl) {
+      const goingLandscape = !(isFullscreen || isLandscapePhone);
+      const res = await callNativePlayer(goingLandscape ? 'enterLandscape' : 'enterPortrait');
+      if (res.handled) {
+        const nextFs = typeof res.landscape === 'boolean' ? res.landscape : goingLandscape;
+        setIsFullscreen(nextFs);
+        if (nextFs) setShowControls(false);
+        return;
+      }
+    }
+
     if (!containerRef.current) return;
-    if (!document.fullscreenElement) {
-      containerRef.current.requestFullscreen().catch(console.error);
-      setIsFullscreen(true);
-      setShowControls(false);
+    const isCurrentlyFs = Boolean(document.fullscreenElement || (document as any).webkitFullscreenElement);
+    if (!isCurrentlyFs) {
+      let entered = false;
+      try {
+        if (typeof containerRef.current.requestFullscreen === 'function') {
+          await containerRef.current.requestFullscreen();
+          entered = true;
+        } else if (typeof (containerRef.current as any).webkitRequestFullscreen === 'function') {
+          await (containerRef.current as any).webkitRequestFullscreen();
+          entered = true;
+        } else if (videoRef.current && typeof (videoRef.current as any).webkitEnterFullscreen === 'function') {
+          (videoRef.current as any).webkitEnterFullscreen();
+          entered = true;
+        }
+      } catch (_) { }
+
+      // En navegadores móviles (Chrome/PWA): intentar bloquear orientación horizontal
+      try {
+        await (screen.orientation as any)?.lock?.('landscape');
+        entered = true;
+      } catch (_) { }
+
+      if (entered) {
+        setIsFullscreen(true);
+        setShowControls(false);
+      }
     } else {
-      document.exitFullscreen().catch(console.error);
+      try {
+        if (typeof document.exitFullscreen === 'function') {
+          await document.exitFullscreen();
+        } else if (typeof (document as any).webkitExitFullscreen === 'function') {
+          await (document as any).webkitExitFullscreen();
+        }
+      } catch (_) { }
+      try {
+        (screen.orientation as any)?.unlock?.();
+      } catch (_) { }
       setIsFullscreen(false);
     }
   };
@@ -5006,19 +5146,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           isPointerOverPanelRef.current = false;
           setIsPointerOverPanel(false);
         }}
-        className={`absolute inset-x-0 top-0 z-40 transition-all duration-300 px-3 sm:px-5 py-2.5 bg-gradient-to-b from-black/90 via-black/60 to-transparent ${isTopBarHidden
+        style={
+          isPortraitPhone
+            ? {
+              paddingTop: 'max(3rem, calc(env(safe-area-inset-top, 0px) + 0.75rem))',
+              paddingLeft: 'max(0.75rem, env(safe-area-inset-left, 0px))',
+              paddingRight: 'max(0.75rem, env(safe-area-inset-right, 0px))',
+            }
+            : isLandscapePhone
+              ? {
+                paddingTop: 'max(0.75rem, env(safe-area-inset-top, 0px))',
+                paddingLeft: 'max(1.25rem, env(safe-area-inset-left, 0px))',
+                paddingRight: 'max(1.25rem, env(safe-area-inset-right, 0px))',
+              }
+              : undefined
+        }
+        className={`absolute inset-x-0 top-0 z-40 transition-all duration-300 px-3 sm:px-5 py-2.5 bg-gradient-to-b from-black/95 via-black/70 to-transparent ${isTopBarHidden
           ? 'opacity-0 pointer-events-none -translate-y-4'
           : (showControls || showSettingsMenu)
             ? 'opacity-100 pointer-events-auto translate-y-0'
             : 'opacity-0 pointer-events-none -translate-y-2'
           }`}
       >
-        <div className="flex items-center justify-between gap-2 min-h-[40px] pointer-events-auto">
+        <div className="flex items-center justify-between gap-2 min-h-[44px] pointer-events-auto">
           {/* Lado Izquierdo: Volver + Título + Capítulos */}
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
               onClick={onClose}
-              className="p-2 rounded-full bg-zinc-900/90 hover:bg-zinc-800 text-white transition border border-zinc-700/60 shrink-0"
+              className="min-w-[42px] min-h-[42px] p-2.5 rounded-full bg-zinc-900/90 hover:bg-zinc-800 active:scale-95 text-white transition border border-zinc-700/60 shrink-0 flex items-center justify-center"
               title={isLiveTv ? 'Volver a la grilla' : 'Volver atrás'}
               aria-label="Cerrar Reproductor"
               data-testid="close-player"
@@ -5148,7 +5303,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               type="button"
               data-testid="player-settings-btn"
               onClick={() => setShowSettingsMenu((prev) => !prev)}
-              className={`p-2 rounded-full border transition ${showSettingsMenu
+              className={`min-w-[42px] min-h-[42px] p-2.5 rounded-full border transition active:scale-95 flex items-center justify-center ${showSettingsMenu
                 ? 'bg-red-600 text-white border-red-400 shadow-lg'
                 : 'bg-zinc-900/90 hover:bg-zinc-800 text-zinc-200 hover:text-white border-zinc-700/60'
                 }`}
@@ -5159,10 +5314,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </button>
 
             <button
-              onClick={toggleFullscreen}
-              className="p-2 rounded-full bg-zinc-900/90 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-zinc-700/60 transition"
-              title="Pantalla Completa"
-              aria-label="Pantalla Completa"
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              className="min-w-[42px] min-h-[42px] p-2.5 rounded-full bg-zinc-900/90 hover:bg-zinc-800 active:scale-95 text-zinc-200 hover:text-white border border-zinc-700/60 transition flex items-center justify-center"
+              title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla Completa'}
+              aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla Completa'}
             >
               {isFullscreen ? <Minimize className="w-4 h-4 sm:w-5 sm:h-5" /> : <Maximize className="w-4 h-4 sm:w-5 sm:h-5" />}
             </button>
@@ -5181,7 +5337,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             role="dialog"
             data-testid="player-settings-panel"
             onClick={(e) => e.stopPropagation()}
-            className="absolute top-16 right-3 sm:right-5 w-72 sm:w-80 max-h-[75vh] overflow-y-auto rounded-2xl bg-zinc-950/95 border border-zinc-700/80 shadow-2xl p-3.5 space-y-3.5 text-white pointer-events-auto"
+            className={`absolute ${isPortraitPhone ? 'top-28' : 'top-16'} right-3 sm:right-5 w-72 sm:w-80 max-h-[75vh] overflow-y-auto rounded-2xl bg-zinc-950/95 border border-zinc-700/80 shadow-2xl p-3.5 space-y-3.5 text-white pointer-events-auto`}
           >
             <div className="flex items-center justify-between pb-2 border-b border-zinc-800">
               <div className="flex items-center gap-2">
@@ -5338,17 +5494,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               )}
 
               {/* Rotar pantalla (Android APK) */}
-              {typeof window !== 'undefined' && Boolean((window as any).CineCastAndroid?.toggleOrientation) && (
+              {hasNativeOrientationControl && (
                 <button
                   type="button"
                   onClick={() => {
-                    try { (window as any).CineCastAndroid.toggleOrientation(); } catch (_) { }
+                    void toggleFullscreen();
                     setShowSettingsMenu(false);
                   }}
                   className="w-full px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold flex items-center gap-2 transition"
                 >
                   <span>🔄</span>
-                  <span>Rotar pantalla (Horizontal / Vertical)</span>
+                  <span>{isFullscreen ? 'Volver a vertical' : 'Pantalla completa horizontal'}</span>
                 </button>
               )}
 
@@ -5400,7 +5556,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       {/* Franja fina para iframe si no arrancó en 6 s */}
       {isIframeMode && showIframePlayBanner && !hasStartedWatchingRef.current && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 bg-zinc-950/90 border border-zinc-700/80 px-4 py-1.5 rounded-full shadow-lg flex items-center gap-2 animate-fadeIn">
+        <div className={`absolute ${isPortraitPhone ? 'top-28' : 'top-16'} left-1/2 -translate-x-1/2 z-40 bg-zinc-950/90 border border-zinc-700/80 px-4 py-1.5 rounded-full shadow-lg flex items-center gap-2 animate-fadeIn`}>
           <span className="text-xs text-zinc-300 font-medium">¿El reproductor no inició?</span>
           <button
             type="button"
@@ -5419,7 +5575,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {isLiveTv && showLiveChannelDrawer && (
         <aside
           data-testid="live-channel-switcher-panel"
-          className="fixed top-16 right-4 z-[101] w-72 sm:w-80 max-h-[70vh] rounded-2xl bg-zinc-950/95 backdrop-blur-xl border border-zinc-700/80 shadow-2xl flex flex-col overflow-hidden pointer-events-auto"
+          className={`fixed ${isPortraitPhone ? 'top-28' : 'top-16'} right-4 z-[101] w-72 sm:w-80 max-h-[70vh] rounded-2xl bg-zinc-950/95 backdrop-blur-xl border border-zinc-700/80 shadow-2xl flex flex-col overflow-hidden pointer-events-auto`}
         >
           <div className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between gap-2">
             <div className="min-w-0">
@@ -5473,7 +5629,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       )}
 
       {!isIframeMode && (
-        <div className={`absolute inset-0 z-30 flex flex-col justify-between p-6 sm:p-8 bg-gradient-to-t from-black/95 via-transparent to-transparent transition-opacity duration-300 pointer-events-none ${showControls ? 'opacity-100' : 'opacity-0'}`}>
+        <div
+          style={
+            isPortraitPhone
+              ? {
+                paddingBottom: 'max(1.75rem, calc(env(safe-area-inset-bottom, 0px) + 0.75rem))',
+              }
+              : isLandscapePhone
+                ? {
+                  paddingBottom: 'max(0.85rem, env(safe-area-inset-bottom, 0px))',
+                  paddingLeft: 'max(1.25rem, env(safe-area-inset-left, 0px))',
+                  paddingRight: 'max(1.25rem, env(safe-area-inset-right, 0px))',
+                }
+                : undefined
+          }
+          className={`absolute inset-0 z-30 flex flex-col justify-between px-3.5 pt-6 pb-6 sm:p-8 bg-gradient-to-t from-black/95 via-transparent to-transparent transition-opacity duration-300 pointer-events-none ${showControls ? 'opacity-100' : 'opacity-0'}`}
+        >
           <div className="h-16" />
           <div className="flex items-center justify-center pointer-events-none">
             {!isPlaying && !isIframeMode && (
@@ -5483,44 +5654,53 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </button>
             )}
           </div>
-          <div className="space-y-3 pointer-events-auto">
+          <div className="space-y-2.5 sm:space-y-3 pointer-events-auto">
+            <div className="flex sm:hidden items-center justify-between text-[11px] font-mono text-zinc-300 px-0.5">
+              <span>{formatTime(currentTime)}</span>
+              <span>{formatTime(duration)}</span>
+            </div>
             <div className="relative group cursor-pointer flex items-center">
               <input type="range" min="0" max={duration || 100} value={currentTime}
                 onChange={(e) => handleSeek(Number(e.target.value))}
                 className="w-full h-1.5 group-hover:h-2.5 bg-zinc-700/80 rounded-lg appearance-none cursor-pointer accent-red-600 transition-all" />
             </div>
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3 sm:gap-4">
-                <button onClick={togglePlay} className="p-2 text-white hover:text-red-500 transition">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1 sm:gap-4 min-w-0">
+                <button type="button" onClick={togglePlay} className="min-w-[40px] min-h-[40px] p-2 text-white hover:text-red-500 transition flex items-center justify-center">
                   {isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 fill-current" />}
                 </button>
-                <button onClick={() => seekRelative(-10)} className="p-2 text-zinc-300 hover:text-white transition flex items-center gap-1">
+                <button type="button" onClick={() => seekRelative(-10)} className="min-w-[40px] min-h-[40px] p-2 text-zinc-300 hover:text-white transition flex items-center justify-center gap-0.5 sm:gap-1">
                   <RotateCcw className="w-5 h-5" /><span className="text-[10px] font-mono">10</span>
                 </button>
-                <button onClick={() => seekRelative(10)} className="p-2 text-zinc-300 hover:text-white transition flex items-center gap-1">
+                <button type="button" onClick={() => seekRelative(10)} className="min-w-[40px] min-h-[40px] p-2 text-zinc-300 hover:text-white transition flex items-center justify-center gap-0.5 sm:gap-1">
                   <RotateCw className="w-5 h-5" /><span className="text-[10px] font-mono">10</span>
                 </button>
                 {isEpisodic && hasNextEpisode && onNextEpisode && (
-                  <button onClick={onNextEpisode} className="p-2 text-zinc-300 hover:text-white transition">
+                  <button type="button" onClick={onNextEpisode} className="min-w-[40px] min-h-[40px] p-2 text-zinc-300 hover:text-white transition flex items-center justify-center">
                     <ChevronRight className="w-6 h-6" />
                   </button>
                 )}
                 <div className="flex items-center gap-2">
-                  <button onClick={() => onUpdateAudio({ isMuted: !audioSettings.isMuted })} className="p-1 text-zinc-300 hover:text-white transition">
+                  <button type="button" onClick={() => onUpdateAudio({ isMuted: !audioSettings.isMuted })} className="min-w-[40px] min-h-[40px] p-2 text-zinc-300 hover:text-white transition flex items-center justify-center">
                     {audioSettings.isMuted ? <VolumeX className="w-5 h-5 text-red-500" /> : <Volume2 className="w-5 h-5" />}
                   </button>
                   <input type="range" min="0" max="100"
                     value={audioSettings.isMuted ? 0 : audioSettings.volume}
                     onChange={(e) => onUpdateAudio({ volume: Number(e.target.value), isMuted: false })}
-                    className="w-16 sm:w-24 h-1 bg-zinc-700 rounded-lg appearance-none cursor-pointer accent-red-600" />
-                  <span className="text-xs font-mono text-zinc-400 min-w-8">{audioSettings.volume}%</span>
+                    className="hidden sm:inline-block w-16 sm:w-24 h-1 bg-zinc-700 rounded-lg appearance-none cursor-pointer accent-red-600" />
+                  <span className="hidden sm:inline-block text-xs font-mono text-zinc-400 min-w-8">{audioSettings.volume}%</span>
                 </div>
-                <div className="text-xs font-mono text-zinc-400">
+                <div className="hidden sm:block text-xs font-mono text-zinc-400 whitespace-nowrap">
                   <span>{formatTime(currentTime)}</span><span className="mx-1">/</span><span>{formatTime(duration)}</span>
                 </div>
               </div>
-              <div className="flex items-center gap-3">
-                <button onClick={toggleFullscreen} className="p-2 text-zinc-300 hover:text-white transition">
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla Completa'}
+                  className="min-w-[42px] min-h-[42px] p-2 text-zinc-200 hover:text-white active:scale-95 transition flex items-center justify-center"
+                >
                   {isFullscreen ? <Minimize className="w-5 h-5" /> : <Maximize className="w-5 h-5" />}
                 </button>
               </div>
