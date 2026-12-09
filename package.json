@@ -40,7 +40,23 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/@capacitor/**/*",
+      "!node_modules/@tailwindcss/**/*",
+      "!node_modules/@vitejs/**/*",
+      "!node_modules/@rolldown/**/*",
+      "!node_modules/@types/**/*",
+      "!node_modules/@google/**/*",
+      "!node_modules/vite/**/*",
+      "!node_modules/lightningcss*/**/*",
+      "!node_modules/react/**/*",
+      "!node_modules/react-dom/**/*",
+      "!node_modules/react-router*/**/*",
+      "!node_modules/react-virtuoso/**/*",
+      "!node_modules/lucide-react/**/*",
+      "!node_modules/motion*/**/*",
+      "!node_modules/hls.js/**/*",
+      "!node_modules/idb-keyval/**/*"
     ],
     "win": {
       "icon": "electron/assets/icon.ico",
