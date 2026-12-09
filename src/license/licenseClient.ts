@@ -355,6 +355,8 @@ export function getEffectiveProfileId(): number | null {
 export interface CloudProfileSyncData {
   watchHistory: any[];
   myList: any[];
+  watchHistoryUpdatedAt?: string | null;
+  myListUpdatedAt?: string | null;
   updatedAt: string | null;
 }
 
@@ -362,13 +364,18 @@ export async function fetchCloudProfileSync(profileId: number): Promise<CloudPro
   const session = getSession();
   if (LICENSE_DISABLED || !session || !profileId) return null;
   try {
-    const data = await request<{ watchHistory?: any[]; myList?: any[]; updatedAt?: string | null }>(
-      `/profiles/${profileId}/sync`,
-      { token: session.token }
-    );
+    const data = await request<{
+      watchHistory?: any[];
+      myList?: any[];
+      watchHistoryUpdatedAt?: string | null;
+      myListUpdatedAt?: string | null;
+      updatedAt?: string | null;
+    }>(`/profiles/${profileId}/sync`, { token: session.token });
     return {
       watchHistory: Array.isArray(data.watchHistory) ? data.watchHistory : [],
       myList: Array.isArray(data.myList) ? data.myList : [],
+      watchHistoryUpdatedAt: data.watchHistoryUpdatedAt || null,
+      myListUpdatedAt: data.myListUpdatedAt || null,
       updatedAt: data.updatedAt || null,
     };
   } catch {
@@ -420,11 +427,11 @@ export async function deleteCloudWatchHistoryItem(
 export async function pushCloudMyList(
   profileId: number,
   items: any[]
-): Promise<{ items: any[]; updatedAt: string | null } | null> {
+): Promise<{ items: any[]; myListUpdatedAt: string | null; updatedAt: string | null } | null> {
   const session = getSession();
   if (LICENSE_DISABLED || !session || !profileId) return null;
   try {
-    const data = await request<{ items?: any[]; updatedAt?: string | null }>(
+    const data = await request<{ items?: any[]; myListUpdatedAt?: string | null; updatedAt?: string | null }>(
       `/profiles/${profileId}/my-list`,
       {
         method: 'POST',
@@ -432,7 +439,11 @@ export async function pushCloudMyList(
         body: JSON.stringify({ items }),
       }
     );
-    return { items: Array.isArray(data.items) ? data.items : [], updatedAt: data.updatedAt || null };
+    return {
+      items: Array.isArray(data.items) ? data.items : [],
+      myListUpdatedAt: data.myListUpdatedAt || data.updatedAt || null,
+      updatedAt: data.updatedAt || null,
+    };
   } catch {
     return null;
   }

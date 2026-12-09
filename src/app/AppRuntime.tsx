@@ -130,6 +130,7 @@ export interface AppRuntimeContextValue {
   refreshContinueWatching: () => void;
   myListIds: string[];
   myListItems: any[];
+  refreshMyList: () => Promise<void>;
   toggleMyList: (mediaId: string, snapshot?: any) => void;
 
   // Modales compartidos
@@ -386,6 +387,11 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (_) { }
   }, [isPlayingLocally, deviceRole]);
 
+  const syncMyListFnRef = useRef<() => Promise<void>>(async () => {});
+  const refreshMyList = useCallback(async () => {
+    await syncMyListFnRef.current();
+  }, []);
+
   // Sincronización de "Mi lista" con la nube del perfil (PC + Celular + TV) y /api/my-list sin duplicados
   useEffect(() => {
     let lastVisSync = 0;
@@ -414,28 +420,45 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         if (getProfileStorageScope() !== scopeBefore) return;
         if (cloud) {
           const localNow = readScopedMyList().items;
-          if (cloud.updatedAt) {
-            const prevTs = localStorage.getItem(tsKey) || '';
-            // Si la nube tiene cambios de otro dispositivo (ej. celular/PC/TV), adoptar lista deduplicada
-            if (cloud.updatedAt !== prevTs || cloud.myList.length > 0) {
-              applyMyList(cloud.myList, v2Key, v1Key);
-              try { localStorage.setItem(tsKey, cloud.updatedAt); } catch (_) {}
-              return;
-            }
-          } else if (localNow.length > 0) {
-            // Primera sincronización del perfil hacia la nube: subir Mi lista local deduplicada
-            const deduped = applyMyList(localNow, v2Key, v1Key);
-            const pushed = await pushCloudMyList(profileId, deduped);
-            if (pushed?.updatedAt) {
-              try { localStorage.setItem(tsKey, pushed.updatedAt); } catch (_) {}
+          const prevTs = localStorage.getItem(tsKey) || '';
+          const cloudMyListTs = cloud.myListUpdatedAt || (cloud.myList.length > 0 ? cloud.updatedAt : null);
+
+          if (!cloudMyListTs) {
+            // La nube aún no tiene Mi lista guardada para este perfil -> subir lista local si existe
+            if (localNow.length > 0) {
+              const deduped = applyMyList(localNow, v2Key, v1Key);
+              const pushed = await pushCloudMyList(profileId, deduped);
+              const savedTs = pushed?.myListUpdatedAt || pushed?.updatedAt;
+              if (savedTs) {
+                try { localStorage.setItem(tsKey, savedTs); } catch (_) {}
+              }
             }
             return;
+          }
+
+          if (!prevTs && localNow.length > 0) {
+            // Primera sincronización en este dispositivo con datos locales previos -> FUSIONAR sin borrar títulos de ninguno
+            const merged = applyMyList([...cloud.myList, ...localNow], v2Key, v1Key);
+            if (merged.length > cloud.myList.length) {
+              const pushed = await pushCloudMyList(profileId, merged);
+              const savedTs = pushed?.myListUpdatedAt || pushed?.updatedAt || cloudMyListTs;
+              try { localStorage.setItem(tsKey, savedTs); } catch (_) {}
+            } else {
+              try { localStorage.setItem(tsKey, cloudMyListTs); } catch (_) {}
+            }
+            return;
+          }
+
+          if (cloudMyListTs !== prevTs) {
+            // Otro dispositivo (celular/PC/TV) actualizó Mi lista -> adoptar cambios exactos
+            applyMyList(cloud.myList, v2Key, v1Key);
+            try { localStorage.setItem(tsKey, cloudMyListTs); } catch (_) {}
           }
           return;
         }
       }
 
-      // Fallback local/LAN (sin sesión o servidor de licencias sin conexión)
+      // Fallback local/LAN (sin sesión o servidor de licencias sin conexión/sin endpoint todavía)
       const qs = buildHistoryQueryParams();
       fetch(`/api/my-list${qs}`)
         .then((r) => (r.ok ? r.json() : null))
@@ -457,6 +480,8 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         .catch(() => {});
     };
 
+    syncMyListFnRef.current = syncMyListFromServer;
+
     void syncMyListFromServer();
     const unsubBackendList = subscribeBackendState((st) => {
       if (st.activeUrl || st.mode === 'same-origin') {
@@ -475,21 +500,26 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setMyListIds(next.ids);
       void syncMyListFromServer();
     };
-    const onVisible = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastVisSync > 30_000) {
+    const triggerFreshSync = () => {
+      if (Date.now() - lastVisSync > 5_000) {
         lastVisSync = Date.now();
         void syncMyListFromServer();
         void watchHistoryService.syncWithServer().then(refreshContinueWatching);
       }
     };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') triggerFreshSync();
+    };
     window.addEventListener('cinecast:profile-changed', onScopeSwitch);
     window.addEventListener('cinecast:license-logout', onScopeSwitch);
+    window.addEventListener('focus', triggerFreshSync);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       unsubBackendList();
       unsubRemoteList();
       window.removeEventListener('cinecast:profile-changed', onScopeSwitch);
       window.removeEventListener('cinecast:license-logout', onScopeSwitch);
+      window.removeEventListener('focus', triggerFreshSync);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [readScopedMyList, refreshContinueWatching]);
@@ -883,8 +913,9 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const profileId = getEffectiveProfileId();
       if (profileId) {
         void pushCloudMyList(profileId, nextItems).then((res) => {
-          if (res?.updatedAt) {
-            try { localStorage.setItem(tsKey, res.updatedAt); } catch (_) {}
+          const savedTs = res?.myListUpdatedAt || res?.updatedAt;
+          if (savedTs) {
+            try { localStorage.setItem(tsKey, savedTs); } catch (_) {}
           }
         });
       }
@@ -3013,6 +3044,7 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     refreshContinueWatching,
     myListIds,
     myListItems,
+    refreshMyList,
     toggleMyList,
     isAudioModalOpen,
     setIsAudioModalOpen,

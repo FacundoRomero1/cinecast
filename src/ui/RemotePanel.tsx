@@ -940,7 +940,7 @@ export const RemotePanel: React.FC<RemotePanelProps> = ({
           {/* 2. Fila 'Ir a' fija con accesos rápidos (altura mínima 44 px) */}
           <nav
             aria-label="Accesos rápidos Ir a"
-            className="p-1.5 rounded-2xl bg-zinc-900/90 border border-zinc-800 grid grid-cols-4 gap-1.5 shadow-md"
+            className="p-1.5 rounded-2xl bg-zinc-900/90 border border-zinc-800 grid grid-cols-2 gap-1.5 shadow-md"
           >
             <button
               type="button"
@@ -952,30 +952,6 @@ export const RemotePanel: React.FC<RemotePanelProps> = ({
             >
               <Film className="w-4 h-4" />
               <span className="text-[11px]">Inicio</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onSendCommand({ action: 'switchHub', payload: { hub: 'youtube' } })}
-              className={`min-h-[44px] px-2 py-2 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 transition ${isYouTube
-                ? 'bg-red-600 text-white shadow'
-                : 'bg-zinc-850 hover:bg-zinc-800 text-zinc-300'
-                }`}
-            >
-              <Youtube className="w-4 h-4 text-red-400" />
-              <span className="text-[11px]">YouTube</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onSendCommand({ action: 'switchHub', payload: { hub: 'spotify' } })}
-              className={`min-h-[44px] px-2 py-2 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 transition ${isSpotify
-                ? 'bg-emerald-600 text-white shadow'
-                : 'bg-zinc-850 hover:bg-zinc-800 text-zinc-300'
-                }`}
-            >
-              <Music className="w-4 h-4 text-emerald-400" />
-              <span className="text-[11px]">Spotify</span>
             </button>
 
             <button

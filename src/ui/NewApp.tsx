@@ -5,7 +5,6 @@ import {
   Cast,
   Clock,
   Layers,
-  Music,
   RefreshCw,
   Search as SearchIcon,
   Sliders,
@@ -14,7 +13,6 @@ import {
   Tv,
   Users,
   Wifi,
-  Youtube,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -33,14 +31,12 @@ import { AppRuntimeProvider, useAppRuntime, type HubType } from '../app/AppRunti
 import { toMediaItem } from '../app/toMediaItem';
 import { RemoteControlDrawer } from '../components/RemoteControlDrawer';
 import { MEDIA_CATALOG } from '../data/catalog';
-import { YOUTUBE_VIDEOS } from '../data/youtubeCatalog';
 import { AccountSettingsCard } from '../license/AccountSettingsCard';
 import { isAdminUser, subscribeLicenseStatus } from '../license/licenseClient';
 import { getProfileStorageScope } from '../license/profileScope';
 import { CatalogProviderError, localCatalogProvider } from '../providers/localCatalogProvider';
 import type { CardItem, CatalogSortOption, GenreCountItem, HomeRow } from '../providers/types';
 import { isAndroidTvDevice } from '../services/apiOrigin';
-import { authService } from '../services/authService';
 import { deviceSync } from '../services/deviceSync';
 import { diagnosticService } from '../services/diagnosticService';
 import { watchHistoryService } from '../services/watchHistoryService';
@@ -57,7 +53,6 @@ import { RemotePanel } from './RemotePanel';
 import { RemoteSheet } from './RemoteSheet';
 import { Row } from './Row';
 import { GridSkeleton, HeroSkeleton } from './Skeleton';
-import { SpotifyDevice, SpotifySettingsSection } from './SpotifyDevice';
 import { Switch } from './Switch';
 import { TitleCard } from './TitleCard';
 import { useLiteMode, type LiteModePreference } from './liteMode';
@@ -71,8 +66,6 @@ const GuestShareModal = React.lazy(() => import('../components/GuestShareModal')
 const ScreensManagerView = React.lazy(() => import('./ScreensManagerView').then((m) => ({ default: m.ScreensManagerView })));
 const SportsMatchesTab = React.lazy(() => import('../components/SportsMatchesTab').then((m) => ({ default: m.SportsMatchesTab })));
 const SportsLiveGrid = React.lazy(() => import('../components/SportsLiveGrid').then((m) => ({ default: m.SportsLiveGrid })));
-const SpotifyHub = React.lazy(() => import('../components/SpotifyHub').then((m) => ({ default: m.SpotifyHub })));
-const YouTubeHub = React.lazy(() => import('../components/YouTubeHub').then((m) => ({ default: m.YouTubeHub })));
 
 const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
 let homeRowsCache: { rows: HomeRow[]; heroSynopsis: string; ts: number; scope: string | null } | null = null;
@@ -320,79 +313,37 @@ const HomeView: React.FC<HomeViewProps> = ({
         />
       )}
 
-      {/* Accesos rápidos en Inicio solo en celular (<768 px):
-          YouTube/Spotify son controles para TV/PC, así que solo se muestran si hay una pantalla vinculada */}
-      {(() => {
-        const isScreenConnected = Boolean(
-          connectedScreenName &&
-          connectedScreenName.trim() !== '' &&
-          connectedScreenName !== 'Sin pantalla' &&
-          connectedScreenName !== 'Ninguna'
-        );
-        return (
-          <div className="px-4 md:hidden py-1">
-            <div
-              aria-label="Accesos rápidos de inicio"
-              className={`p-1.5 rounded-2xl bg-zinc-900/90 border border-zinc-800 grid ${isScreenConnected ? 'grid-cols-3' : 'grid-cols-2'} gap-2 shadow`}
-            >
-              {isScreenConnected && (
-                <>
-                  <button
-                    type="button"
-                    aria-label="Abrir YouTube en TV"
-                    onClick={() => {
-                      sendRemoteCommand({ action: 'switchHub', payload: { hub: 'youtube' } });
-                    }}
-                    className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 transition border border-zinc-700/80 shadow"
-                  >
-                    <Youtube className="w-4 h-4 text-red-500 shrink-0" />
-                    <span>YouTube</span>
-                  </button>
+      {/* Accesos rápidos en Inicio solo en celular (<768 px) */}
+      <div className="px-4 md:hidden py-1">
+        <div
+          aria-label="Accesos rápidos de inicio"
+          className="p-1.5 rounded-2xl bg-zinc-900/90 border border-zinc-800 grid grid-cols-2 gap-2 shadow"
+        >
+          <button
+            type="button"
+            aria-label="Abrir Deportes"
+            onClick={() => {
+              navigate('/deportes');
+            }}
+            className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 transition border border-zinc-700/80 shadow"
+          >
+            <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>Deportes</span>
+          </button>
 
-                  <button
-                    type="button"
-                    aria-label="Abrir Spotify en TV"
-                    onClick={() => {
-                      sendRemoteCommand({ action: 'switchHub', payload: { hub: 'spotify' } });
-                    }}
-                    className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 transition border border-zinc-700/80 shadow"
-                  >
-                    <Music className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>Spotify</span>
-                  </button>
-                </>
-              )}
-
-              <button
-                type="button"
-                aria-label="Abrir Deportes"
-                onClick={() => {
-                  // Navegar a Deportes en este dispositivo sin cortar lo que se reproduce en la TV/PC
-                  navigate('/deportes');
-                }}
-                className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 transition border border-zinc-700/80 shadow"
-              >
-                <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>Deportes</span>
-              </button>
-
-              {!isScreenConnected && (
-                <button
-                  type="button"
-                  aria-label="Abrir Canales en vivo"
-                  onClick={() => {
-                    navigate('/canales');
-                  }}
-                  className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 transition border border-zinc-700/80 shadow"
-                >
-                  <Tv className="w-4 h-4 text-red-400 shrink-0" />
-                  <span>TV en vivo</span>
-                </button>
-              )}
-            </div>
-          </div>
-        );
-      })()}
+          <button
+            type="button"
+            aria-label="Abrir Canales en vivo"
+            onClick={() => {
+              navigate('/canales');
+            }}
+            className="min-h-[44px] px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 transition border border-zinc-700/80 shadow"
+          >
+            <Tv className="w-4 h-4 text-red-400 shrink-0" />
+            <span>TV en vivo</span>
+          </button>
+        </div>
+      </div>
 
       <Virtuoso
         useWindowScroll
@@ -1109,6 +1060,7 @@ const MyListView: React.FC<MyListViewProps> = ({
   const {
     myListIds,
     myListItems,
+    refreshMyList,
     toggleMyList,
     connectedScreenName,
     triggerNotification,
@@ -1120,6 +1072,12 @@ const MyListView: React.FC<MyListViewProps> = ({
   const [items, setItems] = useState<CardItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const navigate = useNavigate();
+
+  // Al entrar a "Mi lista", sincronizar inmediatamente con la nube/servidor para traer cambios del otro dispositivo
+  useEffect(() => {
+    void refreshMyList();
+    void watchHistoryService.syncWithServer().then(refreshContinueWatching);
+  }, [refreshMyList, refreshContinueWatching]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2113,11 +2071,6 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
         {/* Gestión de reportes de canales, películas, series y anime caídos */}
         <BrokenReportsPanel />
 
-        {/* Sección Spotify (dispositivo CineCast — solo en PC/Web, no en Android TV) */}
-        {!isTv && (
-          <SpotifySettingsSection isScreen={deviceRole === 'screen' || deviceRole === 'hybrid'} />
-        )}
-
         {/* Diagnóstico de conexión */}
         <ConnectionDiagnosticSection />
 
@@ -2149,28 +2102,18 @@ const HubRouteSynchronizer: React.FC = () => {
   const pendingHubFromRouteRef = useRef<HubType | null>(null);
 
   // Cuando cambia la ruta por navegación del usuario -> actualizar activeHub
-  // Nota: /deportes y /canales mantienen activeHub === 'cinecast' para que
-  // al elegir un partido o canal en vivo, VideoPlayer se abra a pantalla completa.
   useEffect(() => {
     if (location.pathname === prevPathRef.current) return;
     prevPathRef.current = location.pathname;
 
-    let targetHub: HubType = 'cinecast';
-    if (location.pathname.startsWith('/musica')) {
-      targetHub = 'spotify';
-    } else if (location.pathname.startsWith('/youtube')) {
-      targetHub = 'youtube';
-    }
-
-    if (activeHub !== targetHub) {
-      pendingHubFromRouteRef.current = targetHub;
-      setActiveHub(targetHub);
+    if (activeHub !== 'cinecast') {
+      pendingHubFromRouteRef.current = 'cinecast';
+      setActiveHub('cinecast');
     }
   }, [location.pathname, activeHub, setActiveHub]);
 
-  // Cuando un comando remoto cambia activeHub -> navegar a /musica, /youtube, /deportes o /
+  // Cuando un comando remoto cambia activeHub -> navegar a /deportes o /
   useEffect(() => {
-    // Un cambio de hub pedido por la propia ruta no debe disparar navegacion de vuelta
     if (pendingHubFromRouteRef.current !== null) {
       if (activeHub === pendingHubFromRouteRef.current) {
         pendingHubFromRouteRef.current = null;
@@ -2181,214 +2124,17 @@ const HubRouteSynchronizer: React.FC = () => {
     if (activeHub === prevHubRef.current) return;
     prevHubRef.current = activeHub;
 
-    if (activeHub === 'spotify' && !location.pathname.startsWith('/musica')) {
-      prevPathRef.current = '/musica';
-      navigate('/musica');
-    } else if (activeHub === 'youtube' && !location.pathname.startsWith('/youtube')) {
-      prevPathRef.current = '/youtube';
-      navigate('/youtube');
-    } else if (activeHub === 'sports' && !location.pathname.startsWith('/deportes')) {
+    if (activeHub === 'sports' && !location.pathname.startsWith('/deportes')) {
       prevPathRef.current = '/deportes';
       navigate('/deportes');
-    } else if (
-      activeHub === 'cinecast' &&
-      (location.pathname.startsWith('/musica') || location.pathname.startsWith('/youtube'))
-    ) {
+    } else if (activeHub === 'spotify' || activeHub === 'youtube') {
       prevPathRef.current = '/';
+      setActiveHub('cinecast');
       navigate('/');
     }
-  }, [activeHub, location.pathname, navigate]);
+  }, [activeHub, location.pathname, navigate, setActiveHub]);
 
   return null;
-};
-
-const SpotifyView: React.FC = () => {
-  const {
-    deviceRole,
-    setDeviceRole,
-    connectedScreenName,
-    activeSpotifyTrack,
-    setActiveSpotifyTrack,
-    isSpotifyPlaying,
-    setIsSpotifyPlaying,
-    audioSettings,
-    sendRemoteCommand,
-    triggerNotification,
-  } = useAppRuntime();
-
-  const isAdmin = useSyncExternalStore(subscribeLicenseStatus, isAdminUser);
-  const canUseConnect = isAdmin || Boolean(authService.getSpotifyClientId());
-  // Por defecto abrir Web Player Oficial en PC (funciona directo con la cuenta del usuario sin requerir Client ID de admin)
-  const [activeTab, setActiveTab] = useState<'device' | 'webplayer'>(() =>
-    canUseConnect && !window.electronAPI?.isElectron ? 'device' : 'webplayer'
-  );
-
-  return (
-    <div className="w-full flex flex-col h-full">
-      {/* Selector de modo: solo mostrar Spotify Connect si hay Client ID o es administrador */}
-      {canUseConnect && (
-        <div className="flex items-center justify-center gap-2 p-2 bg-zinc-950/80 border-b border-zinc-800">
-          <button
-            type="button"
-            onClick={() => setActiveTab('webplayer')}
-            className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${activeTab === 'webplayer'
-                ? 'bg-emerald-600 text-white shadow'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-              }`}
-          >
-            <span>Web Player Oficial</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('device')}
-            className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${activeTab === 'device'
-                ? 'bg-emerald-600 text-white shadow'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-              }`}
-          >
-            <span>Spotify Connect</span>
-          </button>
-        </div>
-      )}
-
-      <div className="flex-1 overflow-y-auto">
-        {activeTab === 'device' ? (
-          <SpotifyDevice deviceName="CineCast TV" />
-        ) : (
-          <SpotifyHub
-            currentTrack={activeSpotifyTrack}
-            isPlaying={isSpotifyPlaying}
-            volume={audioSettings.volume}
-            isMuted={audioSettings.isMuted}
-            isScreenMode={deviceRole !== 'remote'}
-            onSelectTrack={(track) => {
-              setActiveSpotifyTrack(track);
-              setIsSpotifyPlaying(true);
-              if (deviceRole === 'remote') {
-                sendRemoteCommand({
-                  action: 'playSpotifyTrack',
-                  payload: { track },
-                });
-                triggerNotification(`🎵 Enviado a ${connectedScreenName}: ${track.title}`);
-              }
-            }}
-            onTogglePlay={() => {
-              setIsSpotifyPlaying((p) => !p);
-              if (deviceRole === 'remote') {
-                sendRemoteCommand({ action: isSpotifyPlaying ? 'pause' : 'play' });
-              }
-            }}
-            onNextTrack={() => {
-              if (typeof window !== 'undefined') {
-                window.dispatchEvent(
-                  new CustomEvent('cinecast:spotify-next', {
-                    detail: { origin: 'SpotifyView.onNextTrack' },
-                  })
-                );
-              }
-            }}
-            onPrevTrack={() => {
-              if (typeof window !== 'undefined') {
-                window.dispatchEvent(
-                  new CustomEvent('cinecast:spotify-prev', {
-                    detail: { origin: 'SpotifyView.onPrevTrack' },
-                  })
-                );
-              }
-            }}
-            onCastTrackToScreen={(track) => {
-              setActiveSpotifyTrack(track);
-              setIsSpotifyPlaying(true);
-              sendRemoteCommand({
-                action: 'playSpotifyTrack',
-                payload: { track },
-              });
-              triggerNotification(`🎵 Reproduciendo "${track.title}" en ${connectedScreenName}`);
-            }}
-          />
-        )}
-      </div>
-    </div>
-  );
-};
-
-const YouTubeView: React.FC = () => {
-  const {
-    deviceRole,
-    setDeviceRole,
-    connectedScreenName,
-    activeYouTubeVideo,
-    setActiveYouTubeVideo,
-    isYouTubePlaying,
-    setIsYouTubePlaying,
-    audioSettings,
-    lastRemoteCommand,
-    sendRemoteCommand,
-    triggerNotification,
-  } = useAppRuntime();
-
-  return (
-    <YouTubeHub
-      currentVideo={activeYouTubeVideo}
-      isPlaying={isYouTubePlaying}
-      volume={audioSettings.volume}
-      isMuted={audioSettings.isMuted}
-      isScreenMode={deviceRole !== 'remote'}
-      remoteCommandTrigger={lastRemoteCommand}
-      onSelectVideo={(video) => {
-        setActiveYouTubeVideo(video);
-        setIsYouTubePlaying(true);
-        if (deviceRole === 'remote') {
-          sendRemoteCommand({
-            action: 'playYouTubeVideo',
-            payload: { video },
-          });
-          triggerNotification(`▶️ Enviado a ${connectedScreenName}: ${video.title}`);
-        }
-      }}
-      onTogglePlay={() => {
-        setIsYouTubePlaying((p) => !p);
-        if (deviceRole === 'remote') {
-          sendRemoteCommand({ action: isYouTubePlaying ? 'pause' : 'play' });
-        }
-      }}
-      onNextVideo={() => {
-        const idx = YOUTUBE_VIDEOS.findIndex((v) => v.id === activeYouTubeVideo?.id);
-        const next = YOUTUBE_VIDEOS[(idx + 1) % YOUTUBE_VIDEOS.length]!;
-        setActiveYouTubeVideo(next);
-        setIsYouTubePlaying(true);
-        if (deviceRole === 'remote') {
-          sendRemoteCommand({ action: 'playYouTubeVideo', payload: { video: next } });
-        }
-      }}
-      onPrevVideo={() => {
-        const idx = YOUTUBE_VIDEOS.findIndex((v) => v.id === activeYouTubeVideo?.id);
-        const prev =
-          YOUTUBE_VIDEOS[(idx - 1 + YOUTUBE_VIDEOS.length) % YOUTUBE_VIDEOS.length]!;
-        setActiveYouTubeVideo(prev);
-        setIsYouTubePlaying(true);
-        if (deviceRole === 'remote') {
-          sendRemoteCommand({ action: 'playYouTubeVideo', payload: { video: prev } });
-        }
-      }}
-      onSeekRelative={(seconds) => {
-        sendRemoteCommand({
-          action: 'seekRelative',
-          payload: { seconds },
-        });
-      }}
-      onCastVideoToScreen={(video) => {
-        setActiveYouTubeVideo(video);
-        setIsYouTubePlaying(true);
-        sendRemoteCommand({
-          action: 'playYouTubeVideo',
-          payload: { video },
-        });
-        triggerNotification(`📺 Reproduciendo "${video.title}" en ${connectedScreenName}`);
-      }}
-      connectedScreenName={connectedScreenName}
-    />
-  );
 };
 
 interface NewAppContentProps {
@@ -3025,8 +2771,8 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
                       </div>
                     }
                   />
-                  <Route path="/musica" element={<SpotifyView />} />
-                  <Route path="/youtube" element={<YouTubeView />} />
+                  <Route path="/musica" element={<Navigate to="/" replace />} />
+                  <Route path="/youtube" element={<Navigate to="/" replace />} />
                   <Route
                     path="/ajustes"
                     element={<SettingsView onSwitchToClassic={onSwitchToClassic} />}

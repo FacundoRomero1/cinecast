@@ -459,11 +459,18 @@ export function createClientRouter() {
     try {
       const profileId = await requireOwnedProfile(req, res);
       if (!profileId) return;
-      const row = await one('SELECT watch_history, my_list, updated_at FROM profile_sync WHERE profile_id = $1', [profileId]);
+      const row = await one(
+        'SELECT watch_history, my_list, watch_history_updated_at, my_list_updated_at, updated_at FROM profile_sync WHERE profile_id = $1',
+        [profileId]
+      );
+      const watchHistory = mergeHistoryLists([], row?.watch_history || []);
+      const myList = dedupeMyList(row?.my_list || []);
       res.json({
         ok: true,
-        watchHistory: mergeHistoryLists([], row?.watch_history || []),
-        myList: dedupeMyList(row?.my_list || []),
+        watchHistory,
+        myList,
+        watchHistoryUpdatedAt: row?.watch_history_updated_at || (watchHistory.length > 0 ? row?.updated_at : null),
+        myListUpdatedAt: row?.my_list_updated_at || (myList.length > 0 ? row?.updated_at : null),
         updatedAt: row?.updated_at || null,
       });
     } catch (err) {
@@ -479,14 +486,21 @@ export function createClientRouter() {
       const row = await one('SELECT watch_history FROM profile_sync WHERE profile_id = $1', [profileId]);
       const merged = mergeHistoryLists(row?.watch_history || [], incoming);
       const saved = await one(
-        `INSERT INTO profile_sync (profile_id, watch_history, updated_at)
-              VALUES ($1, $2::jsonb, now())
+        `INSERT INTO profile_sync (profile_id, watch_history, watch_history_updated_at, updated_at)
+              VALUES ($1, $2::jsonb, now(), now())
          ON CONFLICT (profile_id)
-         DO UPDATE SET watch_history = EXCLUDED.watch_history, updated_at = now()
-         RETURNING updated_at`,
+         DO UPDATE SET watch_history = EXCLUDED.watch_history,
+                       watch_history_updated_at = now(),
+                       updated_at = now()
+         RETURNING watch_history_updated_at, updated_at`,
         [profileId, JSON.stringify(merged)]
       );
-      res.json({ ok: true, items: merged, updatedAt: saved.updated_at });
+      res.json({
+        ok: true,
+        items: merged,
+        watchHistoryUpdatedAt: saved.watch_history_updated_at,
+        updatedAt: saved.updated_at,
+      });
     } catch (err) {
       next(err);
     }
@@ -507,14 +521,21 @@ export function createClientRouter() {
           canonicalHistoryKey(it) !== targetLower
       );
       const saved = await one(
-        `INSERT INTO profile_sync (profile_id, watch_history, updated_at)
-              VALUES ($1, $2::jsonb, now())
+        `INSERT INTO profile_sync (profile_id, watch_history, watch_history_updated_at, updated_at)
+              VALUES ($1, $2::jsonb, now(), now())
          ON CONFLICT (profile_id)
-         DO UPDATE SET watch_history = EXCLUDED.watch_history, updated_at = now()
-         RETURNING updated_at`,
+         DO UPDATE SET watch_history = EXCLUDED.watch_history,
+                       watch_history_updated_at = now(),
+                       updated_at = now()
+         RETURNING watch_history_updated_at, updated_at`,
         [profileId, JSON.stringify(filtered)]
       );
-      res.json({ ok: true, items: filtered, updatedAt: saved.updated_at });
+      res.json({
+        ok: true,
+        items: filtered,
+        watchHistoryUpdatedAt: saved.watch_history_updated_at,
+        updatedAt: saved.updated_at,
+      });
     } catch (err) {
       next(err);
     }
@@ -529,14 +550,21 @@ export function createClientRouter() {
       }
       const cleaned = dedupeMyList(req.body.items);
       const saved = await one(
-        `INSERT INTO profile_sync (profile_id, my_list, updated_at)
-              VALUES ($1, $2::jsonb, now())
+        `INSERT INTO profile_sync (profile_id, my_list, my_list_updated_at, updated_at)
+              VALUES ($1, $2::jsonb, now(), now())
          ON CONFLICT (profile_id)
-         DO UPDATE SET my_list = EXCLUDED.my_list, updated_at = now()
-         RETURNING updated_at`,
+         DO UPDATE SET my_list = EXCLUDED.my_list,
+                       my_list_updated_at = now(),
+                       updated_at = now()
+         RETURNING my_list_updated_at, updated_at`,
         [profileId, JSON.stringify(cleaned)]
       );
-      res.json({ ok: true, items: cleaned, updatedAt: saved.updated_at });
+      res.json({
+        ok: true,
+        items: cleaned,
+        myListUpdatedAt: saved.my_list_updated_at,
+        updatedAt: saved.updated_at,
+      });
     } catch (err) {
       next(err);
     }

@@ -1203,6 +1203,22 @@ function createWindow() {
     }
   });
 
+  // Auto-recuperación ante pantalla en blanco si Chromium mata el renderer por falta de RAM (OOM)
+  let lastCrashRecoveryAt = 0;
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    console.error('⚠️ [render-process-gone]', details);
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (details && details.reason === 'clean-exit') return;
+    const now = Date.now();
+    if (now - lastCrashRecoveryAt < 3000) return;
+    lastCrashRecoveryAt = now;
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.reloadIgnoringCache();
+      }
+    }, 500);
+  });
+
   mainWindow.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
     if (input.key === 'F11') {

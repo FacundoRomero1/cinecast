@@ -3,14 +3,12 @@ import {
   Compass,
   Gamepad2,
   Home,
-  Music,
   QrCode,
   Search,
   Settings,
   Smartphone,
   Trophy,
   Tv,
-  Youtube,
 } from 'lucide-react';
 import React, { useSyncExternalStore } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
@@ -48,8 +46,6 @@ const DESKTOP_MAIN_ITEMS: NavItemConfig[] = [
   { to: '/buscar', label: 'Buscar', icon: Search },
   { to: '/lista', label: 'Mi lista', icon: Bookmark },
   { to: '/deportes', label: 'Deportes / TV', icon: Trophy },
-  { to: '/musica', label: 'Música', icon: Music },
-  { to: '/youtube', label: 'YouTube', icon: Youtube },
 ];
 
 const MOBILE_TAB_ITEMS: NavItemConfig[] = [
@@ -79,9 +75,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const navigate = useNavigate();
   const isTv = isAndroidTvDevice();
   const isAdmin = useSyncExternalStore(subscribeLicenseStatus, isAdminUser);
-  const sidebarItems = isTv
-    ? DESKTOP_MAIN_ITEMS.filter((it) => it.to !== '/musica' && it.to !== '/youtube')
-    : DESKTOP_MAIN_ITEMS;
+  const sidebarItems = DESKTOP_MAIN_ITEMS;
   // Si en el celular está en modo "Acá" y no hay pantalla vinculada, reemplazar "Control" por "Mi lista"
   const mobileTabItems =
     !hasConnectedScreen && preferLocalPlay

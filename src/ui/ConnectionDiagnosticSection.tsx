@@ -379,11 +379,22 @@ export const ConnectionDiagnosticSection: React.FC = () => {
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Comparar por commit SHA (ej. "..._dcbcfba") para evitar falsos avisos cuando el APK y el PC
+  // se compilaron desde el mismo código con algunos minutos de diferencia.
+  const extractBuildSha = (raw: string): string => {
+    const clean = String(raw || '').trim();
+    const idx = clean.lastIndexOf('_');
+    if (idx !== -1 && clean.length - idx - 1 >= 6) {
+      return clean.slice(idx + 1).toLowerCase();
+    }
+    return clean.toLowerCase();
+  };
+
   const versionsDiffer =
     serverBuildId !== 'cargando...' &&
     serverBuildId !== 'desconocido' &&
     clientBuildId !== 'desconocido' &&
-    clientBuildId !== serverBuildId;
+    extractBuildSha(clientBuildId) !== extractBuildSha(serverBuildId);
 
   return (
     <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4 text-xs">
