@@ -1544,6 +1544,16 @@ function createPlayerWindow(url) {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    destroyGhostWindow();
+    // Cerrar cualquier ventana secundaria abierta para que el proceso principal no quede colgado en segundo plano
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        try { win.destroy(); } catch (_) {}
+      }
+    }
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
   });
 }
 
@@ -2918,17 +2928,45 @@ app.whenReady().then(async () => {
   });
 });
 
+let isShuttingDown = false;
+function cleanupBeforeExit() {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  destroyGhostWindow();
+  try {
+    loadDiagnostics?.stopFramePoller?.();
+  } catch (_) {}
+  if (embeddedWss) {
+    try {
+      for (const client of embeddedWss.clients) {
+        try { client.terminate(); } catch (_) {}
+      }
+      embeddedWss.close();
+    } catch (_) {}
+    embeddedWss = null;
+  }
+  if (embeddedHttpServer) {
+    try {
+      embeddedHttpServer.closeIdleConnections?.();
+      embeddedHttpServer.closeAllConnections?.();
+      embeddedHttpServer.close();
+    } catch (_) {}
+    embeddedHttpServer = null;
+  }
+}
+
 app.on('window-all-closed', () => {
+  cleanupBeforeExit();
   if (process.platform !== 'darwin') {
     app.quit();
+    // Salvaguarda: evitar que un socket o timer colgado deje CineCast TV.exe zombi bloqueando actualizaciones
+    const t = setTimeout(() => {
+      try { app.exit(0); } catch (_) {}
+    }, 1500);
+    if (typeof t.unref === 'function') t.unref();
   }
 });
 
 app.on('before-quit', () => {
-  destroyGhostWindow();
-  if (embeddedHttpServer) {
-    try {
-      embeddedHttpServer.close();
-    } catch (_) {}
-  }
+  cleanupBeforeExit();
 });
