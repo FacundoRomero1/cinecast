@@ -1,5 +1,5 @@
 import { DeviceInfo, DeviceType, PlaybackState, RemoteCommand } from '../types';
-import { getActiveApiBase, getActiveWsUrl, isAndroidTvDevice, isCapacitorNative } from './apiOrigin';
+import { getActiveApiBase, getActiveWsUrl, isAndroidTvDevice, isCapacitorNative, subscribeBackendState } from './apiOrigin';
 
 export type CommandHandler = (command: RemoteCommand, fromDevice?: string) => void;
 export type StateSyncHandler = (state: PlaybackState, fromDevice?: string) => void;
@@ -84,7 +84,9 @@ export class DeviceSyncService {
   private commandListeners: Set<CommandHandler> = new Set();
   private stateListeners: Set<StateSyncHandler> = new Set();
   private devicesListeners: Set<DevicesUpdateHandler> = new Set();
+  private roomChangeListeners: Set<(roomId: string) => void> = new Set();
   private remoteConnectedListeners: Set<(deviceName: string) => void> = new Set();
+  private lastBackendWsUrl: string = '';
   private watchHistoryListeners: Set<(items: any[], scope?: string) => void> = new Set();
   private myListListeners: Set<(items: any[], scope?: string) => void> = new Set();
   private connectionStatusListeners: Set<(info: ConnectionStatusInfo) => void> = new Set();
@@ -182,8 +184,39 @@ export class DeviceSyncService {
     this.initBroadcastChannel();
     this.fetchLocalIp();
     this.initLifecycleListeners();
+    this.initBackendOriginSync();
     this.startStateWatchdog();
     this.startTelemetryReporting();
+  }
+
+  private initBackendOriginSync() {
+    if (typeof window === 'undefined' || !isCapacitorNative()) return;
+    subscribeBackendState((st) => {
+      const targetWs = getActiveWsUrl();
+      if (!targetWs || targetWs === this.lastBackendWsUrl) return;
+      this.lastBackendWsUrl = targetWs;
+      // Si el APK acaba de detectar/activar una PC en la red local (LAN), descubrir su sala activa
+      // y reconectar el WebSocket hacia esa PC automáticamente.
+      if (st.mode === 'lan' && st.activeUrl && this.deviceType !== 'screen') {
+        void (async () => {
+          let lanRoom = 'cine-home-1';
+          try {
+            const res = await fetch(`${st.activeUrl.replace(/\/+$/, '')}/api/health`, {
+              signal: AbortSignal.timeout(2500),
+            });
+            if (res.ok) {
+              const data = await res.json();
+              if (typeof data?.activeScreenRoomId === 'string' && data.activeScreenRoomId.trim()) {
+                lanRoom = data.activeScreenRoomId.trim();
+              }
+            }
+          } catch (_) {}
+          this.connect(lanRoom);
+        })();
+      } else if (this.ws && this.ws.url !== targetWs) {
+        this.connect();
+      }
+    });
   }
 
   private initSenderEpoch() {
@@ -752,20 +785,26 @@ export class DeviceSyncService {
 
   public connect(roomId?: string, deviceName?: string, deviceType?: DeviceType) {
     const prevRoomId = this.roomId;
+    const roomChanged = Boolean(roomId && roomId !== prevRoomId);
     if (roomId) {
       this.roomId = roomId;
-      localStorage.setItem('cinecast_room_id', roomId);
-      if (roomId !== prevRoomId) {
+      try { localStorage.setItem('cinecast_room_id', roomId); } catch (_) {}
+      if (roomChanged) {
+        this.knownDevices.clear();
+        this.notifyDevicesListeners();
         this.initBroadcastChannel();
+        this.roomChangeListeners.forEach((fn) => {
+          try { fn(roomId); } catch (_) {}
+        });
       }
     }
     if (deviceName) {
       this.deviceName = deviceName;
-      localStorage.setItem('cinecast_device_name', deviceName);
+      try { localStorage.setItem('cinecast_device_name', deviceName); } catch (_) {}
     }
     if (deviceType) {
       this.deviceType = deviceType;
-      localStorage.setItem('cinecast_device_type', deviceType);
+      try { localStorage.setItem('cinecast_device_type', deviceType); } catch (_) {}
     }
 
     if (this.isOtherTabActive) {
@@ -785,18 +824,25 @@ export class DeviceSyncService {
       host = `${ip}:${this.lanPort || 3000}`;
     }
     const wsUrl = isCapacitorNative() ? getActiveWsUrl() : `${protocol}//${host}/ws`;
+    this.lastBackendWsUrl = wsUrl;
 
     // Evitar cerrar un WebSocket que ya está conectando o abierto al mismo /ws y sala
     if (this.ws && this.ws.url === wsUrl) {
       if (this.ws.readyState === WebSocket.OPEN) {
-        if (roomId && roomId !== prevRoomId) {
+        if (roomChanged) {
           this.sendJoin();
         }
         return;
       }
-      if (this.ws.readyState === WebSocket.CONNECTING) {
+      if (this.ws.readyState === WebSocket.CONNECTING && !roomChanged) {
         return;
       }
+    }
+
+    // Si cambiamos de servidor WebSocket (ej. Nube -> PC LAN), limpiar dispositivos previos
+    if (this.ws && this.ws.url !== wsUrl) {
+      this.knownDevices.clear();
+      this.notifyDevicesListeners();
     }
 
     if (this.reconnectTimer) {
@@ -1424,6 +1470,19 @@ export class DeviceSyncService {
       this.lastSeq = msg.seq;
     }
 
+    if (msg.type === 'room_switched' && typeof msg.roomId === 'string' && msg.roomId.trim()) {
+      const nextRoom = msg.roomId.trim();
+      if (nextRoom !== this.roomId) {
+        this.roomId = nextRoom;
+        try { localStorage.setItem('cinecast_room_id', nextRoom); } catch (_) {}
+        this.initBroadcastChannel();
+        this.roomChangeListeners.forEach((fn) => {
+          try { fn(nextRoom); } catch (_) {}
+        });
+      }
+      return;
+    }
+
     if (msg.type === 'replaced') {
       this.enterOtherTabState(msg.reason || 'otra-conexion');
       return;
@@ -1885,6 +1944,13 @@ export class DeviceSyncService {
     this.devicesListeners.add(handler);
     return () => {
       this.devicesListeners.delete(handler);
+    };
+  }
+
+  public onRoomChange(handler: (roomId: string) => void) {
+    this.roomChangeListeners.add(handler);
+    return () => {
+      this.roomChangeListeners.delete(handler);
     };
   }
 

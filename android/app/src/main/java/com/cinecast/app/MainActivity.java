@@ -123,7 +123,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && BuildConfig.IS_TV) {
+        if (hasFocus && (BuildConfig.IS_TV || isLandscapeLocked)) {
             setImmersiveMode(true);
         }
     }

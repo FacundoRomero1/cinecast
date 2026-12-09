@@ -124,6 +124,32 @@ export function getOrCreateRoom(roomId: string): Map<string, ConnectedClient> {
   return existing;
 }
 
+export function getActiveScreenInfo(): {
+  activeScreenRoomId: string | null;
+  activeScreensCount: number;
+  screens: Array<{ deviceId: string; deviceName: string; roomId: string }>;
+} {
+  const now = Date.now();
+  const screens: Array<{ deviceId: string; deviceName: string; roomId: string }> = [];
+  globalDevices.forEach((client) => {
+    if (client.deviceType !== 'screen' && client.deviceType !== 'hybrid') return;
+    const isAlive = client.ws
+      ? client.ws.readyState === WebSocket.OPEN && !client.disconnectedAt
+      : !client.disconnectedAt && now - client.lastSeen <= 8000;
+    if (!isAlive) return;
+    screens.push({
+      deviceId: client.deviceId,
+      deviceName: client.deviceName,
+      roomId: client.roomId,
+    });
+  });
+  return {
+    activeScreenRoomId: screens[0]?.roomId ?? null,
+    activeScreensCount: screens.length,
+    screens,
+  };
+}
+
 export function hasActiveScreenInRoom(roomId: string): boolean {
   const room = rooms.get(roomId);
   if (!room) return false;

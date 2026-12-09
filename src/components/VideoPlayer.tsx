@@ -750,7 +750,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const retryCountByServerEpisodeRef = useRef<Map<string, number>>(new Map());
   const shortDurationLoggedKeyRef = useRef<string | null>(null);
   const iframeStallTicksRef = useRef<number>(0);
-  const mmRemintAttemptedKeyRef = useRef<string | null>(null);
+  const mmRemintStateByKeyRef = useRef<Map<string, { count: number; lastAt: number }>>(new Map());
   const mmRemintInFlightRef = useRef<boolean>(false);
   const pendingMmReseekTimeRef = useRef<number>(0);
   const isAdvancingEpisodeRef = useRef<boolean>(false);
@@ -1556,8 +1556,28 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           const hasEs = langs.some((l) => l === 'latino' || l === 'castellano');
           console.warn(`[MM] sin acuñado (${reason}) tmdb=${tmdbIdToUse} s${selectedSeason}e${selectedEpisode} langs=[${langs.join(',')}] latino/castellano=${hasEs}`);
           if (hasEs) {
+            // Si es serie animada y MovieMaster falló en acuñar el stream directo (ej. servidores caídos / 502),
+            // rescatar primero con /api/anime/servers para tener múltiples opciones reales y no quedar atrapado
+            // en un único embed roto ("Ninguna opción responde en Latino").
+            if (isSeriesOrAnime && !isAnimeContent && hasAnimationGenreForRescue) {
+              console.log(`[MM] acuñado fallido en serie animada tmdb=${tmdbIdToUse} -> rescatando vía /api/anime/servers`);
+              loadAnimeServers(() => {
+                mmSpanishVerified = true;
+                loadTraditionalServers();
+              });
+              return;
+            }
             mmSpanishVerified = true;
           } else if (langs.length > 0 && !isAnimeContent) {
+            if (isSeriesOrAnime && hasAnimationGenreForRescue) {
+              console.log(`[MM] solo sub en serie animada tmdb=${tmdbIdToUse} -> consultando /api/anime/servers`);
+              loadAnimeServers(() => {
+                setNoSpanishAudio(true);
+                triggerSignalToast('Este episodio no tiene audio Latino/Castellano en MovieMaster');
+                loadTraditionalServers();
+              });
+              return;
+            }
             // Confirmado: MovieMaster respondio lista real pero solo tiene subtitulado/EN (overlay solo en series/películas, nunca en anime)
             setNoSpanishAudio(true);
             triggerSignalToast('Este episodio no tiene audio Latino/Castellano en MovieMaster');
@@ -1581,6 +1601,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         .catch(() => {
           if (!isMounted || serversEpochRef.current !== epoch) return;
           console.warn(`[MM] sin acuñado (${reason}) y no se pudo verificar idiomas`);
+          if (isSeriesOrAnime && !isAnimeContent && hasAnimationGenreForRescue) {
+            loadAnimeServers(() => {
+              mmSpanishVerified = true;
+              loadTraditionalServers();
+            });
+            return;
+          }
           loadTraditionalServers();
         });
     };
@@ -2255,7 +2282,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     unavailableServersForEpisodeRef.current.clear();
     retryCountByServerEpisodeRef.current.clear();
     iframeStallTicksRef.current = 0;
-    mmRemintAttemptedKeyRef.current = null;
+    mmRemintStateByKeyRef.current.clear();
     mmRemintInFlightRef.current = false;
     pendingMmReseekTimeRef.current = 0;
     setForceShowServerSelector(false);
@@ -3161,15 +3188,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             lowLatencyMode: !isLiveStream,
             startLevel: 0,
             startPosition: reseekStart,
-            maxBufferLength: isLiveStream ? 30 : 15,
+            maxBufferLength: 30,
             maxMaxBufferLength: 60,
             backBufferLength: isLiveStream ? 20 : 30,
             liveSyncDurationCount: isLiveStream ? 5 : 3,
             liveMaxLatencyDurationCount: isLiveStream ? 12 : 10,
-            fragLoadingMaxRetry: isLiveStream ? 6 : 3,
-            fragLoadingRetryDelay: 800,
-            manifestLoadingMaxRetry: isLiveStream ? 4 : 2,
-            levelLoadingMaxRetry: isLiveStream ? 4 : 2,
+            fragLoadingMaxRetry: 6,
+            fragLoadingRetryDelay: 1000,
+            manifestLoadingMaxRetry: 4,
+            levelLoadingMaxRetry: 4,
           });
           if (typeof window !== 'undefined') {
             (window as any).__hlsInstance = hlsInstance;
@@ -3243,73 +3270,82 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             const respCode = Number((data as any)?.response?.code || (data as any)?.networkDetails?.status || 0);
             console.log(`[VideoPlayer] HLS event error: type=${data.type} details=${data.details} fatal=${data.fatal} code=${respCode}`);
 
-            // B8: En Hls.Events.ERROR con response.code 410 (snapshot caducado) o 403 (segmento firmado), un solo re-mint y reseek a currentTime
-            if ((respCode === 410 || respCode === 403) && videoSrc.includes('/api/mm/manifest/')) {
-              if (isAdvancingEpisodeRef.current || videoRef.current?.ended) {
-                return;
-              }
+            // B8+: Ante tokens/segmentos caducados (403/404/410) o caída pasajera de CDN (502/503/504) en MovieMaster HLS,
+            // permitir hasta 3 re-mints automáticos por episodio (separados al menos 15s) reanudando en el mismo segundo.
+            const triggerMmRemintIfAllowed = (reasonCode: number | string): boolean => {
+              if (!videoSrc.includes('/api/mm/manifest/')) return false;
+              if (isAdvancingEpisodeRef.current || videoRef.current?.ended) return true;
               const remintKey = `${media.id}:s${selectedSeasonRef.current}:e${selectedEpisodeRef.current}`;
-              if (mmRemintAttemptedKeyRef.current !== remintKey) {
-                mmRemintAttemptedKeyRef.current = remintKey;
-                mmRemintInFlightRef.current = true;
-                if (manifestTimer) {
-                  clearTimeout(manifestTimer);
-                  manifestTimer = null;
-                }
-                if (hardLimitTimer) {
-                  clearTimeout(hardLimitTimer);
-                  hardLimitTimer = null;
-                }
-                if (hlsErrorTimeoutRef.current) {
-                  clearTimeout(hlsErrorTimeoutRef.current);
-                  hlsErrorTimeoutRef.current = null;
-                }
-                try {
-                  hlsInstance?.stopLoad();
-                } catch (_) { }
-                const savedTime =
-                  videoRef.current && videoRef.current.currentTime > 0
-                    ? videoRef.current.currentTime
-                    : lastRealTimeRef.current;
-                pendingMmReseekTimeRef.current = savedTime;
-                console.log(`[MM] Snapshot ${respCode} detectado -> re-mint único con reseek=${savedTime.toFixed(2)}s`);
-                fetch('/api/mm/play', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    tmdb: tmdbIdToUse,
-                    type: isSeriesOrAnime ? 'tv' : 'movie',
-                    season: selectedSeasonRef.current,
-                    episode: selectedEpisodeRef.current,
-                    forceRefresh: true,
-                    onlyLangs:
-                      isAnimeContent ||
-                        allowSubtitled ||
-                        (activeServerRef.current as any)?.mmLang === 'subtitulado'
-                        ? undefined
-                        : ['latino', 'castellano'],
-                  }),
+              const prevState = mmRemintStateByKeyRef.current.get(remintKey) || { count: 0, lastAt: 0 };
+              const nowMs = Date.now();
+              if (prevState.count >= 3 || (prevState.lastAt > 0 && nowMs - prevState.lastAt < 15000)) {
+                return false;
+              }
+              mmRemintStateByKeyRef.current.set(remintKey, { count: prevState.count + 1, lastAt: nowMs });
+              mmRemintInFlightRef.current = true;
+              if (manifestTimer) {
+                clearTimeout(manifestTimer);
+                manifestTimer = null;
+              }
+              if (hardLimitTimer) {
+                clearTimeout(hardLimitTimer);
+                hardLimitTimer = null;
+              }
+              if (hlsErrorTimeoutRef.current) {
+                clearTimeout(hlsErrorTimeoutRef.current);
+                hlsErrorTimeoutRef.current = null;
+              }
+              try {
+                hlsInstance?.stopLoad();
+              } catch (_) { }
+              const savedTime =
+                videoRef.current && videoRef.current.currentTime > 0
+                  ? videoRef.current.currentTime
+                  : lastRealTimeRef.current;
+              pendingMmReseekTimeRef.current = savedTime;
+              console.log(`[MM] Re-mint automático (${prevState.count + 1}/3) por ${reasonCode} -> reseek=${savedTime.toFixed(2)}s`);
+              fetch('/api/mm/play', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  tmdb: tmdbIdToUse,
+                  type: isSeriesOrAnime ? 'tv' : 'movie',
+                  season: selectedSeasonRef.current,
+                  episode: selectedEpisodeRef.current,
+                  forceRefresh: true,
+                  onlyLangs:
+                    isAnimeContent ||
+                      allowSubtitled ||
+                      (activeServerRef.current as any)?.mmLang === 'subtitulado'
+                      ? undefined
+                      : ['latino', 'castellano'],
+                }),
+              })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((mmRes) => {
+                  mmRemintInFlightRef.current = false;
+                  if (isCancelled || isAdvancingEpisodeRef.current || videoRef.current?.ended) return;
+                  if (!mmRes?.manifestUrl) {
+                    advanceToNextServerRef.current(`Fallo re-mint ${reasonCode} MovieMaster`);
+                    return;
+                  }
+                  console.log(
+                    `[MM] lang=${mmRes.lang} srv=${mmRes.serverName} segs=${mmRes.segs} dur=${mmRes.durationSec}`
+                  );
+                  const freshUrl = `${mmRes.manifestUrl}${mmRes.manifestUrl.includes('?') ? '&' : '?'}remint=${Date.now()}`;
+                  setVideoSrc(freshUrl);
                 })
-                  .then((r) => (r.ok ? r.json() : null))
-                  .then((mmRes) => {
-                    mmRemintInFlightRef.current = false;
-                    if (isCancelled || isAdvancingEpisodeRef.current || videoRef.current?.ended) return;
-                    if (!mmRes?.manifestUrl) {
-                      advanceToNextServerRef.current(`Fallo re-mint ${respCode} MovieMaster`);
-                      return;
-                    }
-                    console.log(
-                      `[MM] lang=${mmRes.lang} srv=${mmRes.serverName} segs=${mmRes.segs} dur=${mmRes.durationSec}`
-                    );
-                    const freshUrl = `${mmRes.manifestUrl}${mmRes.manifestUrl.includes('?') ? '&' : '?'}remint=${Date.now()}`;
-                    setVideoSrc(freshUrl);
-                  })
-                  .catch(() => {
-                    mmRemintInFlightRef.current = false;
-                    if (!isCancelled && !isAdvancingEpisodeRef.current && !videoRef.current?.ended) {
-                      advanceToNextServerRef.current(`Excepción re-mint ${respCode} MovieMaster`);
-                    }
-                  });
+                .catch(() => {
+                  mmRemintInFlightRef.current = false;
+                  if (!isCancelled && !isAdvancingEpisodeRef.current && !videoRef.current?.ended) {
+                    advanceToNextServerRef.current(`Excepción re-mint ${reasonCode} MovieMaster`);
+                  }
+                });
+              return true;
+            };
+
+            if ((respCode === 410 || respCode === 403 || respCode === 404 || respCode === 502 || respCode === 503 || respCode === 504) && videoSrc.includes('/api/mm/manifest/')) {
+              if (triggerMmRemintIfAllowed(respCode)) {
                 return;
               }
             }
@@ -3380,21 +3416,30 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 return;
               }
             }
-            // Para películas/series VOD: si ocurre un error fatal de media, intentar 1 recuperación antes de cambiar servidor
-            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && data.fatal && !(hlsInstance as any).__vodMediaRecovered) {
-              (hlsInstance as any).__vodMediaRecovered = true;
-              try {
-                hlsInstance?.recoverMediaError();
-                return;
-              } catch (_) { }
+            // Para películas/series VOD: permitir hasta 3 recuperaciones de MEDIA_ERROR (decodificadores Android)
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && data.fatal) {
+              const nowVodRec = Date.now();
+              const lastVodRec = (hlsInstance as any).__lastVodMediaRecAt || 0;
+              const vodRecCount = nowVodRec - lastVodRec > 20000 ? 0 : ((hlsInstance as any).__vodMediaRecCount || 0);
+              if (vodRecCount < 3) {
+                (hlsInstance as any).__lastVodMediaRecAt = nowVodRec;
+                (hlsInstance as any).__vodMediaRecCount = vodRecCount + 1;
+                try {
+                  hlsInstance?.recoverMediaError();
+                  return;
+                } catch (_) { }
+              }
             }
-            // En error de fragmento VOD reintentar startLoad(), y si falla 3 veces marcar fallo
+            // En error de fragmento VOD reintentar startLoad(); si falla 3 veces intentar re-mint antes de rotar
             if (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR) {
               fragErrorCount += 1;
               console.warn('[VideoPlayer] Falló carga de fragmento HLS (reintento ' + fragErrorCount + '):', data.frag?.url);
               if (fragErrorCount >= 3) {
-                console.warn('[VideoPlayer] 3 fragmentos consecutivos fallidos -> rotando servidor');
                 fragErrorCount = 0;
+                if (triggerMmRemintIfAllowed(`frag_err_${respCode || 0}`)) {
+                  return;
+                }
+                console.warn('[VideoPlayer] 3 fragmentos consecutivos fallidos -> rotando servidor');
                 hlsSuccessCallbackRef.current = null;
                 hlsInstance?.destroy();
                 advanceToNextServerRef.current('3 errores de fragmento HLS');
@@ -5345,25 +5390,30 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {/* ZONA DE ACTIVACIÓN BORDE SUPERIOR SI LA BARRA ESTÁ OCULTA */}
+      {/* BOTÓN FLOTANTE VISIBLE PARA RESTAURAR LA BARRA SUPERIOR SI ESTÁ OCULTA */}
       {isTopBarHidden && (
-        <div
+        <button
+          type="button"
           onClick={() => setTopBarHiddenPersisted(false)}
-          onTouchStart={() => setTopBarHiddenPersisted(false)}
-          className="absolute top-0 inset-x-0 h-4 z-50 cursor-pointer group flex items-center justify-center bg-transparent hover:bg-black/40 transition"
-          title="Haz clic o pulsa 'H' para mostrar la barra superior"
+          style={{
+            top: isPortraitPhone
+              ? 'max(2.75rem, calc(env(safe-area-inset-top, 0px) + 0.5rem))'
+              : 'max(0.65rem, env(safe-area-inset-top, 0px))',
+          }}
+          className="absolute left-1/2 -translate-x-1/2 z-50 min-h-[36px] px-3.5 py-1.5 rounded-full bg-zinc-950/70 hover:bg-zinc-900/95 active:scale-95 text-white/90 text-[11px] font-bold border border-white/20 backdrop-blur-md shadow-lg flex items-center gap-1.5 cursor-pointer transition"
+          title="Mostrar barra superior"
+          aria-label="Mostrar barra superior"
         >
-          <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-zinc-900/90 text-white text-[10px] font-bold px-3 py-1 rounded-b-xl border border-t-0 border-zinc-700/80 shadow-lg flex items-center gap-1.5 pointer-events-none">
-            <Eye className="w-3 h-3 text-red-500" />
-            <span>Mostrar barra superior (H)</span>
-          </div>
-        </div>
+          <Eye className="w-3.5 h-3.5 text-red-400" />
+          <span>Mostrar barra</span>
+        </button>
       )}
 
       {/* BARRA SUPERIOR LIMPIA: Volver + Título + Capítulos (si aplica) + Ruedita Configuración + Pantalla Completa */}
       <div
         data-testid="player-top-panel"
         data-panel-visible={String(!isTopBarHidden && (showControls || showSettingsMenu))}
+        aria-hidden={isTopBarHidden}
         onMouseEnter={() => {
           isPointerOverPanelRef.current = true;
           setIsPointerOverPanel(true);
@@ -5388,13 +5438,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               : undefined
         }
         className={`absolute inset-x-0 top-0 z-40 transition-all duration-300 px-3 sm:px-5 py-2.5 bg-gradient-to-b from-black/95 via-black/70 to-transparent ${isTopBarHidden
-          ? 'opacity-0 pointer-events-none -translate-y-4'
+          ? 'opacity-0 invisible pointer-events-none -translate-y-4'
           : (showControls || showSettingsMenu)
-            ? 'opacity-100 pointer-events-auto translate-y-0'
-            : 'opacity-0 pointer-events-none -translate-y-2'
+            ? 'opacity-100 visible pointer-events-auto translate-y-0'
+            : 'opacity-0 invisible pointer-events-none -translate-y-2'
           }`}
       >
-        <div className="flex items-center justify-between gap-2 min-h-[44px] pointer-events-auto">
+        <div className={`flex items-center justify-between gap-2 min-h-[44px] ${!isTopBarHidden && (showControls || showSettingsMenu) ? 'pointer-events-auto' : 'pointer-events-none'}`}>
           {/* Lado Izquierdo: Volver + Título + Capítulos */}
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
@@ -5565,7 +5615,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <Settings className={`w-4 h-4 sm:w-5 sm:h-5 transition-transform duration-300 ${showSettingsMenu ? 'rotate-90' : ''}`} />
             </button>
 
-            {!isTvDevice && (
+            {/* En modo <video> directo ya existe el botón de pantalla completa en la barra inferior del reproductor: evitar duplicarlo */}
+            {!isTvDevice && isIframeMode && (
               <button
                 type="button"
                 onClick={() => void toggleFullscreen()}
@@ -5773,7 +5824,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   className="w-full px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold flex items-center gap-2 transition"
                 >
                   <EyeOff className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Ocultar barra superior (H)</span>
+                  <span>{hasNativeOrientationControl || isPortraitPhone || isLandscapePhone ? 'Ocultar barra superior' : 'Ocultar barra superior (H)'}</span>
                 </button>
               )}
 

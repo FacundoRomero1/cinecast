@@ -17,6 +17,7 @@ import {
 import { deviceSync } from '../services/deviceSync';
 import { isCapacitorNative, probeAndSelectBackend, setLanServerUrl } from '../services/apiOrigin';
 import { watchHistoryService } from '../services/watchHistoryService';
+import { useAppRuntime } from '../app/AppRuntime';
 
 export interface SavedScreen {
   id: string;
@@ -47,10 +48,26 @@ function formatTimeAgo(timestamp?: number): string {
 
 export const ScreensManagerView: React.FC = () => {
   const navigate = useNavigate();
+  const { devices, roomId: currentRoomId } = useAppRuntime();
 
   const [screens, setScreens] = useState<SavedScreen[]>([]);
   const [activeScreenId, setActiveScreenId] = useState<string>('');
   const [screenStatuses, setScreenStatuses] = useState<Record<string, 'online' | 'offline' | 'checking'>>({});
+  const [roomCodeInput, setRoomCodeInput] = useState('');
+
+  const myDeviceId = deviceSync.getDeviceId();
+  const pairedScreens = useMemo(
+    () =>
+      devices.filter(
+        (d) =>
+          (d.type === 'screen' || d.type === 'hybrid') &&
+          !d.isCurrent &&
+          d.id !== myDeviceId &&
+          d.connected !== false
+      ),
+    [devices, myDeviceId]
+  );
+  const hasLivePairedScreen = pairedScreens.length > 0;
 
   // Formulario agregar / editar
   const [isAdding, setIsAdding] = useState(false);
@@ -79,7 +96,22 @@ export const ScreensManagerView: React.FC = () => {
       if (raw) stored = JSON.parse(raw);
     } catch (_) {}
 
-    const list = Array.isArray(stored.screens) ? stored.screens : [];
+    const rawList = Array.isArray(stored.screens) ? stored.screens : [];
+    // En Capacitor (Android/TV), limpiar entradas viejas o accidentales apuntando a localhost/127.0.0.1
+    const list = isCapacitorNative()
+      ? rawList.filter((s) => !/^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1)(?::|\/|$)/i.test(String(s.address || '').trim()))
+      : rawList;
+    if (list.length !== rawList.length) {
+      try {
+        localStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({
+            screens: list,
+            lastUsedId: list.some((s) => s.id === stored.lastUsedId) ? stored.lastUsedId : (list[0]?.id || ''),
+          })
+        );
+      } catch (_) {}
+    }
     const currentHost = typeof window !== 'undefined' && window.location.host ? window.location.host : '';
     const isLocalhostHost = /^localhost(?::|$)|^127\.0\.0\.1(?::|$)/i.test(currentHost);
 
@@ -170,24 +202,44 @@ export const ScreensManagerView: React.FC = () => {
   }, [loadStoredScreens, pingAllScreens]);
 
   // 3. Conectar a una pantalla
-  const handleConnect = async (screen: SavedScreen) => {
-    saveScreensToStorage(screens, screen.id);
+  const handleConnect = async (screen: SavedScreen, listOverride?: SavedScreen[]) => {
+    saveScreensToStorage(listOverride || screens, screen.id);
     const currentHost = typeof window !== 'undefined' ? window.location.host : '';
 
     // En APK Capacitor (Android / Android TV) y Electron PC: NUNCA usar window.location.href hacia una IP externa
     // porque Android abre Chrome y Electron bloquea will-navigate hacia hosts remotos.
     if (isCapacitorNative() || Boolean((window as any).electronAPI?.isElectron)) {
       setFeedbackMsg(`Conectando a ${screen.name}...`);
+      const healthUrl = screen.address.startsWith('http')
+        ? `${screen.address.replace(/\/+$/, '')}/api/health`
+        : `http://${screen.address.replace(/\/+$/, '')}/api/health`;
+      // Descubrir la sala activa de la PC en LAN (por defecto 'cine-home-1' en PC local)
+      // para evitar quedar aislados en una sala aleatoria del APK.
+      let targetRoom = 'cine-home-1';
+      let healthOk = false;
+      try {
+        const res = await fetch(healthUrl, { signal: AbortSignal.timeout(2500) });
+        if (res.ok) {
+          healthOk = true;
+          const data = await res.json().catch(() => null);
+          if (typeof data?.activeScreenRoomId === 'string' && data.activeScreenRoomId.trim()) {
+            targetRoom = data.activeScreenRoomId.trim();
+          }
+        }
+      } catch (_) {}
+
       setLanServerUrl(screen.address);
       const st = await probeAndSelectBackend();
-      deviceSync.connect();
+      // Forzar reconexión de WebSocket a la IP LAN elegida y a la sala exacta de la PC
+      deviceSync.connect(targetRoom);
       void watchHistoryService.syncWithServer();
-      if (st.activeUrl) {
-        setFeedbackMsg(`✓ Conectado a ${screen.name} (${st.activeUrl})`);
+      if (healthOk || st.mode === 'lan') {
+        setScreenStatuses((prev) => ({ ...prev, [screen.id]: 'online' }));
+        setFeedbackMsg(`✓ Vinculando con ${screen.name} (sala ${targetRoom})...`);
       } else {
-        setFeedbackMsg(`Dirección guardada (${screen.address}). Verificá que el equipo esté en el mismo WiFi.`);
+        setFeedbackMsg(`No se pudo alcanzar ${screen.address}. Verificá que la PC esté abierta y en el mismo WiFi.`);
       }
-      setTimeout(() => setFeedbackMsg(''), 3500);
+      setTimeout(() => setFeedbackMsg(''), 4000);
       return;
     }
 
@@ -575,8 +627,20 @@ export const ScreensManagerView: React.FC = () => {
                       <div className="flex items-center gap-2 text-xs text-zinc-400 mt-0.5">
                         <span className="font-mono text-[11px] text-zinc-300">{screen.address}</span>
                         <span>•</span>
-                        <span className="text-[11px] text-zinc-500">
-                          {isOnline ? 'Conectado' : formatTimeAgo(screen.lastSeen)}
+                        <span className={`text-[11px] ${
+                          isActive && isOnline && hasLivePairedScreen
+                            ? 'text-emerald-400 font-semibold'
+                            : isActive && isOnline
+                              ? 'text-amber-400'
+                              : 'text-zinc-500'
+                        }`}>
+                          {isActive && isOnline && hasLivePairedScreen
+                            ? `Vinculada (${pairedScreens[0]?.name || 'Pantalla activa'})`
+                            : isActive && isOnline
+                              ? 'Servidor en línea · Tocá Reconectar'
+                              : isOnline
+                                ? 'Disponible en red'
+                                : formatTimeAgo(screen.lastSeen)}
                         </span>
                       </div>
                     </div>
@@ -671,18 +735,17 @@ export const ScreensManagerView: React.FC = () => {
                       onClick={() => {
                         const newScreen: SavedScreen = {
                           id: 'screen-' + Date.now(),
-                          name: `TV ${ip.split(':')[0]}`,
+                          name: `PC ${ip.split(':')[0]}`,
                           address: ip,
                           lastSeen: Date.now(),
                         };
                         const updated = [...screens, newScreen];
-                        saveScreensToStorage(updated, newScreen.id);
-                        pingScreen(newScreen);
+                        void handleConnect(newScreen, updated);
                       }}
                       className="min-h-[44px] px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Agregar</span>
+                      <span>Agregar y conectar</span>
                     </button>
                   )}
                 </div>
@@ -690,6 +753,60 @@ export const ScreensManagerView: React.FC = () => {
             })}
           </div>
         )}
+      </div>
+
+      {/* Sección Vincular por código de sala (para Android TV o vinculación en la nube) */}
+      <div className="p-4 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Wifi className="w-4 h-4 text-sky-400" />
+            <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-300">
+              Vincular por código de sala
+            </h2>
+          </div>
+          <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-zinc-950 border border-zinc-800 text-zinc-400">
+            Sala actual: {currentRoomId}
+          </span>
+        </div>
+        <p className="text-xs text-zinc-400">
+          Si querés controlar un Android TV o una PC desde la nube, pegá el código de sala (ej. <span className="font-mono text-zinc-200">cine-home-1</span>) o el enlace del QR.
+        </p>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const raw = roomCodeInput.trim();
+            if (!raw) return;
+            let extractedRoom = raw;
+            try {
+              if (raw.includes('://') || raw.includes('room=')) {
+                const u = new URL(raw.startsWith('http') ? raw : `http://x/?${raw}`);
+                const rParam = u.searchParams.get('room');
+                if (rParam) extractedRoom = rParam.trim();
+              }
+            } catch (_) {}
+            if (!extractedRoom) return;
+            deviceSync.connect(extractedRoom);
+            setRoomCodeInput('');
+            setFeedbackMsg(`✓ Conectando a la sala "${extractedRoom}"...`);
+            setTimeout(() => setFeedbackMsg(''), 3500);
+          }}
+          className="flex items-center gap-2"
+        >
+          <input
+            type="text"
+            value={roomCodeInput}
+            onChange={(e) => setRoomCodeInput(e.target.value)}
+            placeholder="Ej: cine-home-1 o link del QR"
+            className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-sky-500 font-mono"
+          />
+          <button
+            type="submit"
+            disabled={!roomCodeInput.trim()}
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white font-extrabold text-xs transition shrink-0"
+          >
+            Unirme
+          </button>
+        </form>
       </div>
 
       {/* Modal confirmación de borrado */}

@@ -6,6 +6,7 @@ import {
   commandHistory,
   commandSeqCounter,
   firstJoinSeqByDevice,
+  getActiveScreenInfo,
   getOrCreateRoom,
   globalDevices,
   hasActiveScreenInRoom,
@@ -136,11 +137,38 @@ export function attachWebSocket(server: HttpServer): WebSocketServer {
         const msg = JSON.parse(data.toString()) as IncomingWsMessage;
         switch (msg.type) {
           case 'join': {
-            const { roomId = 'cine-home-1', deviceId, deviceName, deviceType } = msg;
+            let { roomId = 'cine-home-1' } = msg;
+            const { deviceId, deviceName, deviceType } = msg;
             if (!deviceId) return;
+
+            // En servidor LAN local de PC (no nube/Render), si un celular llega con una sala privada
+            // aleatoria que no tiene pantalla activa pero esta PC sí tiene una pantalla conectada en otra sala
+            // (ej. 'cine-home-1'), unirlo automáticamente a la sala de la PC para que se vinculen al instante.
+            const isLocalLanServer =
+              !process.env.RENDER &&
+              process.env.CINECAST_REQUIRE_LICENSE !== '1';
+            let redirectedRoom = false;
+            if (isLocalLanServer && deviceType === 'remote' && !hasActiveScreenInRoom(roomId)) {
+              const screenInfo = getActiveScreenInfo();
+              if (screenInfo.activeScreenRoomId && screenInfo.activeScreenRoomId !== roomId) {
+                roomId = screenInfo.activeScreenRoomId;
+                redirectedRoom = true;
+              } else if (roomId !== 'cine-home-1' && hasActiveScreenInRoom('cine-home-1')) {
+                roomId = 'cine-home-1';
+                redirectedRoom = true;
+              }
+            }
 
             // Si existía un socket previo para este deviceId, avisar 'replaced' y cerrar con 4001 (sin terminate abrupto)
             const existingClient = globalDevices.get(deviceId);
+            const prevRoomId = existingClient?.roomId;
+            if (prevRoomId && prevRoomId !== roomId) {
+              const oldRoom = rooms.get(prevRoomId);
+              if (oldRoom) {
+                oldRoom.delete(deviceId);
+                broadcastRoomDevices(prevRoomId);
+              }
+            }
             const replaced = Boolean(existingClient && existingClient.ws && existingClient.ws !== ws);
             if (replaced && existingClient && existingClient.ws) {
               const oldWs = existingClient.ws;
@@ -175,6 +203,11 @@ export function attachWebSocket(server: HttpServer): WebSocketServer {
             };
             room.set(deviceId, clientInfo);
             globalDevices.set(deviceId, clientInfo);
+            if (redirectedRoom) {
+              try {
+                ws.send(JSON.stringify({ type: 'room_switched', roomId }));
+              } catch (_) {}
+            }
             debugSyncLog('ws_join', {
               roomId,
               deviceId,

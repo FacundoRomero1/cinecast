@@ -14,6 +14,7 @@ import {
   commandHistory,
   getOrCreateRoom,
   getActiveDevicesForRoom,
+  getActiveScreenInfo,
   getLatestRemoteJoinForRoom,
   hasActiveScreenInRoom,
   broadcastRoomDevices,
@@ -78,6 +79,10 @@ export function createSyncRouter(): Router {
   const router = Router();
 
   router.get('/health', (_req, res) => {
+    const isLocalLanServer =
+      !process.env.RENDER &&
+      process.env.CINECAST_REQUIRE_LICENSE !== '1';
+    const screenInfo = isLocalLanServer ? getActiveScreenInfo() : null;
     res.json({
       status: 'ok',
       embedded: true,
@@ -85,16 +90,33 @@ export function createSyncRouter(): Router {
       roomsCount: rooms.size,
       devicesCount: globalDevices.size,
       commandSeq: commandSeqCounter,
+      ...(screenInfo
+        ? {
+            activeScreenRoomId: screenInfo.activeScreenRoomId || 'cine-home-1',
+            activeScreensCount: screenInfo.activeScreensCount,
+          }
+        : {}),
       timestamp: new Date().toISOString(),
     });
   });
 
   router.post('/sync/join', (req, res) => {
     const body = (req.body || {}) as JoinBody;
-    const { roomId = 'cine-home-1', deviceId, deviceName, deviceType } = body;
+    let { roomId = 'cine-home-1' } = body;
+    const { deviceId, deviceName, deviceType } = body;
     if (!deviceId) {
       res.status(400).json({ error: 'deviceId required' });
       return;
+    }
+
+    const isLocalLanServer =
+      !process.env.RENDER &&
+      process.env.CINECAST_REQUIRE_LICENSE !== '1';
+    if (isLocalLanServer && deviceType === 'remote' && !hasActiveScreenInRoom(roomId)) {
+      const screenInfo = getActiveScreenInfo();
+      if (screenInfo.activeScreenRoomId && screenInfo.activeScreenRoomId !== roomId) {
+        roomId = screenInfo.activeScreenRoomId;
+      }
     }
 
     const now = Date.now();
@@ -102,8 +124,15 @@ export function createSyncRouter(): Router {
       deviceType === 'remote' ? shouldNotifyRemoteJoin(roomId, deviceId, false, now) : false;
     recordRoomPresence(roomId, deviceId, now);
 
-    const room = getOrCreateRoom(roomId);
     const existing = globalDevices.get(deviceId);
+    if (existing && existing.roomId !== roomId) {
+      const oldRoom = rooms.get(existing.roomId);
+      if (oldRoom) {
+        oldRoom.delete(deviceId);
+        broadcastRoomDevices(existing.roomId);
+      }
+    }
+    const room = getOrCreateRoom(roomId);
     const client: ConnectedClient = {
       ws: existing?.ws,
       roomId,

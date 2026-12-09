@@ -742,6 +742,10 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       triggerNotification(`📱 ¡${remoteDeviceName} conectado! Listo para reproducir.`);
     });
 
+    const unsubRoomChange = deviceSync.onRoomChange((nextRoom) => {
+      setRoomId(nextRoom);
+    });
+
     const unsubDevices = deviceSync.onDevicesUpdate((devs) => {
       setDevices(devs);
 
@@ -754,14 +758,16 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
 
       // Regla (iii) y (iv): SOLO pantallas (o hybrid), nunca remote ni a sí mismo
-      // La selección automática solo ocurre si no hay ninguna pantalla elegida y existe exactamente UNA pantalla
+      // La selección automática solo ocurre si no hay ninguna pantalla elegida (o la anterior ya no existe,
+      // por ej. tras reinstalar la PC) y existe exactamente UNA pantalla activa.
       const myId = deviceSync.getDeviceId();
       const validScreens = devs.filter(
         (d) => (d.type === 'screen' || d.type === 'hybrid') && !d.isCurrent && d.id !== myId
       );
 
       setSelectedScreenIdState((prevSelected) => {
-        if (!prevSelected) {
+        const stillExists = Boolean(prevSelected && validScreens.some((s) => s.id === prevSelected));
+        if (!prevSelected || !stillExists) {
           if (validScreens.length === 1) {
             const only = validScreens[0];
             try {
@@ -779,6 +785,7 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     return () => {
       unsubRemoteConnected();
+      unsubRoomChange();
       unsubDevices();
     };
   }, [homeRoomId]);
