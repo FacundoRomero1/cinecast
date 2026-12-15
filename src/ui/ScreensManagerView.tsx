@@ -1,23 +1,22 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
-  Tv,
-  Plus,
-  Trash2,
+  AlertTriangle,
+  ArrowLeft,
+  Check,
   Edit2,
+  Plus,
   RefreshCw,
   Search,
-  Check,
-  X,
-  ArrowLeft,
+  Trash2,
+  Tv,
   Wifi,
-  ExternalLink,
-  AlertTriangle,
+  X
 } from 'lucide-react';
-import { deviceSync } from '../services/deviceSync';
-import { isCapacitorNative, probeAndSelectBackend, setLanServerUrl } from '../services/apiOrigin';
-import { watchHistoryService } from '../services/watchHistoryService';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAppRuntime } from '../app/AppRuntime';
+import { isCapacitorNative, probeAndSelectBackend, setLanServerUrl } from '../services/apiOrigin';
+import { deviceSync } from '../services/deviceSync';
+import { watchHistoryService } from '../services/watchHistoryService';
 
 export interface SavedScreen {
   id: string;
@@ -94,7 +93,7 @@ export const ScreensManagerView: React.FC = () => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) stored = JSON.parse(raw);
-    } catch (_) {}
+    } catch (_) { }
 
     const rawList = Array.isArray(stored.screens) ? stored.screens : [];
     // En Capacitor (Android/TV), limpiar entradas viejas o accidentales apuntando a localhost/127.0.0.1
@@ -110,7 +109,7 @@ export const ScreensManagerView: React.FC = () => {
             lastUsedId: list.some((s) => s.id === stored.lastUsedId) ? stored.lastUsedId : (list[0]?.id || ''),
           })
         );
-      } catch (_) {}
+      } catch (_) { }
     }
     const currentHost = typeof window !== 'undefined' && window.location.host ? window.location.host : '';
     const isLocalhostHost = /^localhost(?::|$)|^127\.0\.0\.1(?::|$)/i.test(currentHost);
@@ -130,7 +129,7 @@ export const ScreensManagerView: React.FC = () => {
       };
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(newStorage));
-      } catch (_) {}
+      } catch (_) { }
       setScreens(updated);
       setActiveScreenId(newStorage.lastUsedId || defaultPc.id);
       return updated;
@@ -149,7 +148,7 @@ export const ScreensManagerView: React.FC = () => {
     };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch (_) {}
+    } catch (_) { }
     setScreens(newList);
     if (newActiveId !== undefined) setActiveScreenId(newActiveId);
   }, [activeScreenId]);
@@ -178,7 +177,7 @@ export const ScreensManagerView: React.FC = () => {
             const raw = localStorage.getItem(STORAGE_KEY);
             const data = raw ? JSON.parse(raw) : {};
             localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...data, screens: updated }));
-          } catch (_) {}
+          } catch (_) { }
           return updated;
         });
         return true;
@@ -226,12 +225,12 @@ export const ScreensManagerView: React.FC = () => {
             targetRoom = data.activeScreenRoomId.trim();
           }
         }
-      } catch (_) {}
+      } catch (_) { }
 
       setLanServerUrl(screen.address);
       const st = await probeAndSelectBackend();
-      // Forzar reconexión de WebSocket a la IP LAN elegida y a la sala exacta de la PC
-      deviceSync.connect(targetRoom);
+      // Forzar reconexión limpia de WebSocket (reemplaza cualquier socket semi-abierto tras bloqueo del celular)
+      deviceSync.forceReconnect(targetRoom);
       void watchHistoryService.syncWithServer();
       if (healthOk || st.mode === 'lan') {
         setScreenStatuses((prev) => ({ ...prev, [screen.id]: 'online' }));
@@ -254,7 +253,7 @@ export const ScreensManagerView: React.FC = () => {
     // Si es otra dirección IP/puerto en navegador web:
     try {
       localStorage.setItem('cinecast_last_server_host', screen.address);
-    } catch (_) {}
+    } catch (_) { }
 
     const targetUrl = screen.address.startsWith('http')
       ? `${screen.address}/?role=remote#/control`
@@ -353,7 +352,7 @@ export const ScreensManagerView: React.FC = () => {
       if ((window as any).electronAPI?.getLocalIp) {
         detectedIp = (await (window as any).electronAPI.getLocalIp()) || '';
       }
-    } catch (_) {}
+    } catch (_) { }
     if (!detectedIp || detectedIp === '127.0.0.1') {
       detectedIp = deviceSync.getLanIp() || (typeof window !== 'undefined' ? window.location.hostname : '');
     }
@@ -383,7 +382,7 @@ export const ScreensManagerView: React.FC = () => {
           const r = await fetch(`http://${ip}:3000/api/health`, { signal: ctrl.signal });
           clearTimeout(tId);
           if (r.ok) return `${ip}:3000`;
-        } catch (_) {}
+        } catch (_) { }
         return null;
       });
 
@@ -594,22 +593,20 @@ export const ScreensManagerView: React.FC = () => {
                   key={screen.id}
                   data-screen-id={screen.id}
                   data-screen-name={screen.name}
-                  className={`p-3.5 sm:p-4 rounded-2xl bg-zinc-900 border transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                    isActive ? 'border-emerald-500/60 bg-zinc-900/90 shadow-md' : 'border-zinc-800 hover:border-zinc-700'
-                  }`}
+                  className={`p-3.5 sm:p-4 rounded-2xl bg-zinc-900 border transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${isActive ? 'border-emerald-500/60 bg-zinc-900/90 shadow-md' : 'border-zinc-800 hover:border-zinc-700'
+                    }`}
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     {/* Punto de estado */}
                     <div className="relative shrink-0 flex items-center justify-center">
                       <span
                         data-status={status}
-                        className={`w-3.5 h-3.5 rounded-full block transition-colors ${
-                          isOnline
+                        className={`w-3.5 h-3.5 rounded-full block transition-colors ${isOnline
                             ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.7)]'
                             : isChecking
-                            ? 'bg-amber-400 animate-pulse'
-                            : 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.7)]'
-                        }`}
+                              ? 'bg-amber-400 animate-pulse'
+                              : 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.7)]'
+                          }`}
                       />
                     </div>
 
@@ -627,13 +624,12 @@ export const ScreensManagerView: React.FC = () => {
                       <div className="flex items-center gap-2 text-xs text-zinc-400 mt-0.5">
                         <span className="font-mono text-[11px] text-zinc-300">{screen.address}</span>
                         <span>•</span>
-                        <span className={`text-[11px] ${
-                          isActive && isOnline && hasLivePairedScreen
+                        <span className={`text-[11px] ${isActive && isOnline && hasLivePairedScreen
                             ? 'text-emerald-400 font-semibold'
                             : isActive && isOnline
                               ? 'text-amber-400'
                               : 'text-zinc-500'
-                        }`}>
+                          }`}>
                           {isActive && isOnline && hasLivePairedScreen
                             ? `Vinculada (${pairedScreens[0]?.name || 'Pantalla activa'})`
                             : isActive && isOnline
@@ -652,11 +648,10 @@ export const ScreensManagerView: React.FC = () => {
                       type="button"
                       onClick={() => handleConnect(screen)}
                       aria-label={`Conectar a ${screen.name}`}
-                      className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
-                        isActive
+                      className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${isActive
                           ? 'bg-zinc-800 text-zinc-300 border border-zinc-700'
                           : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow'
-                      }`}
+                        }`}
                     >
                       <Wifi className="w-3.5 h-3.5" />
                       <span>{isActive ? 'Reconectar' : 'Conectar'}</span>
@@ -783,7 +778,7 @@ export const ScreensManagerView: React.FC = () => {
                 const rParam = u.searchParams.get('room');
                 if (rParam) extractedRoom = rParam.trim();
               }
-            } catch (_) {}
+            } catch (_) { }
             if (!extractedRoom) return;
             deviceSync.connect(extractedRoom);
             setRoomCodeInput('');

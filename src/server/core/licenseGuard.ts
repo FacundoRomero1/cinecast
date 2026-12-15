@@ -59,6 +59,8 @@ export function isAdminOnly(method: string, path: string): boolean {
   if (path === '/api/repair-history') return m === 'POST';
   if (path === '/api/report-broken') return m === 'GET' || m === 'DELETE';
   if (path.startsWith('/api/report-broken/')) return true;
+  if (path === '/api/error-logs') return m === 'GET' || m === 'DELETE';
+  if (path.startsWith('/api/admin/')) return true;
   return false;
 }
 

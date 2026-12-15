@@ -1306,14 +1306,13 @@ export const RemotePanel: React.FC<RemotePanelProps> = ({
                   </div>
                 )}
                 {!playbackState?.serverTimeout && !(playbackState?.resume?.status === 'fallo' && playbackState.resume.errorReason?.includes('tardó demasiado')) && (playbackState?.seekUnsupported || (playbackState?.resume?.status === 'fallo' && playbackState.resume.errorReason === 'seek-unsupported')) && (
-                  <div className="p-2 rounded-xl bg-amber-950/80 border border-amber-600/60 text-center text-xs text-amber-200 font-semibold">
-                    Este servidor no permite saltar en el video · No se pudo reanudar, usá la barra
+                  <div className="px-2.5 py-1.5 rounded-xl bg-amber-950/70 border border-amber-600/50 text-center text-[11px] text-amber-200 font-semibold">
+                    No se pudo reanudar automáticamente · Podés usar los saltos o la barra
                   </div>
                 )}
-                {!playbackState?.seekUnsupported && (
-                  <>
-                    <div
-                      role="slider"
+                <>
+                  <div
+                    role="slider"
                       aria-label="Posición de reproducción"
                       aria-valuenow={Math.round(displayTime)}
                       aria-valuemin={0}
@@ -1418,8 +1417,7 @@ export const RemotePanel: React.FC<RemotePanelProps> = ({
                         +60s
                       </button>
                     </div>
-                  </>
-                )}
+                </>
               </div>
 
               {/* Fila de controles principales (Cap Ant, play/pause, Cap Sig) */}

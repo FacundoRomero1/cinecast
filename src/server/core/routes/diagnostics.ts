@@ -25,13 +25,59 @@ export interface BrokenMediaReport {
   serverUrl?: string;
   reason?: string;
   buildMarker?: string;
+  username?: string;
+  platform?: string;
+}
+
+export interface ServerErrorLogEntry {
+  id: string;
+  timestamp: string;
+  firstTimestamp?: string;
+  count: number;
+  category: string;
+  message: string;
+  detail?: string;
+  username?: string;
+  platform?: string;
+  buildId?: string;
+  backendMode?: string;
+  title?: string;
+  tmdbId?: number | string | null;
+  season?: number;
+  episode?: number;
+  serverName?: string;
+  serverUrl?: string;
+}
+
+function getDataDir(): string {
+  return process.env.CINECAST_DATA_DIR?.trim()
+    ? path.resolve(process.env.CINECAST_DATA_DIR.trim())
+    : path.join(process.cwd(), '.cinecast-data');
 }
 
 function getBrokenReportsPath(): string {
-  const dir = process.env.CINECAST_DATA_DIR?.trim()
-    ? path.resolve(process.env.CINECAST_DATA_DIR.trim())
-    : path.join(process.cwd(), '.cinecast-data');
-  return path.join(dir, 'broken-media-reports.json');
+  return path.join(getDataDir(), 'broken-media-reports.json');
+}
+
+function getErrorLogsPath(): string {
+  return path.join(getDataDir(), 'error-logs.json');
+}
+
+function readErrorLogs(): ServerErrorLogEntry[] {
+  try {
+    const p = getErrorLogsPath();
+    if (!fs.existsSync(p)) return [];
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function writeErrorLogs(list: ServerErrorLogEntry[]): void {
+  const p = getErrorLogsPath();
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, JSON.stringify(list, null, 2), 'utf8');
 }
 
 function makeReportId(r: {
@@ -157,6 +203,8 @@ export function createDiagnosticsRouter(options: DiagnosticsOptions): Router {
       serverUrl: b.serverUrl ? String(b.serverUrl).slice(0, 300) : undefined,
       reason: b.reason ? String(b.reason).slice(0, 200) : 'reportado_por_usuario',
       buildMarker: b.buildMarker ? String(b.buildMarker) : undefined,
+      username: b.username ? String(b.username).slice(0, 60) : undefined,
+      platform: b.platform ? String(b.platform).slice(0, 40) : undefined,
     };
 
     const id = makeReportId(draft);
@@ -211,6 +259,126 @@ export function createDiagnosticsRouter(options: DiagnosticsOptions): Router {
     const next = scope === 'all' ? [] : reports.filter((r) => r.status !== 'resolved');
     writeBrokenReports(next);
     res.json({ ok: true, count: next.length });
+  });
+
+  // =========================================================================
+  // LOG DE ERRORES CENTRALIZADO (recibe errores de admin y usuarios para exportar a agente)
+  // =========================================================================
+  router.get('/error-logs', (_req, res) => {
+    const logs = readErrorLogs();
+    res.json({
+      ok: true,
+      count: logs.length,
+      filePath: getErrorLogsPath(),
+      logs,
+    });
+  });
+
+  router.post('/error-logs', (req, res) => {
+    const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, any>;
+    const message = String(b.message || '').trim().slice(0, 400);
+    if (!message) {
+      res.status(400).json({ ok: false, error: 'message requerido' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const category = String(b.category || 'runtime').slice(0, 30);
+    const username = b.username ? String(b.username).slice(0, 60) : undefined;
+    const title = b.title ? String(b.title).slice(0, 140) : undefined;
+    const serverName = b.serverName ? String(b.serverName).slice(0, 120) : undefined;
+    const id = makeReportId({
+      tmdbId: b.tmdbId ?? category,
+      title: `${category}|${message}|${username || ''}|${title || ''}`,
+      season: b.season !== undefined ? Number(b.season) : undefined,
+      episode: b.episode !== undefined ? Number(b.episode) : undefined,
+      serverName,
+    });
+
+    const logs = readErrorLogs();
+    const existing = logs.find((l) => l.id === id);
+    const entry: ServerErrorLogEntry = {
+      id,
+      timestamp: nowIso,
+      firstTimestamp: existing?.firstTimestamp || nowIso,
+      count: (existing?.count || 0) + 1,
+      category,
+      message,
+      detail: b.detail ? String(b.detail).slice(0, 600) : undefined,
+      username,
+      platform: b.platform ? String(b.platform).slice(0, 40) : undefined,
+      buildId: b.buildId ? String(b.buildId).slice(0, 60) : undefined,
+      backendMode: b.backendMode ? String(b.backendMode).slice(0, 30) : undefined,
+      title,
+      tmdbId: b.tmdbId ?? undefined,
+      season: b.season !== undefined ? Number(b.season) : undefined,
+      episode: b.episode !== undefined ? Number(b.episode) : undefined,
+      serverName,
+      serverUrl: b.serverUrl ? String(b.serverUrl).slice(0, 260) : undefined,
+    };
+
+    const filtered = logs.filter((l) => l.id !== id);
+    filtered.unshift(entry);
+    writeErrorLogs(filtered.slice(0, 400));
+    res.json({ ok: true, count: filtered.length, entry });
+  });
+
+  router.delete('/error-logs', (_req, res) => {
+    writeErrorLogs([]);
+    res.json({ ok: true, count: 0 });
+  });
+
+  // Paquete consolidado en Markdown listo para copiar/pegar a un agente IA
+  router.get('/admin/agent-bundle', (_req, res) => {
+    const reports = readBrokenReports();
+    const openReports = reports.filter((r) => r.status !== 'resolved');
+    const logs = readErrorLogs();
+    const nowIso = new Date().toISOString();
+    const memMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+    const lines: string[] = [
+      `# CineCast — Reporte Consolidado de Errores y Fallos`,
+      `- Generado: ${nowIso}`,
+      `- Servidor RSS: ${memMb} MB | Uptime: ${Math.round(process.uptime())} s`,
+      `- Reportes de contenido abiertos: ${openReports.length} (total: ${reports.length})`,
+      `- Errores capturados: ${logs.length}`,
+      ``,
+      `## 1. Reportes de usuarios (canales, pelis, series, anime caídos)`,
+    ];
+    if (openReports.length === 0) {
+      lines.push(`(Sin reportes abiertos)`);
+    } else {
+      for (const r of openReports.slice(0, 100)) {
+        const ep = r.season !== undefined ? ` T${r.season}E${r.episode ?? 1}` : '';
+        const who = r.username ? ` | user: @${r.username}` : '';
+        const plat = r.platform ? ` (${r.platform})` : '';
+        lines.push(
+          `- [${String(r.type || 'media').toUpperCase()}] ${r.title}${ep} (tmdb=${r.tmdbId ?? 'null'}, x${r.count})${who}${plat} | srv: ${r.serverName || '-'} | url: ${r.serverUrl || '-'}`
+        );
+      }
+    }
+    lines.push(``, `## 2. Log de errores automáticos`);
+    if (logs.length === 0) {
+      lines.push(`(Sin errores registrados)`);
+    } else {
+      for (const l of logs.slice(0, 150)) {
+        const ep = l.season !== undefined ? ` T${l.season}E${l.episode ?? 1}` : '';
+        const mediaPart = l.title ? ` | media: ${l.title}${ep} (tmdb=${l.tmdbId ?? '-'})` : '';
+        const srvPart = l.serverName || l.serverUrl ? ` | srv: ${l.serverName || '-'} (${l.serverUrl || '-'})` : '';
+        const who = l.username ? `@${l.username}` : 'anon';
+        lines.push(
+          `- [${l.timestamp}] [${l.category.toUpperCase()}] (${who} · ${l.platform || 'web'} · x${l.count}) ${l.message}${mediaPart}${srvPart}`
+        );
+        if (l.detail) {
+          lines.push(`  > ${l.detail.replace(/\s+/g, ' ').slice(0, 260)}`);
+        }
+      }
+    }
+    res.json({
+      ok: true,
+      generatedAt: nowIso,
+      openReportsCount: openReports.length,
+      errorLogsCount: logs.length,
+      markdown: lines.join('\n'),
+    });
   });
 
   return router;

@@ -160,18 +160,44 @@ export async function resolveAnimeServers(
     validatedServers.push(srv);
   }
 
-  // Ordenarlos por tipo (HLS primero), idioma (Latino antes que Sub) y score de calidad
-  validatedServers.sort((a, b) => {
-    const priorityA = a.type === 'hls' ? 0 : 1;
-    const priorityB = b.type === 'hls' ? 0 : 1;
-    if (priorityA !== priorityB) {
-      return priorityA - priorityB;
+  // Excluir servidores de MEGA (mega.nz corta la IP tras ~1-2 GB en maratones largas)
+  // siempre que existan alternativas reales para el mismo idioma.
+  const isMegaServer = (s: AnimeServer): boolean =>
+    /mega\.nz|mega\.co\.nz|\bmega\b/i.test(`${s.url || ''} ${s.name || ''}`);
+  const hasNonMegaByLang = new Set<string>();
+  for (const s of validatedServers) {
+    if (!isMegaServer(s)) {
+      hasNonMegaByLang.add(s.language || 'sub');
     }
+  }
+  const filteredServers = validatedServers.filter((s) => {
+    if (!isMegaServer(s)) return true;
+    const lang = s.language || 'sub';
+    if (hasNonMegaByLang.has(lang) || hasNonMegaByLang.size > 0) {
+      console.log(`[AnimeOrchestrator] Excluyendo servidor con límite de cuota MEGA: ${s.name}`);
+      return false;
+    }
+    return true;
+  });
+
+  // Ordenar: 1) No-MEGA, 2) Latino antes que Sub, 3) HLS antes que iframe, 4) score de calidad
+  filteredServers.sort((a, b) => {
+    const megaA = isMegaServer(a) ? 1 : 0;
+    const megaB = isMegaServer(b) ? 1 : 0;
+    if (megaA !== megaB) return megaA - megaB;
+
     const langA = a.language === 'latino' ? 0 : 1;
     const langB = b.language === 'latino' ? 0 : 1;
     if (langA !== langB) {
       return langA - langB;
     }
+
+    const priorityA = a.type === 'hls' ? 0 : 1;
+    const priorityB = b.type === 'hls' ? 0 : 1;
+    if (priorityA !== priorityB) {
+      return priorityA - priorityB;
+    }
+
     const scoreDiff = (b.qualityScore ?? 1.0) - (a.qualityScore ?? 1.0);
     if (Math.abs(scoreDiff) > 0.001) return scoreDiff;
     return 0;
@@ -180,7 +206,7 @@ export async function resolveAnimeServers(
   // B11.10: Intercalar proveedores (round-robin) para garantizar redundancia multi-extractor
   // en vez de que un solo extractor cope todos los slots antes del slice.
   const byProvider = new Map<string, AnimeServer[]>();
-  for (const srv of validatedServers) {
+  for (const srv of filteredServers) {
     const list = byProvider.get(srv.provider) || [];
     list.push(srv);
     byProvider.set(srv.provider, list);

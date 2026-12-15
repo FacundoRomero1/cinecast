@@ -1,6 +1,7 @@
 const KEY = 'cinecast_audio_prefs_v1';
 const VOL_KEY = 'cinecast_volume_v1';
 const MUTE_KEY = 'cinecast_muted_v1';
+const LANG_KEY = 'cinecast_preferred_lang_v1';
 
 /**
  * Normaliza un valor de volumen en el borde al rango 0..1.
@@ -55,6 +56,22 @@ export const audioPrefs = {
     return val;
   },
 
+  getPreferredLanguage(): 'latino' | 'sub' {
+    try {
+      const raw = (localStorage.getItem(LANG_KEY) || '').toLowerCase();
+      if (raw === 'sub') return 'sub';
+    } catch (_) {}
+    return 'latino';
+  },
+
+  setPreferredLanguage(audio: 'latino' | 'sub'): 'latino' | 'sub' {
+    const val = audio === 'sub' ? 'sub' : 'latino';
+    try {
+      localStorage.setItem(LANG_KEY, val);
+    } catch (_) {}
+    return val;
+  },
+
   all(): Record<string, AudioPrefEntry> {
     try {
       return JSON.parse(localStorage.getItem(KEY) || '{}');
@@ -89,6 +106,7 @@ export const audioPrefs = {
     }
     try {
       localStorage.setItem(KEY, JSON.stringify(map));
+      localStorage.setItem(LANG_KEY, audio === 'sub' ? 'sub' : 'latino');
     } catch (_) {}
   },
 };

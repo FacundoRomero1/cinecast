@@ -2921,6 +2921,27 @@ app.whenReady().then(async () => {
   // 3. Crear ventana principal
   createWindow();
 
+  // 4. Mantenimiento periódico en sesiones largas / maratones (libera caché de embeds y cabeceras expiradas en PCs con poca RAM)
+  const marathonHealthTimer = setInterval(async () => {
+    try {
+      const now = Date.now();
+      for (const [host, entry] of streamHeadersByHost.entries()) {
+        if (!entry || now - (entry.createdAt || 0) > 30 * 60 * 1000) {
+          streamHeadersByHost.delete(host);
+        }
+      }
+      const videoSes = session.fromPartition('persist:videosession', { cache: true });
+      const cacheBytes = await videoSes.getCacheSize().catch(() => 0);
+      if (cacheBytes > 120 * 1024 * 1024) {
+        await videoSes.clearCache().catch(() => {});
+        console.log(`[Maintenance] Caché de videosession limpiado (${Math.round(cacheBytes / (1024 * 1024))} MB)`);
+      }
+    } catch (_) {}
+  }, 15 * 60 * 1000);
+  if (typeof marathonHealthTimer.unref === 'function') {
+    marathonHealthTimer.unref();
+  }
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();

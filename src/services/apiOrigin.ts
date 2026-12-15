@@ -240,62 +240,82 @@ async function probeServer(baseUrl: string, timeoutMs = 1800): Promise<boolean> 
   }
 }
 
+let inFlightProbe: Promise<BackendConnectionState> | null = null;
+
 /**
- * Sondeo híbrido: en APK prueba LAN (PC en WiFi) primero; si no responde, conmuta automáticamente a Nube.
+ * Sondeo híbrido: en APK prueba LAN (PC en WiFi) primero con 2 intentos para tolerar el despertar
+ * del WiFi tras desbloquear el teléfono; si no responde, conmuta automáticamente a Nube.
  */
 export async function probeAndSelectBackend(): Promise<BackendConnectionState> {
-  const lan = getSavedLanServerUrl();
-  const cloud = getSavedCloudServerUrl();
+  if (inFlightProbe) return inFlightProbe;
+  inFlightProbe = (async () => {
+    const lan = getSavedLanServerUrl();
+    const cloud = getSavedCloudServerUrl();
 
-  if (!currentState.isNativeApp) {
+    if (!currentState.isNativeApp) {
+      currentState = {
+        ...currentState,
+        mode: 'same-origin',
+        activeUrl: '',
+        lanUrl: lan,
+        cloudUrl: cloud,
+        lastCheckedAt: Date.now(),
+      };
+      notify();
+      return getBackendState();
+    }
+
+    if (lan) {
+      let lanReachable = await probeServer(lan, 2000);
+      if (!lanReachable) {
+        // Al desbloquear el celular Android el WiFi suele tardar ~0.5-1.5s en reactivarse:
+        // reintentar una vez antes de caer erróneamente a la Nube.
+        await new Promise((r) => setTimeout(r, 600));
+        lanReachable = await probeServer(lan, 2500);
+      }
+      if (lanReachable) {
+        currentState = {
+          ...currentState,
+          mode: 'lan',
+          activeUrl: lan,
+          lanUrl: lan,
+          cloudUrl: cloud,
+          lastCheckedAt: Date.now(),
+        };
+        notify();
+        return getBackendState();
+      }
+    }
+
+    if (cloud && (await probeServer(cloud, 8000))) {
+      currentState = {
+        ...currentState,
+        mode: 'cloud',
+        activeUrl: cloud,
+        lanUrl: lan,
+        cloudUrl: cloud,
+        lastCheckedAt: Date.now(),
+      };
+      notify();
+      return getBackendState();
+    }
+
     currentState = {
       ...currentState,
-      mode: 'same-origin',
-      activeUrl: '',
+      mode: lan ? 'lan' : cloud ? 'cloud' : 'unconfigured',
+      activeUrl: lan || cloud || '',
       lanUrl: lan,
       cloudUrl: cloud,
       lastCheckedAt: Date.now(),
     };
     notify();
     return getBackendState();
+  })();
+  try {
+    return await inFlightProbe;
+  } finally {
+    inFlightProbe = null;
   }
-
-  if (lan && (await probeServer(lan, 1800))) {
-    currentState = {
-      ...currentState,
-      mode: 'lan',
-      activeUrl: lan,
-      lanUrl: lan,
-      cloudUrl: cloud,
-      lastCheckedAt: Date.now(),
-    };
-    notify();
-    return getBackendState();
-  }
-
-  if (cloud && (await probeServer(cloud, 8000))) {
-    currentState = {
-      ...currentState,
-      mode: 'cloud',
-      activeUrl: cloud,
-      lanUrl: lan,
-      cloudUrl: cloud,
-      lastCheckedAt: Date.now(),
-    };
-    notify();
-    return getBackendState();
-  }
-
-  currentState = {
-    ...currentState,
-    mode: lan ? 'lan' : cloud ? 'cloud' : 'unconfigured',
-    activeUrl: lan || cloud || '',
-    lanUrl: lan,
-    cloudUrl: cloud,
-    lastCheckedAt: Date.now(),
-  };
-  notify();
-  return getBackendState();
 }
 
 let interceptorInstalled = false;
@@ -389,7 +409,7 @@ export function installApiFetchInterceptor(): void {
     };
   } catch (_) {}
 
-  // Sondeo inicial + al recuperar red o volver al frente (cambio WiFi <-> 4G)
+  // Sondeo inicial + al recuperar red o volver al frente (cambio WiFi <-> 4G / desbloqueo)
   void probeAndSelectBackend();
   window.addEventListener('online', () => {
     void probeAndSelectBackend();
@@ -399,4 +419,19 @@ export function installApiFetchInterceptor(): void {
       void probeAndSelectBackend();
     }
   });
+  // Si el celular cayó temporalmente a la Nube al desbloquear pero tiene PC LAN guardada,
+  // reintentar silenciosamente cada 25 s mientras está visible para volver a LAN en cuanto despierte el WiFi.
+  setInterval(() => {
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (currentState.isNativeApp && currentState.mode === 'cloud') {
+      const lan = getSavedLanServerUrl();
+      if (lan) {
+        void probeServer(lan, 1800).then((ok) => {
+          if (ok && currentState.mode !== 'lan') {
+            void probeAndSelectBackend();
+          }
+        });
+      }
+    }
+  }, 25000);
 }

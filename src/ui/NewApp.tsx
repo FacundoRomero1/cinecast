@@ -44,6 +44,7 @@ import type { AudioSettings, MediaItem, PlaybackSettings } from '../types';
 import { AppShell } from './AppShell';
 import { BackendServerSettings } from './BackendServerSettings';
 import { BrokenReportsPanel } from './BrokenReportsPanel';
+import { AdminErrorLogPanel } from './AdminErrorLogPanel';
 import { ConnectionDiagnosticSection } from './ConnectionDiagnosticSection';
 import { ContinueRow } from './ContinueRow';
 import { FilterBar, type FilterState } from './FilterBar';
@@ -2068,6 +2069,9 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
 
       {/* Herramientas solo para el administrador */}
       {isAdmin && (<>
+        {/* Registro centralizado de errores y reportes listo para agente IA */}
+        <AdminErrorLogPanel />
+
         {/* Gestión de reportes de canales, películas, series y anime caídos */}
         <BrokenReportsPanel />
 
@@ -2519,6 +2523,25 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
                     });
                   }}
                   onClose={() => {
+                    // Restaurar pantalla completa / orientación SOLO cuando el usuario cierra el reproductor
+                    // (nunca al pasar de un capítulo al siguiente).
+                    try {
+                      const bridge = (window as any).CineCastAndroid;
+                      if (bridge && typeof bridge.exitPlayerFullscreen === 'function') {
+                        bridge.exitPlayerFullscreen();
+                      }
+                    } catch (_) {}
+                    if (window.electronAPI?.toggleFullscreen) {
+                      window.electronAPI.toggleFullscreen(false).catch(() => { });
+                    }
+                    try {
+                      if (document.fullscreenElement) {
+                        void document.exitFullscreen?.();
+                      }
+                    } catch (_) {}
+                    try {
+                      (screen.orientation as any)?.unlock?.();
+                    } catch (_) {}
                     setPlayerDetailMedia(null);
                     setIsPlayingLocally(false);
                     setIsScreenInStandby(false);

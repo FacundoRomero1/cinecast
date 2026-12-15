@@ -1,5 +1,5 @@
 import { DeviceInfo, DeviceType, PlaybackState, RemoteCommand } from '../types';
-import { getActiveApiBase, getActiveWsUrl, isAndroidTvDevice, isCapacitorNative, subscribeBackendState } from './apiOrigin';
+import { getActiveApiBase, getActiveWsUrl, isAndroidTvDevice, isCapacitorNative, probeAndSelectBackend, subscribeBackendState } from './apiOrigin';
 
 export type CommandHandler = (command: RemoteCommand, fromDevice?: string) => void;
 export type StateSyncHandler = (state: PlaybackState, fromDevice?: string) => void;
@@ -618,15 +618,30 @@ export class DeviceSyncService {
     const triggerImmediateReconnect = (triggerReason = 'lifecycle-resume') => {
       if (this.isOtherTabActive) return;
       const now = Date.now();
-      if ((!this.isConnected && this.lastConnectAttemptAt > 0 && now - this.lastConnectAttemptAt < 2000) ||
-          (this.ws && this.ws.readyState === WebSocket.CONNECTING && now - this.lastConnectAttemptAt < 2000) ||
-          (this.reconnectTimer && now - this.lastConnectAttemptAt < 2000)) {
-        return;
-      }
       const gapMs = Math.max(
         this.frozenOrHiddenAt ? now - this.frozenOrHiddenAt : 0,
         this.lastInboundWsAt ? now - this.lastInboundWsAt : 0
       );
+      // En APK Android tras desbloquear el teléfono, Android Doze deja el WebSocket semi-abierto
+      // (readyState === OPEN aunque el socket TCP ya murió). Re-sondear LAN y forzar socket fresco.
+      if (
+        isCapacitorNative() &&
+        (triggerReason === 'visibility-visible' ||
+          triggerReason === 'lifecycle-resume' ||
+          triggerReason === 'network-online' ||
+          triggerReason === 'window-pageshow')
+      ) {
+        this.frozenOrHiddenAt = 0;
+        this.isCheckingConnection = false;
+        void this.recoverNativeConnectionAfterWake(triggerReason);
+        return;
+      }
+
+      if ((!this.isConnected && this.lastConnectAttemptAt > 0 && now - this.lastConnectAttemptAt < 1500) ||
+          (this.ws && this.ws.readyState === WebSocket.CONNECTING && now - this.lastConnectAttemptAt < 1500) ||
+          (this.reconnectTimer && now - this.lastConnectAttemptAt < 1500)) {
+        return;
+      }
       const shouldForceReplace =
         !this.ws ||
         this.ws.readyState !== WebSocket.OPEN ||
@@ -642,23 +657,20 @@ export class DeviceSyncService {
 
       this.reconnectDelay = 500;
       this.frozenOrHiddenAt = 0;
-      if (this.ws) {
-        const prev = this.ws;
-        this.ws = null;
-        try {
-          prev.onclose = null;
-          prev.onerror = null;
-          prev.close();
-        } catch (_) {}
-      }
-      this.isConnected = false;
+      this.forceReconnect();
       this.recordConnectionEvent('reconnecting', 'none', triggerReason);
-      this.scheduleReconnect(true);
     };
 
     const checkConnectionOrReconnect = (triggerReason: string) => {
       if (this.isOtherTabActive) return;
       const now = Date.now();
+      const hiddenGap = this.frozenOrHiddenAt ? now - this.frozenOrHiddenAt : 0;
+      // En celular Android, si estuvo bloqueado/oculto >= 3 s, ir directo a recuperación nativa
+      // (re-sondeo LAN + socket fresco) en lugar de confiar en un socket TCP semi-abierto.
+      if (isCapacitorNative() && hiddenGap >= 3000) {
+        triggerImmediateReconnect(triggerReason);
+        return;
+      }
       const isWsOpen = Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
       const recentPong = (now - this.lastPongReceivedAt) < 15000;
 
@@ -783,7 +795,66 @@ export class DeviceSyncService {
     return null;
   }
 
-  public connect(roomId?: string, deviceName?: string, deviceType?: DeviceType) {
+  private wakeRecoveryInFlight: boolean = false;
+
+  private async recoverNativeConnectionAfterWake(reason: string): Promise<void> {
+    if (this.wakeRecoveryInFlight || this.isOtherTabActive) return;
+    this.wakeRecoveryInFlight = true;
+    try {
+      this.recordConnectionEvent('reconnecting', 'none', `wake-${reason}`);
+      const st = await probeAndSelectBackend();
+      let targetRoom: string | undefined = undefined;
+      if (st.mode === 'lan' && st.activeUrl && this.deviceType !== 'screen') {
+        targetRoom = this.roomId || 'cine-home-1';
+        try {
+          const res = await fetch(`${st.activeUrl.replace(/\/+$/, '')}/api/health`, {
+            signal: AbortSignal.timeout(2500),
+          });
+          if (res.ok) {
+            const data = await res.json().catch(() => null);
+            if (typeof data?.activeScreenRoomId === 'string' && data.activeScreenRoomId.trim()) {
+              targetRoom = data.activeScreenRoomId.trim();
+            }
+          }
+        } catch (_) {}
+      }
+      this.forceReconnect(targetRoom);
+    } catch (_) {
+      this.forceReconnect();
+    } finally {
+      setTimeout(() => {
+        this.wakeRecoveryInFlight = false;
+      }, 1200);
+    }
+  }
+
+  /**
+   * Cierra cualquier socket WebSocket previo (incluso semi-abierto tras bloqueo de celular)
+   * y abre una conexión fresca inmediata.
+   */
+  public forceReconnect(roomId?: string): void {
+    this.reconnectDelay = 500;
+    this.isCheckingConnection = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      const prev = this.ws;
+      this.ws = null;
+      try {
+        prev.onopen = null;
+        prev.onmessage = null;
+        prev.onclose = null;
+        prev.onerror = null;
+        prev.close();
+      } catch (_) {}
+    }
+    this.isConnected = false;
+    this.connect(roomId, undefined, undefined, true);
+  }
+
+  public connect(roomId?: string, deviceName?: string, deviceType?: DeviceType, force = false) {
     const prevRoomId = this.roomId;
     const roomChanged = Boolean(roomId && roomId !== prevRoomId);
     if (roomId) {
@@ -826,8 +897,8 @@ export class DeviceSyncService {
     const wsUrl = isCapacitorNative() ? getActiveWsUrl() : `${protocol}//${host}/ws`;
     this.lastBackendWsUrl = wsUrl;
 
-    // Evitar cerrar un WebSocket que ya está conectando o abierto al mismo /ws y sala
-    if (this.ws && this.ws.url === wsUrl) {
+    // Evitar cerrar un WebSocket que ya está conectando o abierto al mismo /ws y sala (salvo force=true)
+    if (!force && this.ws && this.ws.url === wsUrl) {
       if (this.ws.readyState === WebSocket.OPEN) {
         if (roomChanged) {
           this.sendJoin();

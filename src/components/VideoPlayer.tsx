@@ -31,6 +31,8 @@ import { applyProviderRanking, extractCleanRouteAndEp, filterSpanishOnlyServers,
 import { iptvService } from '../services/iptvService';
 import { reportServerPlaybackPenalty, resolveServerPlay } from '../services/resolveService';
 import { watchHistoryService } from '../services/watchHistoryService';
+import { logAppError } from '../services/errorLogger';
+import { getCachedStatus, getDeviceInfo, getSession } from '../license/licenseClient';
 import { AudioSettings, Episode, LiveSportsChannel, MediaItem, PlaybackSettings, RemoteCommand, StreamServer } from '../types';
 
 interface VideoPlayerProps {
@@ -673,18 +675,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, [hasNativeOrientationControl]);
 
-  // Al cerrar/desmontar el reproductor, restaurar siempre orientación libre, barras del sistema y ventana normal en Electron
-  useEffect(() => {
-    return () => {
-      void callNativePlayer('exitFullscreen');
-      if (window.electronAPI?.toggleFullscreen) {
-        window.electronAPI.toggleFullscreen(false).catch(() => { });
-      }
-      try {
-        (screen.orientation as any)?.unlock?.();
-      } catch (_) { }
-    };
-  }, [callNativePlayer]);
+  // Nota: NO salir de pantalla completa al desmontar <VideoPlayer>, porque cada cambio de capítulo
+  // remonta <VideoPlayer> y eso sacaba de pantalla completa a la PC en medio de una maratón.
+  // La salida real de pantalla completa ocurre en NewApp.tsx cuando se cierra el reproductor.
 
   // Tarea A: Extracción robusta de TMDB ID que soporta tmdb-series-1418_s1_e15, slugs y números
   const tmdbIdToUse = useMemo(() => {
@@ -1488,25 +1481,82 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
       const absParam = selectedSeason > 1 && absoluteEpisode > selectedEpisode ? `&absoluteEpisode=${absoluteEpisode}` : '';
       const animeUrl = `/api/anime/servers?tmdbId=${tmdbIdToUse}&title=${encodeURIComponent(media.title)}&season=${selectedSeason}&episode=${selectedEpisode}${absParam}&runtime=${expectedRuntime}`;
-      console.log(`[VideoPlayer] [Anime] Consultando Meta-Orquestador de Anime en ${animeUrl}...`);
+      const preferredAudioLang: 'latino' | 'sub' =
+        audioPrefs.getForMedia(mediaKey, selectedSeason, selectedEpisode)?.audio ||
+        audioPrefs.getPreferredLanguage();
+
+      console.log(`[VideoPlayer] [Anime] Consultando Meta-Orquestador de Anime en ${animeUrl} (preferencia=${preferredAudioLang})...`);
       fetch(animeUrl, { signal: abortController.signal })
         .then(async (r) => (r.ok ? r.json() : null))
-        .then((data) => {
+        .then(async (data) => {
           if (!isMounted || serversEpochRef.current !== epoch) return;
-          if (data?.success && Array.isArray(data.servers) && data.servers.length > 0) {
-            console.log(`[VideoPlayer] [Anime] ${data.servers.length} servidores especializados obtenidos.`);
-            const animeServers: StreamServer[] = data.servers.map((s: any, idx: number) => ({
-              id: s.id || `anime-${s.provider}-${s.name || idx}-${s.url}`,
-              providerId: s.provider,
-              name: s.name || `${s.provider.toUpperCase()} (${s.type === 'hls' ? 'HLS' : 'Embed'})`,
-              url: s.url,
-              type: s.type,
-              playable: s.type === 'hls' ? 'hls' : 'iframe',
-              language: s.language === 'latino' ? 'Latino' : 'Sub Español',
-              validated: true,
-              qualityScore: s.qualityScore,
-            }));
+          const animeServers: StreamServer[] =
+            data?.success && Array.isArray(data.servers)
+              ? data.servers.map((s: any, idx: number) => ({
+                  id: s.id || `anime-${s.provider}-${s.name || idx}-${s.url}`,
+                  providerId: s.provider,
+                  name: s.name || `${s.provider.toUpperCase()} (${s.type === 'hls' ? 'HLS' : 'Embed'})`,
+                  url: s.url,
+                  type: s.type,
+                  playable: s.type === 'hls' ? 'hls' : 'iframe',
+                  language: s.language === 'latino' ? 'Latino' : 'Sub Español',
+                  validated: true,
+                  qualityScore: s.qualityScore,
+                }))
+              : [];
 
+          const hasAnimeLatino = animeServers.some((s) => isLatinoServerMatch(s));
+          let mmLatinoServer: StreamServer | null = null;
+
+          // Si el usuario prefiere Latino y los extractores de anime solo devolvieron Sub Español
+          // (ej. Baki Hanma T2E9 en JKAnime), consultar MovieMaster en Latino antes de caer a Sub.
+          if (preferredAudioLang === 'latino' && !hasAnimeLatino && tmdbIdToUse) {
+            try {
+              const mmCtrl = new AbortController();
+              const mmTimer = setTimeout(() => mmCtrl.abort(), 8000);
+              const onAbort = () => mmCtrl.abort();
+              abortController.signal.addEventListener('abort', onAbort, { once: true });
+              const mmRes = await fetch('/api/mm/play', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  tmdb: tmdbIdToUse,
+                  type: directType,
+                  season: selectedSeason,
+                  episode: selectedEpisode,
+                  lang: 'latino',
+                  onlyLangs: ['latino', 'castellano'],
+                }),
+                signal: mmCtrl.signal,
+              });
+              clearTimeout(mmTimer);
+              abortController.signal.removeEventListener('abort', onAbort);
+              if (mmRes.ok) {
+                const mmJson = await mmRes.json().catch(() => null);
+                if (mmJson?.manifestUrl) {
+                  const lbl = mmJson.lang === 'castellano' ? 'Castellano' : 'Latino';
+                  mmLatinoServer = {
+                    id: `mm-anime-lat-${tmdbIdToUse}-${selectedSeason}-${selectedEpisode}`,
+                    providerId: 'moviemaster',
+                    name: `MovieMaster ${mmJson.serverName || 'Servidor 1'} (${lbl})`,
+                    mmServerName: mmJson.serverName,
+                    mmLang: mmJson.lang || 'latino',
+                    url: mmJson.manifestUrl,
+                    type: 'hls',
+                    playable: 'hls',
+                    language: lbl,
+                    audioLangs: [mmJson.lang === 'castellano' ? 'es' : 'latino'],
+                    validated: true,
+                    durationSec: mmJson.durationSec,
+                  } as any;
+                }
+              }
+            } catch (_) {}
+          }
+
+          if (!isMounted || serversEpochRef.current !== epoch) return;
+
+          if (mmLatinoServer || animeServers.length > 0) {
             const traditionalServers = generateServersForMedia({
               tmdbId: tmdbIdToUse,
               title: media.title,
@@ -1515,17 +1565,31 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               episode: selectedEpisode,
             }).filter((s) => s.id !== 'direct-hls');
 
+            // Ordenar los candidatos respetando el idioma elegido por el usuario (Latino o Sub)
+            const sortedAnime = [...animeServers].sort((a, b) => {
+              const aMatchesPref = preferredAudioLang === 'latino' ? isLatinoServerMatch(a) : !isLatinoServerMatch(a);
+              const bMatchesPref = preferredAudioLang === 'latino' ? isLatinoServerMatch(b) : !isLatinoServerMatch(b);
+              if (aMatchesPref !== bMatchesPref) return aMatchesPref ? -1 : 1;
+              return 0;
+            });
+
+            const orderedPrimary = mmLatinoServer ? [mmLatinoServer, ...sortedAnime] : sortedAnime;
+
             setResolvedServers((prev) => {
               if (serversEpochRef.current !== epoch) return prev;
-              const combined = [...animeServers, ...(prev || []), ...traditionalServers];
+              const combined = [...orderedPrimary, ...(prev || []), ...traditionalServers];
               return deduplicateServers(combined, episodeKey);
             });
-            const first = animeServers[0];
+
+            const first = orderedPrimary[0];
             if (first) {
               setSelectedServerName(first.name);
               if (first.type !== 'iframe' && first.url) {
                 setVideoSrc(first.url);
               }
+            }
+            if (preferredAudioLang === 'latino' && !mmLatinoServer && !hasAnimeLatino) {
+              triggerSignalToast('Este episodio no está disponible en Latino · Reproduciendo en Sub Español');
             }
             setIsResolving(false);
             setIsPlaying(true);
@@ -3454,6 +3518,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }
             if (!data.fatal) return;
             console.warn('[VideoPlayer] Error fatal en Hls.js stream:', data.type, data.details);
+            logAppError('playback', `HLS fatal: ${data.type} / ${data.details} (code=${respCode})`, {
+              title: mediaRef.current?.title,
+              tmdbId: tmdbIdToUse || null,
+              season: isSeriesOrAnime ? selectedSeasonRef.current : undefined,
+              episode: isSeriesOrAnime ? selectedEpisodeRef.current : undefined,
+              serverName: activeServerRef.current?.name,
+              serverUrl: videoSrc,
+            });
             hlsSuccessCallbackRef.current = null;
             hlsInstance?.destroy();
             advanceToNextServerRef.current(`error fatal de hls.js (${data.details})`);
@@ -4304,9 +4376,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (realState && realState.found) {
         simulatedTimeRef.current = realState.currentTime;
         setCurrentTime(realState.currentTime);
-        if (!seekUnsupported) {
-          setIsEstimatedTime(false);
+        // Si ya tenemos acceso real al <video> dentro del embed, los saltos y la barra sí funcionan
+        if (seekUnsupportedRef.current && realState.currentTime > 0) {
+          seekUnsupportedRef.current = false;
+          setSeekUnsupported(false);
         }
+        setIsEstimatedTime(false);
         if (realState.duration > 0) {
           setDuration(realState.duration);
         }
@@ -4362,11 +4437,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
         broadcastImmediate(realState.isPlaying);
 
-        if (!seekUnsupported && realState.currentTime >= 5 && Math.round(realState.currentTime) % 4 === 0) {
+        // Guardar progreso siempre (incluso si falló el auto-resume inicial) cada 5 s para no perder
+        // títulos como Baki de "Continuar viendo" cuando se controla desde el celular.
+        const nowSaveMs = Date.now();
+        if (
+          media?.category !== 'live_tv' &&
+          realState.currentTime >= 2 &&
+          nowSaveMs - lastProgressSaveAtRef.current >= 5000
+        ) {
+          lastProgressSaveAtRef.current = nowSaveMs;
           watchHistoryService.saveProgress({
-            mediaItem: media, episodeItem: episode,
-            seasonNumber: selectedSeason, episodeNumber: selectedEpisode,
-            currentTime: realState.currentTime, duration: realState.duration > 0 ? realState.duration : 5400,
+            mediaItem: media,
+            episodeItem: episode,
+            seasonNumber: selectedSeason,
+            episodeNumber: selectedEpisode,
+            currentTime: realState.currentTime,
+            duration: realState.duration > 0 ? realState.duration : 5400,
           });
         }
       } else if (isIframeMode && isPlaying) {
@@ -4378,7 +4464,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           broadcastImmediate(undefined, { estimated: true });
         }
         // Guardar progreso también en modo embed/móvil para que aparezca en "Continuar viendo"
-        if (t >= 8 && t % 8 === 0 && media?.category !== 'live_tv') {
+        const nowSaveMs = Date.now();
+        if (
+          media?.category !== 'live_tv' &&
+          t >= 3 &&
+          nowSaveMs - lastProgressSaveAtRef.current >= 5000
+        ) {
+          lastProgressSaveAtRef.current = nowSaveMs;
           watchHistoryService.saveProgress({
             mediaItem: media,
             episodeItem: episode,
@@ -4474,7 +4566,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const finalTime = meta.isIframe
       ? Math.max(lastRealTimeRef.current || 0, simulatedTimeRef.current || 0)
       : Math.max(videoRef.current?.currentTime || 0, lastRealTimeRef.current || 0);
-    if (finalTime >= 5 && meta.media?.category !== 'live_tv') {
+    if (finalTime >= 2 && meta.media?.category !== 'live_tv') {
       watchHistoryService.saveProgress({
         mediaItem: meta.media,
         episodeItem: meta.episode,
@@ -4483,6 +4575,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         currentTime: finalTime,
         duration: meta.duration > 0 ? meta.duration : 5400,
       });
+    }
+    // Liberar buffers y decodificadores de video al cambiar capítulo o cerrar (clave en PCs con poca RAM)
+    const vEl = videoRef.current;
+    if (vEl) {
+      try {
+        vEl.pause();
+        vEl.removeAttribute('src');
+        vEl.load();
+      } catch (_) {}
     }
     if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
     if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
@@ -5704,13 +5805,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      audioPrefs.setPreferredLanguage('latino');
                       const latIdx = availableServers.findIndex((s) => isLatinoServerMatch(s));
                       if (latIdx !== -1) {
                         handleSelectServer(latIdx);
                         audioPrefs.setForMedia(mediaKey, availableServers[latIdx].name, 'latino', selectedSeason, selectedEpisode);
-                      } else if (availableServers.length > 0) {
-                        handleSelectServer(0);
-                        audioPrefs.setForMedia(mediaKey, availableServers[0].name, 'latino', selectedSeason, selectedEpisode);
+                      } else {
+                        triggerSignalToast('Este episodio no tiene servidores en Latino disponibles (preferencia guardada)');
                       }
                       setShowSettingsMenu(false);
                     }}
@@ -5724,6 +5825,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      audioPrefs.setPreferredLanguage('sub');
                       const strictSubIdx = availableServers.findIndex((s) => isSubServerMatch(s) && !isLatinoServerMatch(s));
                       const subIdx = strictSubIdx !== -1 ? strictSubIdx : availableServers.findIndex((s) => isSubServerMatch(s));
                       if (subIdx !== -1) {
@@ -5833,6 +5935,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 type="button"
                 onClick={() => {
                   const srv = activeServerRef.current;
+                  const repSession = getSession();
+                  const repCached = getCachedStatus();
+                  const repDevice = getDeviceInfo();
                   fetch('/api/report-broken', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -5845,6 +5950,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       serverName: srv?.name || '',
                       serverUrl: srv?.url || videoSrc || '',
                       buildMarker: (window as any).__cinecastBuild || undefined,
+                      username: repCached?.username || repSession?.username || undefined,
+                      platform: repDevice.platform || repDevice.name || undefined,
                     }),
                   })
                     .then((r) => (r.ok ? triggerSignalToast('🚩 Reporte guardado en Configuración') : triggerSignalToast('No se pudo guardar el reporte')))

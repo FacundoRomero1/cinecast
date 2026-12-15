@@ -7,6 +7,7 @@ import { authService } from '../services/authService';
 import { deviceSync } from '../services/deviceSync';
 import { generateServersForMedia, refreshProviderHealth } from '../services/embedService';
 import { watchHistoryService, WatchProgressItem } from '../services/watchHistoryService';
+import { installGlobalErrorLogger } from '../services/errorLogger';
 import { isAndroidTvDevice, subscribeBackendState } from '../services/apiOrigin';
 import {
   buildHistoryQueryParams,
@@ -728,6 +729,7 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   // Initial connection to sync network + Auto-connect to permanent home if available
   useEffect(() => {
+    installGlobalErrorLogger();
     // If user has a permanent home saved and no room in URL, use home room
     const params = new URLSearchParams(window.location.search);
     const roomInUrl = params.get('room');
@@ -1177,6 +1179,16 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           setIsScreenInStandby(false);
           setPlayerInitialTime(initTime);
           setIsPlayingLocally(true);
+          if (cleanMediaItem.category !== 'live_tv') {
+            watchHistoryService.saveProgress({
+              mediaItem: cleanMediaItem,
+              episodeItem: ep,
+              seasonNumber: ep?.seasonNumber,
+              episodeNumber: ep?.episodeNumber,
+              currentTime: Math.max(initTime, 10),
+              duration: 5400,
+            });
+          }
           triggerNotification(`🎬 Reproduciendo en Pantalla: ${cleanMediaItem.title}`);
 
           if (typeof window !== 'undefined' && (window as any).electronAPI) {
@@ -2022,6 +2034,16 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setActiveEpisode(nextEp);
       setPlayerInitialTime(0);
       setIsPlayingLocally(true);
+      if (updatedMedia.category !== 'live_tv') {
+        watchHistoryService.saveProgress({
+          mediaItem: updatedMedia,
+          episodeItem: nextEp,
+          seasonNumber: targetSeason,
+          episodeNumber: targetEpNum,
+          currentTime: 10,
+          duration: 5400,
+        });
+      }
       setRemotePlaybackState((prev) => {
         const nextState: PlaybackState = {
           ...prev,

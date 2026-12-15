@@ -33,7 +33,8 @@ export interface WatchProgressItem {
 const STORAGE_KEY = 'cinecast_watch_progress_v2';
 const MY_LIST_V2_KEY = 'cinecast_my_list_v2';
 const MY_LIST_V1_KEY = 'cinecast_my_list';
-const MAX_HISTORY_ITEMS = 30;
+const MAX_HISTORY_ITEMS = 12;
+const MAX_CONTINUE_WATCHING = 6;
 
 class WatchHistoryService {
   constructor() {
@@ -95,17 +96,26 @@ class WatchHistoryService {
   }
 
   /**
-   * Obtiene los títulos que el usuario dejó a medias (más de 5 segundos y menos del 95% completado)
+   * Obtiene hasta 6 títulos recientes para "Continuar Viendo".
+   * Las películas completadas (>= 95%) se ocultan; las series/animes se mantienen
+   * para poder retomar la temporada/capítulo siguiente sin perder el rastro.
    */
   public getContinueWatchingList(): WatchProgressItem[] {
     const all = this.getAll();
-    return all.filter((item) => {
-      if (item.category === 'live_tv' || item.type === 'live_tv') return false;
-      if (item.currentTime < 1) return false;
-      // Si ya vio más del 95%, se considera terminado
-      if (item.duration > 0 && (item.currentTime / item.duration) >= 0.95) return false;
-      return true;
-    });
+    return all
+      .filter((item) => {
+        if (item.category === 'live_tv' || item.type === 'live_tv') return false;
+        if (item.currentTime < 1) return false;
+        const isSeries =
+          item.type === 'series' ||
+          item.category === 'series' ||
+          item.category === 'anime' ||
+          Boolean(item.seasonNumber || item.episodeNumber);
+        // Solo ocultar películas terminadas (>= 95%); en series/anime mantener para seguir maratoneando
+        if (!isSeries && item.duration > 0 && (item.currentTime / item.duration) >= 0.95) return false;
+        return true;
+      })
+      .slice(0, MAX_CONTINUE_WATCHING);
   }
 
   /**
@@ -310,8 +320,10 @@ class WatchHistoryService {
         ingest(localSrvItems);
         ingest(localItems);
       } else if (cloudRes.updatedAt && cloudRes.updatedAt !== prevCloudTs && Number.isFinite(cloudUpdatedMs)) {
-        // Otro dispositivo actualizó la nube (incluidos borrados): conservar solo ítems locales vistos después
-        const newerLocal = localItems.filter((it) => Number(it.lastWatchedAt || 0) > cloudUpdatedMs);
+        // Otro dispositivo actualizó la nube (incluidos borrados): conservar ítems locales o del servidor LAN vistos después
+        const newerLocal = [...localItems, ...localSrvItems].filter(
+          (it) => Number(it.lastWatchedAt || 0) > cloudUpdatedMs
+        );
         ingest(newerLocal);
         if (newerLocal.length > 0) {
           void pushCloudWatchHistory(profileId, newerLocal).then((res) => {
@@ -323,9 +335,10 @@ class WatchHistoryService {
           try { localStorage.setItem(tsKey, cloudRes.updatedAt); } catch (_) { }
         }
       } else {
+        ingest(localSrvItems);
         ingest(localItems);
         // Primera sincronización del perfil a la nube: subir historial local deduplicado
-        if (cloudRes.updatedAt === null && localItems.length > 0) {
+        if (cloudRes.updatedAt === null && (localItems.length > 0 || localSrvItems.length > 0)) {
           const initialMerged = Array.from(map.values())
             .sort((a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0))
             .slice(0, MAX_HISTORY_ITEMS);
