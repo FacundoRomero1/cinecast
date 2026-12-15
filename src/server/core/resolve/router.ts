@@ -660,12 +660,21 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
         console.log(`[anime/servers] Mapeo T${season}E${episode} -> episodio absoluto ${effectiveEpisode} (tmdb=${tmdbId})`);
       }
       let servers = await resolveAnimeServers(tmdbId || '0', rawTitle || tmdbId, effectiveEpisode, runtime, season, episode);
-      // Si el sitio separa temporadas en slugs propios (ej. "Black Clover 2") en vez de numeración continua,
+      // Si el sitio separa temporadas en slugs propios (ej. "Baki 2") en vez de numeración continua,
       // probar con título + número de temporada y el número de episodio local, sin caer nunca a T1.
-      if (season > 1 && servers.length === 0 && rawTitle) {
+      // Se hace también cuando solo hay servidores Latino (Latanime) para no perder las opciones Subtituladas.
+      const hasSub = servers.some((s) => s.language !== 'latino');
+      if (season > 1 && rawTitle && (servers.length === 0 || !hasSub)) {
         const seasonalTitle = `${rawTitle} ${season}`;
-        console.log(`[anime/servers] Sin resultados en ep absoluto ${effectiveEpisode}; probando temporada separada "${seasonalTitle}" ep=${episode}`);
-        servers = await resolveAnimeServers(tmdbId || '0', seasonalTitle, episode, runtime, season, episode);
+        console.log(`[anime/servers] Completando con temporada separada "${seasonalTitle}" ep=${episode} (actuales=${servers.length}, sub=${hasSub})`);
+        const extra = await resolveAnimeServers(tmdbId || '0', seasonalTitle, episode, runtime, season, episode);
+        const seen = new Set(servers.map((s) => s.url));
+        for (const s of extra) {
+          if (s.url && !seen.has(s.url)) {
+            seen.add(s.url);
+            servers.push(s);
+          }
+        }
       }
       res.json({
         success: true,

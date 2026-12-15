@@ -187,9 +187,10 @@ export function parseLatanimeEpisodeHtml(html: string, slug?: string): AnimeServ
     if (s.includes('streamwish') || s.includes('voe')) return 2;
     if (s.includes('ok.ru')) return 3;
     if (s.includes('mp4upload')) return 4;
-    if (s.includes('sendvid')) return 5;
-    if (s.includes('uqload')) return 6;
-    if (s.includes('drive.google.com')) return 7;
+    if (s.includes('drive.google.com')) return 5;
+    if (s.includes('sendvid')) return 6;
+    // Uqload muestra ventanas falsas ("Instalá Ad Blocker Pro"): último recurso
+    if (s.includes('uqload')) return 9;
     return 8;
   };
 

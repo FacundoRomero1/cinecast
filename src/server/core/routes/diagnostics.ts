@@ -50,9 +50,9 @@ export interface ServerErrorLogEntry {
 }
 
 function getDataDir(): string {
-  return process.env.CINECAST_DATA_DIR?.trim()
-    ? path.resolve(process.env.CINECAST_DATA_DIR.trim())
-    : path.join(process.cwd(), '.cinecast-data');
+  if (process.env.CINECAST_DATA_DIR?.trim()) return path.resolve(process.env.CINECAST_DATA_DIR.trim());
+  if (process.env.CINECAST_REPORTS_DIR?.trim()) return path.resolve(process.env.CINECAST_REPORTS_DIR.trim());
+  return path.join(process.cwd(), '.cinecast-data');
 }
 
 function getBrokenReportsPath(): string {

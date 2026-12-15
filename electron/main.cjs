@@ -344,6 +344,63 @@ function registrableDomain(hostname) {
 
 // Patrones de red para el filtro "camaleón" (dominio exacto + subdominios)
 const AD_FILTER_PATTERNS = AD_HOSTS.flatMap((h) => [`*://${h}/*`, `*://*.${h}/*`]);
+const AD_FILTER_HOST_TEST = (u) => isAdHostUrl(u);
+
+// ── Motor de listas de filtros (mismas listas que usan uBlock/Brave: EasyList, EasyPrivacy, malware) ──
+// Se carga en segundo plano con caché en disco; si no hay internet al arrancar, se usa la caché previa.
+let adFilterEngine = null;
+let AdblockRequest = null;
+let tldGetDomain = null;
+const RT_MAP = {
+  mainFrame: 'main_frame', subFrame: 'sub_frame', stylesheet: 'stylesheet', script: 'script',
+  image: 'image', font: 'font', object: 'object', xhr: 'xmlhttprequest', ping: 'ping',
+  cspReport: 'csp_report', media: 'media', webSocket: 'websocket', other: 'other',
+};
+function filterEngineMatches(url, sourceUrl, resourceType) {
+  if (!adFilterEngine || !AdblockRequest) return false;
+  try {
+    const req = AdblockRequest.fromRawDetails({ url, sourceUrl: sourceUrl || url, type: RT_MAP[resourceType] || 'other' });
+    const { match } = adFilterEngine.match(req);
+    return Boolean(match);
+  } catch (_) {
+    return false;
+  }
+}
+async function initAdFilterEngine() {
+  try {
+    const adblocker = require('@ghostery/adblocker');
+    AdblockRequest = adblocker.Request;
+    try {
+      tldGetDomain = require('tldts-experimental').getDomain;
+    } catch (_) {}
+    const cachePath = path.join(app.getPath('userData'), 'adblock-engine-v2.bin');
+    adFilterEngine = await adblocker.FiltersEngine.fromPrebuiltAdsAndTracking(fetch, {
+      path: cachePath,
+      read: async (p) => fs.promises.readFile(p),
+      write: async (p, buf) => {
+        await fs.promises.mkdir(path.dirname(p), { recursive: true });
+        await fs.promises.writeFile(p, buf);
+      },
+    });
+    console.log('[AdBlock] Motor de listas de filtros listo');
+  } catch (err) {
+    console.warn('[AdBlock] No se pudo cargar el motor de filtros (se usa la lista propia):', err && err.message);
+  }
+}
+function getCosmeticCssFor(url) {
+  if (!adFilterEngine) return '';
+  try {
+    const hostname = new URL(url).hostname;
+    const domain = (tldGetDomain ? tldGetDomain(hostname) : null) || hostname;
+    const { styles } = adFilterEngine.getCosmeticsFilters({
+      url, hostname, domain,
+      getBaseRules: true, getInjectionRules: false, getExtendedRules: false, getRulesFromHostname: true,
+    });
+    return styles || '';
+  } catch (_) {
+    return '';
+  }
+}
 
 // Escudo inyectado en TODOS los iframes: window.open devuelve una ventana falsa "abierta"
 // (closed:false) para que el reproductor crea que el anuncio se mostró y arranque el video.
@@ -383,7 +440,8 @@ const AD_SHIELD = `(function(){
 const GAMBLING_SHIELD = `(function(){
   if (window.__cineBet) return;
   window.__cineBet = true;
-  var RE = new RegExp('orobet|1xbet|bet365|betano|betway|bwin|codere|caliente[.]mx|1win|mostbet|melbet|22bet|betwinner|linebet|parimatch|pin-?up|stake[.]com|betsson|rivalo|megapari|bc[.]game|casino|apuestas', 'i');
+  var RE = new RegExp('orobet|1xbet|bet365|betano|betway|bwin|codere|caliente[.]mx|1win|mostbet|melbet|22bet|betwinner|linebet|parimatch|pin-?up|stake[.]com|betsson|rivalo|megapari|bc[.]game|casino|apuestas|chromewebstore[.]google[.]com|chrome[.]google[.]com/webstore', 'i');
+  var SCARE_RE = /ad\s*blocker\s*pro|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension/i;
 
   // 1) Clicks en enlaces de apuestas: se anulan (no navegan ni abren popup)
   document.addEventListener('click', function(e){
@@ -415,7 +473,9 @@ const GAMBLING_SHIELD = `(function(){
         }
       }
       var alt = (el.getAttribute && (el.getAttribute('alt') || el.getAttribute('title') || '')) + '';
-      return RE.test(alt);
+      if (RE.test(alt)) return true;
+      var txt = (el.innerText || '').slice(0, 500);
+      return Boolean(txt && SCARE_RE.test(txt));
     } catch(_){ return false; }
   }
   function sweep(){
@@ -433,9 +493,9 @@ const GAMBLING_SHIELD = `(function(){
         var cs = window.getComputedStyle(el);
         if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
         var z = parseInt(cs.zIndex, 10) || 0;
-        if (z < 1000) continue;
+        if (z < 100) continue;
         var r = el.getBoundingClientRect();
-        if (r.width >= vw * 0.5 && r.height >= vh * 0.5 && isBetNode(el)) el.remove();
+        if (((r.width >= vw * 0.3 && r.height >= vh * 0.25) || z >= 1000) && isBetNode(el)) el.remove();
       }
     } catch(_){}
   }
@@ -485,31 +545,39 @@ const AD_CSS = `
   }
 `;
 
-// Script de auto-play y clic simulado en el centro del reproductor embed
+// Script de auto-play inicial (1 sola vez por frame; jamás reanuda si el usuario pausó)
 const clickScript = `
-  setTimeout(() => {
-    try {
-      const video = document.querySelector('video');
-      if (video) {
-        video.play().catch(e => console.log('Autoplay blocked'));
-        const centerX = window.innerWidth / 2;
-        const centerY = window.innerHeight / 2;
-        const clickEvent = new MouseEvent('click', {
-          bubbles: true, cancelable: true, view: window,
-          clientX: centerX, clientY: centerY
-        });
-        document.elementFromPoint(centerX, centerY)?.dispatchEvent(clickEvent);
-      } else {
-        const centerX = window.innerWidth / 2;
-        const centerY = window.innerHeight / 2;
-        const clickEvent = new MouseEvent('click', {
-          bubbles: true, cancelable: true, view: window,
-          clientX: centerX, clientY: centerY
-        });
-        document.elementFromPoint(centerX, centerY)?.dispatchEvent(clickEvent);
-      }
-    } catch (_) {}
-  }, 2000);
+  (function(){
+    if (window.__cineClickDone || window.__cineUserPaused) return;
+    window.__cineClickDone = true;
+    setTimeout(() => {
+      try {
+        if (window.__cineUserPaused) return;
+        const video = document.querySelector('video');
+        if (video) {
+          if (!video.paused || video.currentTime > 1) return;
+          video.play().catch(() => {
+            if (window.__cineUserPaused || !video.paused) return;
+            const centerX = window.innerWidth / 2;
+            const centerY = window.innerHeight / 2;
+            const clickEvent = new MouseEvent('click', {
+              bubbles: true, cancelable: true, view: window,
+              clientX: centerX, clientY: centerY
+            });
+            document.elementFromPoint(centerX, centerY)?.dispatchEvent(clickEvent);
+          });
+        } else {
+          const centerX = window.innerWidth / 2;
+          const centerY = window.innerHeight / 2;
+          const clickEvent = new MouseEvent('click', {
+            bubbles: true, cancelable: true, view: window,
+            clientX: centerX, clientY: centerY
+          });
+          document.elementFromPoint(centerX, centerY)?.dispatchEvent(clickEvent);
+        }
+      } catch (_) {}
+    }, 2000);
+  })();
 `;
 
 // Proveedores embed configurados en embedService.ts (para el chequeo de salud)
@@ -755,6 +823,10 @@ function startEmbeddedServer() {
     const PORT = ENV_PORT;
     const baseDir = path.join(__dirname, '..');
     const userDataPath = ENV_DATA_DIR || app.getPath('userData');
+    // Reportes y logs de errores: nunca escribir en "C:\Program Files\..." (solo lectura en la PC instalada)
+    if (!process.env.CINECAST_REPORTS_DIR) {
+      process.env.CINECAST_REPORTS_DIR = path.join(userDataPath, '.cinecast-data');
+    }
     const posterCacheDir = path.join(userDataPath, 'poster_cache');
     const mediaCacheDir = path.join(userDataPath, 'media_cache');
     const accountsFilePath = getAccountsFilePath();
@@ -1134,11 +1206,34 @@ function createWindow() {
     else if (/\.(png|gif|jpe?g|webp|svg)(\?|$)/i.test(u)) target = 'cine://blank/pixel.gif';
     callback({ redirectURL: target });
   };
-  customSession.webRequest.onBeforeRequest({ urls: AD_FILTER_PATTERNS }, fakeAdResponse);
+  const APP_BYPASS_RE = /^https?:\/\/(?:localhost|127\.0\.0\.1|(?:[^/]*\.)?(?:themoviedb\.org|tmdb\.org|onrender\.com|youtube\.com|googlevideo\.com|ytimg\.com|spotify\.com|scdn\.co|spotifycdn\.com))(?::|\/|$)/i;
+  const handleAdRequest = (details, callback, bypassAppHosts) => {
+    const u = details.url || '';
+    if (isDiagnosticMode) return callback({ cancel: false });
+    if (!/^https?:/i.test(u) || /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(u)) {
+      return callback({ cancel: false });
+    }
+    if (AD_FILTER_HOST_TEST(u)) return fakeAdResponse(details, callback);
+    if (bypassAppHosts && APP_BYPASS_RE.test(u)) return callback({ cancel: false });
+    const rt = details.resourceType || 'other';
+    if (rt === 'mainFrame' || rt === 'media' || /\.(m3u8|ts|mp4|m4s|webm|vtt|srt)(\?|$)/i.test(u)) {
+      return callback({ cancel: false });
+    }
+    if (isLegitEmbedHostUrl(u) || CAPTCHA_WHITELIST.some((cw) => u.includes(cw))) {
+      return callback({ cancel: false });
+    }
+    if (filterEngineMatches(u, details.referrer || (details.frame && details.frame.url) || '', rt)) {
+      return fakeAdResponse(details, callback);
+    }
+    callback({ cancel: false });
+  };
+  customSession.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => handleAdRequest(details, callback, true));
   session.defaultSession.webRequest.onBeforeRequest({ urls: AD_FILTER_PATTERNS }, fakeAdResponse);
 
   const videoSesForTrace = session.fromPartition('persist:videosession', { cache: true });
-  videoSesForTrace.webRequest.onBeforeRequest({ urls: AD_FILTER_PATTERNS }, fakeAdResponse);
+  // Sesión de video: bloqueo por listas públicas (EasyList/EasyPrivacy/malware vía Ghostery) + hosts propios.
+  // Nunca se bloquea el documento del reproductor ni pedidos de video (media / .m3u8 / .ts / .mp4).
+  videoSesForTrace.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => handleAdRequest(details, callback, false));
   registerCineProtocol(videoSesForTrace);
   loadDiagnostics.hookVideoSessionNetwork(videoSesForTrace);
 
@@ -1443,6 +1538,14 @@ function createWindow() {
       contents.on('will-navigate', blockGamblingNav);
       contents.on('will-frame-navigate', blockGamblingNav);
       contents.on('will-redirect', blockGamblingNav);
+
+      // Ocultar elementos de anuncios (banners, overlays falsos tipo "Instalá Ad Blocker Pro") con reglas cosméticas
+      const applyCosmeticFilters = () => {
+        if (isDiagnosticMode || !contents || contents.isDestroyed()) return;
+        const css = getCosmeticCssFor(contents.getURL() || '');
+        if (css) contents.insertCSS(css, { cssOrigin: 'user' }).catch(() => {});
+      };
+      contents.on('dom-ready', applyCosmeticFilters);
     }
 
     // Redirects del embed: se permiten los del mismo sitio (framextv.tech, vidfast.pro, ...) y los de hosts
@@ -1927,6 +2030,7 @@ ipcMain.handle('get-real-media-state', async () => {
   const frames = getAllFrames();
   let best = null;
   let anyEmbedUnavailable = false;
+  let anyEmbedConnecting = false;
   for (const frame of frames) {
     try {
       const res = await frame.executeJavaScript(`(() => {
@@ -1949,16 +2053,23 @@ ipcMain.handle('get-real-media-state', async () => {
             };
           }
         }
-        if (location.hostname.includes('moviemaster.lat')) {
-          const txt = (document.body ? (document.body.innerText || '') : '').toLowerCase();
-          if (
-            txt.includes('ninguna opción responde') ||
-            txt.includes('ninguna opcion responde') ||
-            txt.includes('aún no hay opciones') ||
-            txt.includes('aun no hay opciones') ||
-            txt.includes('contenido no disponible')
-          ) {
+        const isLocalFrame = /^(localhost|127\.0\.0\.1)$/i.test(location.hostname) || location.protocol === 'file:' || location.href === 'about:blank';
+        if (!isLocalFrame) {
+          const txt = (document.body ? (document.body.innerText || '') : '').toLowerCase().slice(0, 4000);
+          const DEAD_MARKERS = [
+            'ninguna opción responde', 'ninguna opcion responde',
+            'aún no hay opciones', 'aun no hay opciones', 'contenido no disponible',
+            'заблокировано', 'авторских прав', 'видео недоступно', 'видео удалено',
+            'temporarily unavailable', 'video is unavailable', 'video unavailable',
+            'file was deleted', 'file not found', 'video not found', 'file is no longer available',
+            'has been removed', 'was removed',
+            'archivo no encontrado', 'video no disponible', 'vídeo no disponible'
+          ];
+          if (DEAD_MARKERS.some((m) => txt.includes(m))) {
             return { found: false, unavailable: true, frameUrl: location.href || '' };
+          }
+          if (location.hostname.includes('moviemaster.lat') && txt.includes('conectando con')) {
+            return { found: false, connecting: true, frameUrl: location.href || '' };
           }
         }
         return null;
@@ -1969,6 +2080,8 @@ ipcMain.handle('get-real-media-state', async () => {
         }
       } else if (res && res.unavailable) {
         anyEmbedUnavailable = true;
+      } else if (res && res.connecting) {
+        anyEmbedConnecting = true;
       }
     } catch (_) {}
   }
@@ -1977,6 +2090,9 @@ ipcMain.handle('get-real-media-state', async () => {
   }
   if (anyEmbedUnavailable) {
     return { found: false, unavailable: true, detectedTracks: lastDetectedTracks };
+  }
+  if (anyEmbedConnecting) {
+    return { found: false, connecting: true, detectedTracks: lastDetectedTracks };
   }
   if (lastDetectedTracks) {
     return { found: false, detectedTracks: lastDetectedTracks };
@@ -2001,6 +2117,9 @@ ipcMain.handle('control-active-media', async (_event, { action, value }) => {
         const value = ${JSON.stringify(value)};
 
         if (action === 'autoCommitPlay') {
+          if (window.__cineUserPaused) {
+            return { acted: false, hasMedia: true, isPlaying: false, currentTime: 0, userPaused: true };
+          }
           if (location.href.startsWith('http://localhost') || location.href.startsWith('http://127.0.0.1') || location.href === 'about:blank') {
             return { acted: false, hasMedia: false, isPlaying: false, currentTime: 0 };
           }
@@ -2134,19 +2253,29 @@ ipcMain.handle('control-active-media', async (_event, { action, value }) => {
 
           const wasPaused = el.paused;
           if (action === 'play') {
+            window.__cineUserPaused = false;
             if (wasPaused) {
               try { await el.play(); } catch (_) {}
             }
             acted = true;
           } else if (action === 'pause') {
+            window.__cineUserPaused = true;
+            try { window.jwplayer && window.jwplayer().pause && window.jwplayer().pause(true); } catch (_) {}
+            try { window.art && window.art.pause && window.art.pause(); } catch (_) {}
+            try { window.videojs && window.videojs.getAllPlayers && window.videojs.getAllPlayers().forEach((p) => p && p.pause && p.pause()); } catch (_) {}
             if (!wasPaused) {
               el.pause();
             }
             acted = true;
           } else if (action === 'togglePlay') {
             if (wasPaused) {
+              window.__cineUserPaused = false;
               try { await el.play(); } catch (_) {}
             } else {
+              window.__cineUserPaused = true;
+              try { window.jwplayer && window.jwplayer().pause && window.jwplayer().pause(true); } catch (_) {}
+              try { window.art && window.art.pause && window.art.pause(); } catch (_) {}
+              try { window.videojs && window.videojs.getAllPlayers && window.videojs.getAllPlayers().forEach((p) => p && p.pause && p.pause()); } catch (_) {}
               el.pause();
             }
             acted = true;
@@ -2924,6 +3053,9 @@ app.whenReady().then(async () => {
   } catch (err) {
     console.error(`[userData] NO ESCRIBIBLE: ${app.getPath('userData')} -> ${err.message}`);
   }
+
+  // 0.5. Cargar motor de listas de filtros anti-anuncios/malware (EasyList/EasyPrivacy) en segundo plano
+  void initAdFilterEngine();
 
   // 1. Levantar servidor embebido HTTP + WebSocket en 0.0.0.0:3000
   startEmbeddedServer();

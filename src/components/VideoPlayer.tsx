@@ -205,8 +205,11 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
               });
               video.addEventListener('playing', checkVideo);
               checkVideo();
-              video.autoplay = true;
-              video.play().catch(() => {});
+              if (!window.__cineWebviewAutoPlayed && !window.__cineUserPaused && video.paused && video.currentTime < 1) {
+                window.__cineWebviewAutoPlayed = true;
+                video.autoplay = true;
+                video.play().catch(() => {});
+              }
             }
 
             const initialVideo = document.querySelector('video');
@@ -795,6 +798,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [showIframePlayBanner, setShowIframePlayBanner] = useState<boolean>(false);
   const [hudFeedback, setHudFeedback] = useState<{ text: string; side: 'left' | 'right' | 'center' } | null>(null);
   const hudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mmConnectingSinceRef = useRef<number>(0);
   const lastVideoTapRef = useRef<{ ts: number; side: 'left' | 'right' | 'center' }>({ ts: 0, side: 'center' });
   const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -826,6 +830,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const hlsSuccessCallbackRef = useRef<((eventSource: string) => void) | null>(null);
 
   const algoReproduciendoRegisteredRef = useRef<boolean>(false);
+  const userPausedEmbedRef = useRef<boolean>(false);
   const previewFailedBeforePlayingRef = useRef<boolean>(false);
   const resolvedServerRef = useRef<StreamServer | null>(null);
   const mmImpressionSentKeyRef = useRef<string | null>(null);
@@ -1211,6 +1216,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     replacedAfterWatchingCountRef.current = 0;
     previewPlayingStartedAtRef.current = 0;
     algoReproduciendoRegisteredRef.current = false;
+    userPausedEmbedRef.current = false;
     previewFailedBeforePlayingRef.current = false;
     resolvedServerRef.current = null;
 
@@ -2032,6 +2038,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         serverName.startsWith('Fin de la serie') ||
         serverName.startsWith('Buffer') ||
         serverName.startsWith('Sin ') ||
+        serverName.startsWith('No ') ||
+        serverName.startsWith('🚩') ||
         serverName.startsWith('Probando') ||
         serverName.startsWith('Buscando') ||
         serverName.startsWith('Cambiando') ||
@@ -2638,6 +2646,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       isRotatingRef.current = false;
     }
     activeServerIndexRef.current = index;
+    userPausedEmbedRef.current = false;
     setSelectedServerName(srv.name);
     setCaptchaRequired(false);
     setIsGhostExtracting(false);
@@ -4198,6 +4207,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (window.electronAPI?.controlActiveMedia) {
         const res = await window.electronAPI.controlActiveMedia({ action: 'togglePlay' });
         const nextPlaying = typeof (res as any)?.isPlaying === 'boolean' ? (res as any).isPlaying : !isPlaying;
+        userPausedEmbedRef.current = !nextPlaying;
         setIsPlaying(nextPlaying);
         broadcastImmediate(nextPlaying);
         return;
@@ -4395,6 +4405,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         break;
       }
       case 'play': {
+        userPausedEmbedRef.current = false;
         if (isIframeMode) {
           window.electronAPI?.controlActiveMedia?.({ action: 'play' });
           setIsPlaying(true);
@@ -4405,6 +4416,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         break;
       }
       case 'pause': {
+        userPausedEmbedRef.current = true;
         resumeControllerRef.current?.cancel();
         if (isIframeMode) {
           window.electronAPI?.controlActiveMedia?.({ action: 'pause' });
@@ -4519,8 +4531,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (realState?.detectedTracks) {
         setDetectedTracks(realState.detectedTracks);
       }
-      // Si MovieMaster Embed cayó en "Ninguna opción responde en Latino" (por bloqueo/cuota en mitad de maratón),
-      // rotar automáticamente al siguiente espejo en Latino (ej. Latanime) en vez de quedar congelado.
+      // Si el embed cayó en "Ninguna opción responde", "video bloqueado por derechos de autor" (ok.ru),
+      // "temporarily unavailable" (sendvid) o archivo borrado, rotar automáticamente al siguiente espejo.
       if (isIframeMode && (realState as any)?.unavailable && !allServersExhaustedRef.current) {
         const curSrv = availableServersRef.current[activeServerIndexRef.current];
         const curKey = curSrv ? getServerEpisodeKey(curSrv) : '';
@@ -4528,9 +4540,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           unavailableServersForEpisodeRef.current.add(curKey);
           failedServersForEpisodeRef.current.add(curKey);
           setUnavailableWarning(true);
-          advanceToNextServerRef.current('Ninguna opción responde en el servidor');
+          advanceToNextServerRef.current('Video no disponible en este servidor');
           return;
         }
+      }
+      // MovieMaster clavado en "Conectando con Opción N" más de 20 s -> siguiente espejo
+      if (isIframeMode && (realState as any)?.connecting && !allServersExhaustedRef.current) {
+        if (!mmConnectingSinceRef.current) mmConnectingSinceRef.current = Date.now();
+        if (Date.now() - mmConnectingSinceRef.current > 20000) {
+          mmConnectingSinceRef.current = 0;
+          const curSrv = availableServersRef.current[activeServerIndexRef.current];
+          if (curSrv) failedServersForEpisodeRef.current.add(getServerEpisodeKey(curSrv));
+          advanceToNextServerRef.current('MovieMaster sin conectar tras 20s');
+          return;
+        }
+      } else {
+        mmConnectingSinceRef.current = 0;
       }
       if (realState && realState.found) {
         simulatedTimeRef.current = realState.currentTime;
@@ -5266,6 +5291,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 });
                 onBroadcastState?.({ subtitlesEnabled: subtitlesEnabledRef.current });
                 setTimeout(() => {
+                  if (userPausedEmbedRef.current || algoReproduciendoRegisteredRef.current) return;
                   const webviewEl = containerRef.current?.querySelector('webview');
                   if (!webviewEl) return;
                   const rect = webviewEl.getBoundingClientRect();
@@ -5298,7 +5324,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 if (!isMovieMasterEmbed) {
                   const iframeEl = e.currentTarget;
                   setTimeout(() => {
-                    if (!iframeEl) return;
+                    if (!iframeEl || userPausedEmbedRef.current || algoReproduciendoRegisteredRef.current) return;
                     if (window.electronAPI?.simulatePlayClick) {
                       const rect = iframeEl.getBoundingClientRect();
                       const centerX = Math.round(rect.left + rect.width / 2);
