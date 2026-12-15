@@ -1548,9 +1548,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
           const hasAnimeLatino = animeServers.some((s) => isLatinoServerMatch(s));
           let mmLatinoServer: StreamServer | null = null;
+          let mmHasSpanishOnEmbed = false;
 
           // Si el usuario prefiere Latino y los extractores de anime solo devolvieron Sub Español
-          // (ej. Baki Hanma T2E9 en JKAnime), consultar MovieMaster en Latino antes de caer a Sub.
+          // (ej. Baki / Baki Hanma en JKAnime/AnimeAV1), consultar MovieMaster en Latino antes de caer a Sub.
           if (preferredAudioLang === 'latino' && !hasAnimeLatino && tmdbIdToUse) {
             try {
               const mmCtrl = new AbortController();
@@ -1593,18 +1594,49 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 }
               }
             } catch (_) {}
+
+            // Si el acuñado HLS directo de MovieMaster falló o tardó demasiado, verificar si MovieMaster Embed
+            // sí tiene el episodio en Latino/Castellano antes de caer a AnimeAV1/JKAnime Sub Español.
+            if (!mmLatinoServer && isMounted && serversEpochRef.current === epoch) {
+              try {
+                const srvCtrl = new AbortController();
+                const srvTimer = setTimeout(() => srvCtrl.abort(), 4500);
+                const onAbort2 = () => srvCtrl.abort();
+                abortController.signal.addEventListener('abort', onAbort2, { once: true });
+                const qs = `tmdb=${tmdbIdToUse}&type=${directType}&season=${selectedSeason}&episode=${selectedEpisode}`;
+                const sRes = await fetch(`/api/mm/servers?${qs}`, { signal: srvCtrl.signal });
+                clearTimeout(srvTimer);
+                abortController.signal.removeEventListener('abort', onAbort2);
+                if (sRes.ok) {
+                  const sData = await sRes.json().catch(() => null);
+                  const langs: string[] = Array.isArray(sData?.servers)
+                    ? sData.servers.map((x: any) => String(x?.lang || '').toLowerCase())
+                    : [];
+                  mmHasSpanishOnEmbed = langs.some((l) => l === 'latino' || l === 'castellano');
+                }
+              } catch (_) {
+                // Si la consulta de servidores dio timeout de red, permitir intentar MovieMaster Embed Latino
+                mmHasSpanishOnEmbed = true;
+              }
+            }
           }
 
           if (!isMounted || serversEpochRef.current !== epoch) return;
 
-          if (mmLatinoServer || animeServers.length > 0) {
+          if (mmLatinoServer || mmHasSpanishOnEmbed || animeServers.length > 0) {
             const traditionalServers = generateServersForMedia({
               tmdbId: tmdbIdToUse,
               title: media.title,
               type: 'anime',
               season: selectedSeason,
               episode: selectedEpisode,
+              // Si /api/mm/play ya falló, no agregar el placeholder vacío MovieMaster (Latino) que queda en negro
+              skipMmHls: Boolean(preferredAudioLang === 'latino' && !hasAnimeLatino && !mmLatinoServer),
             }).filter((s) => s.id !== 'direct-hls');
+
+            const mmEmbedLatino = mmHasSpanishOnEmbed
+              ? traditionalServers.find((s) => (s as any).providerId === 'moviemaster-embed' && Boolean(s.url)) || null
+              : null;
 
             // Ordenar los candidatos respetando el idioma elegido por el usuario (Latino o Sub)
             const sortedAnime = [...animeServers].sort((a, b) => {
@@ -1614,11 +1646,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               return 0;
             });
 
-            const orderedPrimary = mmLatinoServer ? [mmLatinoServer, ...sortedAnime] : sortedAnime;
+            const latinoFront: StreamServer[] = [];
+            if (mmLatinoServer) latinoFront.push(mmLatinoServer);
+            if (mmEmbedLatino) latinoFront.push(mmEmbedLatino);
+            const orderedPrimary = latinoFront.length > 0 ? [...latinoFront, ...sortedAnime] : sortedAnime;
+
+            const remainingTraditional = traditionalServers.filter(
+              (s) => !latinoFront.some((f) => f.name === s.name || (f.url && f.url === s.url))
+            );
 
             setResolvedServers((prev) => {
               if (serversEpochRef.current !== epoch) return prev;
-              const combined = [...orderedPrimary, ...(prev || []), ...traditionalServers];
+              const combined = [...orderedPrimary, ...(prev || []), ...remainingTraditional];
               return deduplicateServers(combined, episodeKey);
             });
 
@@ -1629,7 +1668,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 setVideoSrc(first.url);
               }
             }
-            if (preferredAudioLang === 'latino' && !mmLatinoServer && !hasAnimeLatino) {
+            if (preferredAudioLang === 'latino' && !mmLatinoServer && !mmEmbedLatino && !hasAnimeLatino) {
               triggerSignalToast('Este episodio no está disponible en Latino · Reproduciendo en Sub Español');
             }
             setIsResolving(false);
@@ -2880,19 +2919,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
     }
 
-    let nextIdx = -1;
-    for (let offset = 1; offset <= servers.length; offset++) {
-      const candidateIdx = (currentIdx + offset) % servers.length;
-      const candidateSrv = servers[candidateIdx];
-      if (!candidateSrv) continue;
-      if (!candidateSrv.url && (candidateSrv as any)?.providerId === 'moviemaster') {
-        continue;
+    // Respetar siempre el idioma preferido del usuario al rotar servidores:
+    // primero probar otros servidores del MISMO idioma (ej. MovieMaster Embed Latino antes que AnimeAV1 Sub).
+    const prefAudioLang: 'latino' | 'sub' =
+      audioPrefs.getForMedia(mediaKey, selectedSeasonRef.current, selectedEpisodeRef.current)?.audio ||
+      audioPrefs.getPreferredLanguage();
+
+    const findNextCandidate = (requirePreferredLang: boolean): number => {
+      for (let offset = 1; offset <= servers.length; offset++) {
+        const candidateIdx = (currentIdx + offset) % servers.length;
+        const candidateSrv = servers[candidateIdx];
+        if (!candidateSrv) continue;
+        if (!candidateSrv.url && (candidateSrv as any)?.providerId === 'moviemaster') {
+          continue;
+        }
+        const candidateKey = getServerEpisodeKey(candidateSrv);
+        if (failedServersForEpisodeRef.current.has(candidateKey)) continue;
+        if (requirePreferredLang) {
+          const matchesLang = prefAudioLang === 'latino' ? isLatinoServerMatch(candidateSrv) : !isLatinoServerMatch(candidateSrv);
+          if (!matchesLang) continue;
+        }
+        return candidateIdx;
       }
-      const candidateKey = getServerEpisodeKey(candidateSrv);
-      if (!failedServersForEpisodeRef.current.has(candidateKey)) {
-        nextIdx = candidateIdx;
-        break;
-      }
+      return -1;
+    };
+
+    let nextIdx = findNextCandidate(true);
+    let switchedLangFallback = false;
+    if (nextIdx === -1) {
+      nextIdx = findNextCandidate(false);
+      switchedLangFallback = nextIdx !== -1 && prefAudioLang === 'latino';
     }
 
     if (autoAdvanceCountRef.current >= 6 || nextIdx === -1 || servers.length <= 1) {
@@ -2912,7 +2968,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     console.log(`[AutoAdvance] Avance #${autoAdvanceCountRef.current} al servidor id="${nextId}" (${nextSrv?.name})`);
 
-    triggerSignalToast('Probando otra señal...');
+    triggerSignalToast(
+      switchedLangFallback
+        ? 'Sin otro servidor en Latino · Probando alternativa'
+        : 'Probando otra señal...'
+    );
 
     if (tmdbIdToUse > 0 && !nextSrv.url && (nextSrv as any)?.providerId !== 'moviemaster') {
       console.log(`[AutoAdvance] Acuñando servidor id="${nextId}" (${nextSrv?.name}) en /api/resolve/play...`);
@@ -3218,29 +3278,40 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }
 
             const v = videoRef.current;
-            if (v && v.currentTime > 0) {
-              console.log(`[VideoPlayer] Error HLS (${reason}) ignorado de inmediato porque el video ya está reproduciendo (currentTime=${v.currentTime}s)`);
+            const baselineTime = v && Number.isFinite(v.currentTime) ? v.currentTime : 0;
+            // No asumir que está reproduciendo solo porque currentTime > 0 (al reanudar en 02:41
+            // el elemento <video> arranca con currentTime=161 pero readyState<2 y pantalla negra).
+            const isActuallyPlaying = Boolean(
+              v && !v.paused && v.readyState >= 3 && v.videoWidth > 0 && baselineTime > 0.5 && firstFrameTimeRef.current
+            );
+            if (isActuallyPlaying) {
+              console.log(`[VideoPlayer] Error HLS (${reason}) ignorado porque el video ya reproduce cuadros reales (currentTime=${baselineTime}s)`);
               setAllServersExhausted(false);
               setUnavailableWarning(false);
               setTvSignalDown(false);
               return;
             }
 
-            console.log(`[VideoPlayer] Error HLS recibido (${reason}). Esperando 5s para verificar si el video avanza...`);
+            console.log(`[VideoPlayer] Error HLS recibido (${reason}, base=${baselineTime}s). Esperando 5s para verificar si avanza...`);
             hlsErrorTimeoutRef.current = setTimeout(() => {
               hlsErrorTimeoutRef.current = null;
               if (isCancelled || isHlsSettled || isAdvancingEpisodeRef.current) return;
               const currentVideo = videoRef.current;
               if (currentVideo?.ended) return;
-              if (currentVideo && currentVideo.currentTime > 0) {
-                console.log(`[VideoPlayer] Video HLS avanzó a currentTime=${currentVideo.currentTime}s tras 5s: descartando error (${reason}).`);
+              const advanced = Boolean(
+                currentVideo &&
+                currentVideo.readyState >= 2 &&
+                currentVideo.currentTime > baselineTime + 0.5
+              );
+              if (advanced && currentVideo) {
+                console.log(`[VideoPlayer] Video HLS avanzó a currentTime=${currentVideo.currentTime}s (desde ${baselineTime}s) tras 5s: descartando error (${reason}).`);
                 setAllServersExhausted(false);
                 setUnavailableWarning(false);
                 setTvSignalDown(false);
                 return;
               }
 
-              console.warn(`[VideoPlayer] Video HLS no avanzó (currentTime === 0) tras 5s: confirmando fallo por "${reason}".`);
+              console.warn(`[VideoPlayer] Video HLS congelado en ${currentVideo?.currentTime ?? 0}s (readyState=${currentVideo?.readyState ?? 0}) tras 5s: confirmando fallo por "${reason}".`);
               isHlsSettled = true;
               if (manifestTimer) { clearTimeout(manifestTimer); manifestTimer = null; }
               if (hardLimitTimer) { clearTimeout(hardLimitTimer); hardLimitTimer = null; }
@@ -3803,23 +3874,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [activeEmbedUrl]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // P2.5: Auto-commit del servidor elegido una sola vez cuando hay servidor elegido,
-  // episode.episodeNumber === selectedEpisode y no hubo interacción previa.
+  // P2.5: Auto-commit del servidor elegido (incluye cuando el usuario cambia manualmente a MovieMaster Embed,
+  // para auto-clickear el botón rojo "Reproducir" y no quedar trabado en la portada).
   useEffect(() => {
     if (!isIframeMode || !activeServer?.url || !activeEmbedUrl) return;
     if (typeof window === 'undefined' || (!window.electronAPI?.autoCommitEmbedPlay && !window.electronAPI?.controlActiveMedia)) {
       return;
     }
     const isEpisodeCoherent = !isSeriesOrAnime || !episode || episode.episodeNumber === selectedEpisode;
-    if (!isEpisodeCoherent || userInteractedRef.current) return;
+    if (!isEpisodeCoherent) return;
 
-    const commitKey = `${media.id}:${selectedSeason}:${selectedEpisode}:${activeServer.name}`;
+    const commitKey = `${media.id}:${selectedSeason}:${selectedEpisode}:${activeServer.name}:${iframeReloadKey}`;
     if (autoCommittedKeyRef.current === commitKey) return;
 
     let cancelled = false;
     let attempts = 0;
     const tryAutoCommit = async () => {
-      if (cancelled || userInteractedRef.current || autoCommittedKeyRef.current === commitKey) return;
+      if (cancelled || autoCommittedKeyRef.current === commitKey) return;
       attempts += 1;
       const res = await (window.electronAPI?.autoCommitEmbedPlay?.() ?? window.electronAPI?.controlActiveMedia?.({ action: 'autoCommitPlay' }));
       if (cancelled) return;
@@ -3842,7 +3913,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         console.log(`[VideoPlayer] [P2.5 AutoCommit] Auto-commit ejecutado en "${activeServer.name}" (key=${commitKey})`);
         // P2.13: Intento único de saltar pre-roll (espera a que termine la cuenta regresiva del botón si existe, 1 solo click)
         const triggerAdSkip = async (countdownRetriesLeft: number) => {
-          if (cancelled || userInteractedRef.current) return;
+          if (cancelled) return;
           const skipRes = await (
             (window.electronAPI as any)?.autoSkipEmbedAd?.() ??
             window.electronAPI?.controlActiveMedia?.({ action: 'autoSkipEmbedAd' })
@@ -3869,7 +3940,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       cancelled = true;
       clearTimeout(t);
     };
-  }, [isIframeMode, activeServer?.name, activeServer?.url, activeEmbedUrl, isSeriesOrAnime, episode?.id, episode?.episodeNumber, selectedSeason, selectedEpisode, media.id]);
+  }, [isIframeMode, activeServer?.name, activeServer?.url, activeEmbedUrl, iframeReloadKey, isSeriesOrAnime, episode?.id, episode?.episodeNumber, selectedSeason, selectedEpisode, media.id]);
 
   const broadcastImmediate = useCallback((playingOverride?: boolean, extraOverrides?: Record<string, any>) => {
     if (!onBroadcastState) return;
