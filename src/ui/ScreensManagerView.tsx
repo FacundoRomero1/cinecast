@@ -2,18 +2,23 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
+  ChevronDown,
+  ChevronUp,
   Edit2,
   Plus,
   RefreshCw,
   Search,
+  Smartphone,
   Trash2,
   Tv,
   Wifi,
   X
 } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAppRuntime } from '../app/AppRuntime';
+import { ActivateTvModal } from '../license/ActivateTvModal';
+import { isAdminUser, subscribeLicenseStatus } from '../license/licenseClient';
 import { isCapacitorNative, probeAndSelectBackend, setLanServerUrl } from '../services/apiOrigin';
 import { deviceSync } from '../services/deviceSync';
 import { watchHistoryService } from '../services/watchHistoryService';
@@ -48,6 +53,26 @@ function formatTimeAgo(timestamp?: number): string {
 export const ScreensManagerView: React.FC = () => {
   const navigate = useNavigate();
   const { devices, roomId: currentRoomId } = useAppRuntime();
+  const isAdmin = useSyncExternalStore(subscribeLicenseStatus, isAdminUser);
+  const [activateTvOpen, setActivateTvOpen] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(() => isAdminUser());
+  const [preferLocalPlay, setPreferLocalPlayState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('cinecast_mobile_play_target') !== 'pc';
+    } catch {
+      return true;
+    }
+  });
+
+  const setPreferLocalPlay = useCallback((local: boolean) => {
+    setPreferLocalPlayState(local);
+    try {
+      localStorage.setItem('cinecast_mobile_play_target', local ? 'local' : 'pc');
+    } catch (_) { }
+    try {
+      window.dispatchEvent(new CustomEvent('cinecast:play-target-changed', { detail: local ? 'local' : 'pc' }));
+    } catch (_) { }
+  }, []);
 
   const [screens, setScreens] = useState<SavedScreen[]>([]);
   const [activeScreenId, setActiveScreenId] = useState<string>('');
@@ -421,31 +446,87 @@ export const ScreensManagerView: React.FC = () => {
           <div>
             <h1 className="text-xl sm:text-2xl font-extrabold text-white flex items-center gap-2">
               <Tv className="w-6 h-6 text-emerald-400" />
-              <span>Mis Pantallas</span>
+              <span>Conectar TV o PC</span>
             </h1>
             <p className="text-xs text-zinc-400">
-              Administrá tus pantallas de TV y dispositivos receptores
+              Elegí una tele o compu de tu WiFi, o activá una TV nueva con su código
             </p>
           </div>
         </div>
 
+        {(isAdmin || showAdvanced) && (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingScreen(null);
+              setFormName('');
+              setFormIp('');
+              setFormPort('3000');
+              setFormError('');
+              setIsAdding(!isAdding);
+            }}
+            aria-label="Agregar pantalla"
+            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs flex items-center gap-2 shadow-lg transition"
+          >
+            {isAdding ? <X className="w-4 h-4 pointer-events-none" /> : <Plus className="w-4 h-4 pointer-events-none" />}
+            <span className="pointer-events-none">{isAdding ? 'Cancelar' : 'IP manual'}</span>
+          </button>
+        )}
+      </div>
+
+      {/* Acciones rápidas para usuarios comunes (cero configuración técnica) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <button
           type="button"
-          onClick={() => {
-            setEditingScreen(null);
-            setFormName('');
-            setFormIp('');
-            setFormPort('3000');
-            setFormError('');
-            setIsAdding(!isAdding);
-          }}
-          aria-label="Agregar pantalla"
-          className="min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs flex items-center gap-2 shadow-lg transition"
+          onClick={() => setActivateTvOpen(true)}
+          className="p-4 rounded-2xl bg-red-600/15 hover:bg-red-600/25 border border-red-500/40 text-left flex items-center gap-3 transition"
         >
-          {isAdding ? <X className="w-4 h-4 pointer-events-none" /> : <Plus className="w-4 h-4 pointer-events-none" />}
-          <span className="pointer-events-none">{isAdding ? 'Cancelar' : 'Agregar'}</span>
+          <div className="w-11 h-11 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0 shadow">
+            <Tv className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-sm font-extrabold text-white">Activar una TV nueva</div>
+            <div className="text-xs text-zinc-300">Ingresá el código de 6 letras de tu tele sin escribir contraseña</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleScanNetwork}
+          disabled={isScanning}
+          className="p-4 rounded-2xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/40 text-left flex items-center gap-3 transition disabled:opacity-60"
+        >
+          <div className="w-11 h-11 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow">
+            {isScanning ? <RefreshCw className="w-5 h-5 animate-spin" /> : <Search className="w-5 h-5" />}
+          </div>
+          <div className="min-w-0">
+            <div className="text-sm font-extrabold text-white">
+              {isScanning ? 'Buscando en tu WiFi...' : 'Buscar TV o PC en WiFi'}
+            </div>
+            <div className="text-xs text-zinc-300">Detecta automáticamente tus pantallas encendidas</div>
+          </div>
         </button>
       </div>
+
+      {/* Botón rápido para volver a reproducir en el celular */}
+      {!preferLocalPlay && (
+        <div className="p-3.5 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-zinc-300">
+            <Smartphone className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>Estás enviando el contenido a otra pantalla.</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setPreferLocalPlay(true);
+              navigate('/');
+            }}
+            className="min-h-[40px] px-3.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-extrabold shrink-0 transition"
+          >
+            Ver en este celular
+          </button>
+        </div>
+      )}
 
       {/* Feedback toast */}
       {feedbackMsg && (
@@ -622,8 +703,12 @@ export const ScreensManagerView: React.FC = () => {
                         )}
                       </div>
                       <div className="flex items-center gap-2 text-xs text-zinc-400 mt-0.5">
-                        <span className="font-mono text-[11px] text-zinc-300">{screen.address}</span>
-                        <span>•</span>
+                        {isAdmin && (
+                          <>
+                            <span className="font-mono text-[11px] text-zinc-300">{screen.address}</span>
+                            <span>•</span>
+                          </>
+                        )}
                         <span className={`text-[11px] ${isActive && isOnline && hasLivePairedScreen
                             ? 'text-emerald-400 font-semibold'
                             : isActive && isOnline
@@ -631,11 +716,11 @@ export const ScreensManagerView: React.FC = () => {
                               : 'text-zinc-500'
                           }`}>
                           {isActive && isOnline && hasLivePairedScreen
-                            ? `Vinculada (${pairedScreens[0]?.name || 'Pantalla activa'})`
+                            ? `Conectada (${pairedScreens[0]?.name || 'Lista para enviar'})`
                             : isActive && isOnline
-                              ? 'Servidor en línea · Tocá Reconectar'
+                              ? 'Disponible en tu WiFi · Tocá Conectar'
                               : isOnline
-                                ? 'Disponible en red'
+                                ? 'Disponible en tu WiFi'
                                 : formatTimeAgo(screen.lastSeen)}
                         </span>
                       </div>
@@ -682,38 +767,16 @@ export const ScreensManagerView: React.FC = () => {
         )}
       </div>
 
-      {/* Sección Buscar en la red /24 */}
+      {/* Resultado de búsqueda automática en WiFi */}
+      {(scanProgress || discoveredIps.length > 0) && (
       <div className="p-4 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Search className="w-4 h-4 text-emerald-400" />
-            <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-300">
-              Buscar en la red local (/24)
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={handleScanNetwork}
-            disabled={isScanning}
-            aria-label="Escanear red local"
-            className="min-h-[44px] px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-2 transition"
-          >
-            {isScanning ? (
-              <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-            ) : (
-              <Search className="w-3.5 h-3.5 text-zinc-300" />
-            )}
-            <span>{isScanning ? 'Escaneando...' : 'Escanear red'}</span>
-          </button>
-        </div>
-
         {scanProgress && (
-          <p className="text-xs text-zinc-400 italic px-1">{scanProgress}</p>
+          <p className="text-xs text-zinc-300 px-1">{scanProgress}</p>
         )}
 
         {discoveredIps.length > 0 && (
-          <div className="space-y-2 pt-2">
-            <p className="text-xs font-bold text-zinc-300">Pantallas detectadas:</p>
+          <div className="space-y-2 pt-1">
+            <p className="text-xs font-bold text-zinc-300">Pantallas encontradas en tu WiFi:</p>
             {discoveredIps.map((ip) => {
               const alreadySaved = screens.some((s) => s.address === ip);
               return (
@@ -721,9 +784,11 @@ export const ScreensManagerView: React.FC = () => {
                   key={ip}
                   className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-between gap-3"
                 >
-                  <span className="font-mono text-xs text-emerald-400">{ip}</span>
+                  <span className="text-xs font-bold text-emerald-400">
+                    {isAdmin ? ip : `Pantalla WiFi (${ip.split(':')[0]})`}
+                  </span>
                   {alreadySaved ? (
-                    <span className="text-xs text-zinc-500 font-bold">Ya agregada</span>
+                    <span className="text-xs text-zinc-500 font-bold">Ya guardada</span>
                   ) : (
                     <button
                       type="button"
@@ -740,7 +805,7 @@ export const ScreensManagerView: React.FC = () => {
                       className="min-h-[44px] px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Agregar y conectar</span>
+                      <span>Conectar</span>
                     </button>
                   )}
                 </div>
@@ -749,8 +814,21 @@ export const ScreensManagerView: React.FC = () => {
           </div>
         )}
       </div>
+      )}
 
-      {/* Sección Vincular por código de sala (para Android TV o vinculación en la nube) */}
+      {/* Opciones avanzadas (código de sala / IP manual): colapsadas para usuarios comunes */}
+      {!isAdmin && (
+        <button
+          type="button"
+          onClick={() => setShowAdvanced((v) => !v)}
+          className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-zinc-900/70 hover:bg-zinc-900 border border-zinc-800 text-xs font-bold text-zinc-400 hover:text-zinc-200 flex items-center justify-between transition"
+        >
+          <span>Opciones avanzadas (código de sala o IP manual)</span>
+          {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+        </button>
+      )}
+
+      {(isAdmin || showAdvanced) && (
       <div className="p-4 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -764,7 +842,7 @@ export const ScreensManagerView: React.FC = () => {
           </span>
         </div>
         <p className="text-xs text-zinc-400">
-          Si querés controlar un Android TV o una PC desde la nube, pegá el código de sala (ej. <span className="font-mono text-zinc-200">cine-home-1</span>) o el enlace del QR.
+          Si querés controlar un Android TV o una PC desde otra red, pegá el código de sala o el enlace del QR.
         </p>
         <form
           onSubmit={(e) => {
@@ -782,7 +860,7 @@ export const ScreensManagerView: React.FC = () => {
             if (!extractedRoom) return;
             deviceSync.connect(extractedRoom);
             setRoomCodeInput('');
-            setFeedbackMsg(`✓ Conectando a la sala "${extractedRoom}"...`);
+            setFeedbackMsg(`✓ Conectando a "${extractedRoom}"...`);
             setTimeout(() => setFeedbackMsg(''), 3500);
           }}
           className="flex items-center gap-2"
@@ -803,6 +881,9 @@ export const ScreensManagerView: React.FC = () => {
           </button>
         </form>
       </div>
+      )}
+
+      <ActivateTvModal isOpen={activateTvOpen} onClose={() => setActivateTvOpen(false)} />
 
       {/* Modal confirmación de borrado */}
       {screenToDelete && (

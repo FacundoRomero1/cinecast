@@ -13,6 +13,7 @@ import {
   subscribeLicenseStatus,
 } from './licenseClient';
 import { isAndroidTvDevice } from '../services/apiOrigin';
+import { ActivateTvModal } from './ActivateTvModal';
 import { ProfileCreatorForm } from './ProfileCreatorForm';
 
 const AVATAR_COLORS = [
@@ -43,6 +44,7 @@ export const AccountSettingsCard: React.FC = () => {
   const [creating, setCreating] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const [activateTvOpen, setActivateTvOpen] = useState(false);
   const [profileErr, setProfileErr] = useState('');
   const [busyDelete, setBusyDelete] = useState(false);
 
@@ -121,6 +123,15 @@ export const AccountSettingsCard: React.FC = () => {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          {!isTv && (
+            <button
+              type="button"
+              onClick={() => setActivateTvOpen(true)}
+              className="min-h-[44px] px-4 rounded-xl bg-red-600/20 border border-red-500/40 hover:bg-red-600/30 text-sm font-bold text-red-200 focus:outline-none focus-visible:ring-4 focus-visible:ring-white/70"
+            >
+              📺 Activar una TV
+            </button>
+          )}
           {profiles.length > 1 && (
             <button
               type="button"
@@ -296,6 +307,8 @@ export const AccountSettingsCard: React.FC = () => {
           </div>
         </div>
       )}
+      {/* Modal para autorizar una TV con código de 6 letras sin reescribir contraseña */}
+      <ActivateTvModal isOpen={activateTvOpen} onClose={() => setActivateTvOpen(false)} />
     </div>
   );
 };

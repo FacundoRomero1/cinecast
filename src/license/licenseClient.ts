@@ -100,7 +100,10 @@ export class LicenseError extends Error {
       | 'BAD_PASSWORD'
       | 'CONTACT_REQUIRED'
       | 'BAD_REFERRAL_CODE'
-      | 'USERNAME_TAKEN',
+      | 'USERNAME_TAKEN'
+      | 'BAD_CODE'
+      | 'CODE_NOT_FOUND'
+      | 'CODE_EXPIRED',
     public extra: Record<string, unknown> = {}
   ) {
     super(reason);
@@ -249,6 +252,58 @@ export async function login(username: string, password: string): Promise<License
   const { token: _t, ...status } = data;
   saveCachedStatus(status);
   return status;
+}
+
+export interface TvLoginStartResult {
+  code: string;
+  pollToken: string;
+  expiresInSec: number;
+  verifyUrl: string;
+}
+
+export type TvLoginPollResult =
+  | { status: 'pending'; expiresAt?: string }
+  | { status: 'expired' }
+  | { status: 'approved'; licenseStatus: LicenseStatus };
+
+/** Inicia una solicitud de login por QR / código corto desde Android TV. */
+export async function startTvLogin(roomId = ''): Promise<TvLoginStartResult> {
+  const { name, platform } = getDeviceInfo();
+  return request<TvLoginStartResult>('/tv-login/start', {
+    method: 'POST',
+    body: JSON.stringify({
+      deviceId: getDeviceId(),
+      deviceName: name,
+      platform,
+      roomId,
+    }),
+  });
+}
+
+/** Consulta si el usuario ya aprobó el código desde el celular. Si aprobó, guarda la sesión automáticamente. */
+export async function pollTvLogin(pollToken: string): Promise<TvLoginPollResult> {
+  const data = await request<any>(`/tv-login/poll/${encodeURIComponent(pollToken)}`);
+  if (data.status === 'approved' && data.token && data.username) {
+    writeJson(KEY_SESSION, { token: data.token, username: data.username } satisfies StoredSession);
+    const { token: _t, status: _st, ok: _ok, ...status } = data;
+    saveCachedStatus(status as LicenseStatus);
+    return { status: 'approved', licenseStatus: status as LicenseStatus };
+  }
+  if (data.status === 'pending') {
+    return { status: 'pending', expiresAt: data.expiresAt };
+  }
+  return { status: 'expired' };
+}
+
+/** Aprueba el inicio de sesión de una TV usando la sesión ya iniciada en el celular/PC (sin volver a escribir contraseña). */
+export async function approveTvLogin(code: string): Promise<{ ok: boolean; deviceName: string; roomId: string }> {
+  const session = getSession();
+  if (!session) throw new LicenseError('SESSION_REVOKED');
+  return request<{ ok: boolean; deviceName: string; roomId: string }>('/tv-login/approve', {
+    method: 'POST',
+    token: session.token,
+    body: JSON.stringify({ code }),
+  });
 }
 
 /** ¿Está abierto el registro? ¿Hay promo de invitación? (para la pantalla de login) */

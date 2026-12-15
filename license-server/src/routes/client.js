@@ -1,7 +1,8 @@
 // API pública que consume la app CineCast (PC, Android, TV, web).
 // Autenticación: usuario + contraseña una vez -> token por dispositivo (Bearer).
+import crypto from 'node:crypto';
 import { Router } from 'express';
-import { assignReferralCode, getSettings, one, query } from '../db.js';
+import { assignReferralCode, getSettings, one, query, randomReferralCode } from '../db.js';
 import { evaluateAccess, todayLocal } from '../access.js';
 import {
   DUMMY_HASH,
@@ -16,6 +17,14 @@ const CHECK_INTERVAL_SEC = 20 * 60;
 const USERNAME_RE = /^[a-z0-9._-]{3,32}$/;
 const loginLimiter = createRateLimiter({ max: 20, windowMs: 15 * 60_000 });
 const registerLimiter = createRateLimiter({ max: 5, windowMs: 60 * 60_000 });
+const tvStartLimiter = createRateLimiter({ max: 30, windowMs: 15 * 60_000 });
+const TV_CODE_TTL_SEC = 10 * 60;
+
+const normalizeTvCode = (v) =>
+  String(v || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
@@ -279,6 +288,196 @@ export function createClientRouter() {
     try {
       await query('DELETE FROM devices WHERE id = $1', [req.deviceRowId]);
       res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ----- Inicio de sesión en TV por QR / código corto (sin tipear en el televisor) -----
+
+  async function approveTvRowForAccount(row, account) {
+    const access = evaluateAccess(account);
+    if (!access.allowed && access.reason !== 'PENDING') {
+      return { ok: false, status: 403, reason: access.reason };
+    }
+    const token = await issueDeviceToken(account, {
+      deviceId: row.device_id,
+      deviceName: row.device_name || 'Android TV',
+      platform: row.platform || 'android-tv',
+    });
+    if (!token) {
+      return { ok: false, status: 403, reason: 'DEVICE_LIMIT', maxDevices: account.max_devices };
+    }
+    await ensureDefaultProfile(account);
+    const updated = await one(
+      `UPDATE tv_login_codes
+          SET status = 'approved', account_id = $2, issued_token = $3, approved_at = now()
+        WHERE code = $1 AND status = 'pending' AND expires_at > now()
+        RETURNING code, device_name, room_id`,
+      [row.code, account.id, token]
+    );
+    if (!updated) {
+      return { ok: false, status: 410, reason: 'CODE_EXPIRED' };
+    }
+    return {
+      ok: true,
+      deviceName: updated.device_name || 'Android TV',
+      roomId: updated.room_id || '',
+      displayName: account.display_name || account.username,
+    };
+  }
+
+  router.post('/tv-login/start', async (req, res, next) => {
+    try {
+      if (tvStartLimiter(req.ip)) {
+        return res.status(429).json({ ok: false, reason: 'TOO_MANY_ATTEMPTS' });
+      }
+      const device = readDevice(req.body);
+      const roomId = str(req.body?.roomId, 64);
+      if (device.deviceId.length < 8) {
+        return res.status(400).json({ ok: false, reason: 'BAD_REQUEST' });
+      }
+      // Limpiar códigos viejos sin bloquear
+      await query("DELETE FROM tv_login_codes WHERE expires_at < now() - interval '1 hour'").catch(() => {});
+
+      const pollToken = crypto.randomBytes(24).toString('hex');
+      const expiresAt = new Date(Date.now() + TV_CODE_TTL_SEC * 1000).toISOString();
+      let code = '';
+      for (let i = 0; i < 8; i++) {
+        const candidate = randomReferralCode();
+        try {
+          await query(
+            `INSERT INTO tv_login_codes (code, poll_token, device_id, device_name, platform, room_id, status, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7)`,
+            [
+              candidate,
+              pollToken,
+              device.deviceId,
+              device.deviceName || 'Android TV',
+              device.platform || 'android-tv',
+              roomId,
+              expiresAt,
+            ]
+          );
+          code = candidate;
+          break;
+        } catch (err) {
+          if (err.code !== '23505') throw err;
+        }
+      }
+      if (!code) {
+        return res.status(500).json({ ok: false, reason: 'INTERNAL' });
+      }
+      const publicBase = (process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+      res.status(201).json({
+        ok: true,
+        code,
+        pollToken,
+        expiresInSec: TV_CODE_TTL_SEC,
+        verifyUrl: `${publicBase}/tv/${code}`,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/tv-login/poll/:pollToken', async (req, res, next) => {
+    try {
+      const pollToken = str(req.params.pollToken, 128);
+      if (pollToken.length < 16) return res.status(400).json({ ok: false, reason: 'BAD_REQUEST' });
+      const row = await one('SELECT * FROM tv_login_codes WHERE poll_token = $1', [pollToken]);
+      if (!row) return res.json({ ok: true, status: 'expired' });
+      if (new Date(row.expires_at).getTime() <= Date.now()) {
+        if (row.status === 'pending') {
+          await query("UPDATE tv_login_codes SET status = 'expired', issued_token = NULL WHERE code = $1", [row.code]);
+        }
+        return res.json({ ok: true, status: 'expired' });
+      }
+      if (row.status === 'pending') {
+        return res.json({ ok: true, status: 'pending', expiresAt: row.expires_at });
+      }
+      if (row.status === 'approved' && row.account_id && row.issued_token) {
+        const consumed = await one(
+          `UPDATE tv_login_codes
+              SET status = 'consumed', issued_token = NULL
+            WHERE code = $1 AND status = 'approved'
+            RETURNING code`,
+          [row.code]
+        );
+        if (!consumed) return res.json({ ok: true, status: 'expired' });
+        const account = await one('SELECT * FROM accounts WHERE id = $1', [row.account_id]);
+        if (!account) return res.json({ ok: true, status: 'expired' });
+        await ensureDefaultProfile(account);
+        return res.json({
+          ok: true,
+          status: 'approved',
+          token: row.issued_token,
+          ...(await statusPayload(account)),
+        });
+      }
+      return res.json({ ok: true, status: 'expired' });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Aprobación en 1 toque desde CineCast Celular / PC ya logueado (sin volver a escribir contraseña)
+  router.post('/tv-login/approve', requireDevice, async (req, res, next) => {
+    try {
+      const code = normalizeTvCode(req.body?.code);
+      if (code.length < 4) return res.status(400).json({ ok: false, reason: 'BAD_CODE' });
+      const row = await one('SELECT * FROM tv_login_codes WHERE code = $1', [code]);
+      if (!row) return res.status(404).json({ ok: false, reason: 'CODE_NOT_FOUND' });
+      if (row.status !== 'pending' || new Date(row.expires_at).getTime() <= Date.now()) {
+        return res.status(410).json({ ok: false, reason: 'CODE_EXPIRED' });
+      }
+      const result = await approveTvRowForAccount(row, req.account);
+      if (!result.ok) {
+        return res.status(result.status).json({
+          ok: false,
+          reason: result.reason,
+          ...(result.maxDevices ? { maxDevices: result.maxDevices } : {}),
+        });
+      }
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Aprobación desde el navegador del celular al escanear el QR con la cámara común
+  router.post('/tv-login/web-approve', async (req, res, next) => {
+    try {
+      if (loginLimiter(req.ip)) {
+        return res.status(429).json({ ok: false, reason: 'TOO_MANY_ATTEMPTS' });
+      }
+      const code = normalizeTvCode(req.body?.code);
+      const username = str(req.body?.username, 64).toLowerCase();
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      if (code.length < 4) return res.status(400).json({ ok: false, reason: 'BAD_CODE' });
+      if (!username || !password) return res.status(400).json({ ok: false, reason: 'BAD_REQUEST' });
+
+      const account = await one('SELECT * FROM accounts WHERE username = $1', [username]);
+      const passOk = await verifyPassword(password, account ? account.password_hash : DUMMY_HASH);
+      if (!account || !passOk) {
+        return res.status(401).json({ ok: false, reason: 'BAD_CREDENTIALS' });
+      }
+
+      const row = await one('SELECT * FROM tv_login_codes WHERE code = $1', [code]);
+      if (!row) return res.status(404).json({ ok: false, reason: 'CODE_NOT_FOUND' });
+      if (row.status !== 'pending' || new Date(row.expires_at).getTime() <= Date.now()) {
+        return res.status(410).json({ ok: false, reason: 'CODE_EXPIRED' });
+      }
+
+      const result = await approveTvRowForAccount(row, account);
+      if (!result.ok) {
+        return res.status(result.status).json({
+          ok: false,
+          reason: result.reason,
+          ...(result.maxDevices ? { maxDevices: result.maxDevices } : {}),
+        });
+      }
+      res.json(result);
     } catch (err) {
       next(err);
     }

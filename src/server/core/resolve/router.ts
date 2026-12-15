@@ -1,5 +1,14 @@
 import { Router, type Request, type Response } from 'express';
 import crypto from 'node:crypto';
+import {
+  getAllAnimeQualityScores,
+  reportAnimeFailure,
+  reportAnimeSuccess,
+  resolveAnimeServers,
+} from '../anime/orchestrator.js';
+import { getFuegoCineMapping, resolveFuegoCine } from '../extractors/fuegocine.js';
+import { getVidLinkProVideo } from '../extractors/vidlink.js';
+import { getTmdbKey, TMDB_URL } from '../tmdb.js';
 import { broadcastWsEvent } from '../ws.js';
 import type { CachedServerMetadata, ResolvedServerEntry } from './cache.js';
 import {
@@ -15,14 +24,6 @@ import {
 } from './index.js';
 import { buildResolveTitleId, getAllPenalties, getPenaltiesCount, recordServerPenalty } from './penalties.js';
 import { buildCoalescingKey } from './queue.js';
-import { getVidLinkProVideo } from '../extractors/vidlink.js';
-import {
-  resolveAnimeServers,
-  reportAnimeFailure,
-  reportAnimeSuccess,
-  getAllAnimeQualityScores,
-} from '../anime/orchestrator.js';
-import { getTmdbKey, TMDB_URL } from '../tmdb.js';
 
 export interface ResolveRouterOptions {
   baseDir?: string | undefined;
@@ -527,7 +528,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
               }
             }
           }
-        } catch (_) {}
+        } catch (_) { }
       }
 
       // 2. Consultar episodio en Jimov
@@ -563,7 +564,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
               if (extractedServers.length > 0) break;
             }
           }
-        } catch (_) {}
+        } catch (_) { }
       }
     } catch (err: any) {
       console.warn('[anime/jimov] Error consultando Jimov API:', err?.message);
@@ -624,7 +625,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
             animeSeasonCountsCache.set(cleanId, seasons);
           }
         }
-      } catch (_) {}
+      } catch (_) { }
     }
     if (!seasons || seasons.length === 0) return episode;
     let offset = 0;
@@ -738,6 +739,53 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
   router.get('/report-anime-success', handleAnimeSuccess);
   router.post('/anime/report-success', handleAnimeSuccess);
   router.get('/anime/report-success', handleAnimeSuccess);
+
+  // GET /api/fuegocine/servers?tmdbId=...&title=...&type=movie|tv&season=1&episode=1
+  // Extrae únicamente reproductores embebidos limpios (abyssplayer/unlimplay/videro), nunca la web de fuegocine.com.
+  router.get('/fuegocine/servers', async (req: Request, res: Response) => {
+    const tmdbId = String(req.query.tmdbId || req.query.id || '').trim();
+    const title = String(req.query.title || '').trim();
+    const rawType = String(req.query.type || 'movie').trim().toLowerCase();
+    const mediaType: 'movie' | 'tv' = rawType === 'tv' || rawType === 'series' ? 'tv' : 'movie';
+    const season = Math.max(1, Number(req.query.season) || 1);
+    const episode = Math.max(1, Number(req.query.episode) || 1);
+
+    if (!tmdbId && !title) {
+      res.status(400).json({ success: false, error: 'tmdbId o title requerido', servers: [] });
+      return;
+    }
+
+    try {
+      const mapping = await getFuegoCineMapping(tmdbId, title, mediaType);
+      if (!mapping) {
+        res.json({ success: true, servers: [] });
+        return;
+      }
+      const extracted = await resolveFuegoCine(
+        mapping.slug,
+        mapping.id,
+        mapping.type === 'movie' ? 'movie' : 'tv',
+        season,
+        episode
+      );
+      res.json({
+        success: true,
+        servers: extracted.map((s, idx) => ({
+          id: `fc-${tmdbId || mapping.id}-${season}-${episode}-${idx + 1}`,
+          providerId: 'fuegocine-extracted',
+          name: s.name.replace(/^FuegoCine\s*/i, 'Servidor Latino '),
+          url: s.url,
+          type: 'iframe',
+          playable: 'iframe',
+          language: s.language || 'Latino',
+          audioLangs: s.language?.toLowerCase().includes('latino') ? ['latino'] : s.audioLangs,
+        })),
+      });
+    } catch (err: any) {
+      console.warn('[fuegocine/servers] Error extrayendo reproductores:', err?.message);
+      res.json({ success: false, servers: [] });
+    }
+  });
 
   // GET /api/anime/scores
   router.get('/anime/scores', (_req: Request, res: Response) => {

@@ -33,6 +33,7 @@ import { RemoteControlDrawer } from '../components/RemoteControlDrawer';
 import { MEDIA_CATALOG } from '../data/catalog';
 import { AccountSettingsCard } from '../license/AccountSettingsCard';
 import { isAdminUser, subscribeLicenseStatus } from '../license/licenseClient';
+import { audioPrefs, type PreferredAudioLanguage } from '../services/audioPrefs';
 import { getProfileStorageScope } from '../license/profileScope';
 import { CatalogProviderError, localCatalogProvider } from '../providers/localCatalogProvider';
 import type { CardItem, CatalogSortOption, GenreCountItem, HomeRow } from '../providers/types';
@@ -1664,6 +1665,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
   const [isTestingTmdbKey, setIsTestingTmdbKey] = useState<boolean>(false);
   const [isSavingTmdbKey, setIsSavingTmdbKey] = useState<boolean>(false);
   const [compatMode, setCompatMode] = useState<boolean>(false);
+  const [preferredLang, setPreferredLang] = useState<PreferredAudioLanguage>(() => audioPrefs.getPreferredLanguage());
 
   const isTv = isAndroidTvDevice();
   const isElectron = typeof window !== 'undefined' && Boolean((window as any).electronAPI?.isElectron);
@@ -1814,19 +1816,57 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
       <div>
         <h1 className="text-xl sm:text-2xl font-extrabold text-white">Ajustes</h1>
         <p className="text-xs text-zinc-400 mt-0.5">
-          {isAdmin ? 'Dispositivos, sala, audio, red local y herramientas de diagnóstico.' : 'Tu cuenta, dispositivos, audio y control remoto.'}
+          {isAdmin
+            ? 'Dispositivos, sala, audio, red local y herramientas de diagnóstico.'
+            : isTv
+              ? 'Tu cuenta, idioma preferido, audio y control desde el celular.'
+              : 'Tu cuenta, idioma, audio y conexión con tu TV o PC.'}
         </p>
       </div>
 
       <AccountSettingsCard />
 
+      {/* Idioma preferido de audio (simple, 1 toque en las 3 plataformas) */}
+      <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <div className="text-sm font-bold text-white">Idioma de audio preferido</div>
+          <div className="text-xs text-zinc-400 mt-0.5">
+            CineCast elige este idioma automáticamente en películas, series y anime.
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 bg-zinc-950/70 border border-zinc-800 rounded-xl p-1 shrink-0">
+          {(
+            [
+              { value: 'latino', label: '🇲🇽 Latino' },
+              { value: 'sub', label: '💬 Subtitulado' },
+            ] as { value: PreferredAudioLanguage; label: string }[]
+          ).map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => {
+                audioPrefs.setPreferredLanguage(opt.value);
+                setPreferredLang(opt.value);
+              }}
+              aria-pressed={preferredLang === opt.value}
+              className={`min-h-[42px] px-4 py-1.5 rounded-lg text-xs font-bold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${preferredLang === opt.value
+                  ? 'bg-red-600 text-white shadow'
+                  : 'text-zinc-300 hover:bg-zinc-800'
+                }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Botones de configuración y gestión */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-        {!isTv && (
+        {!isTv && (!isElectron || isAdmin) && (
           <button
             type="button"
             onClick={() => navigate('/pantallas')}
-            aria-label="Gestionar pantallas"
+            aria-label="Conectar con TV o PC"
             className="min-h-[64px] p-4 rounded-2xl bg-zinc-900 hover:bg-zinc-800/90 border border-zinc-800 text-left flex items-center justify-between gap-3 transition"
           >
             <div className="flex items-center gap-3">
@@ -1834,9 +1874,13 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
                 <Cast className="w-5 h-5" />
               </div>
               <div>
-                <div className="text-sm font-bold text-white">Dispositivos y sala</div>
+                <div className="text-sm font-bold text-white">
+                  {isAdmin ? 'Dispositivos y sala' : 'Conectar con TV o PC'}
+                </div>
                 <div className="text-xs text-zinc-400">
-                  Sala {roomId} • Modo: {roleLabel} ({devices.length} conectados)
+                  {isAdmin
+                    ? `Sala ${roomId} • Modo: ${roleLabel} (${devices.length} conectados)`
+                    : 'Enviá películas a tu tele o compu y manejalas desde acá'}
                 </div>
               </div>
             </div>
@@ -1856,33 +1900,36 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
             <div>
               <div className="text-sm font-bold text-white">Audio y reproducción</div>
               <div className="text-xs text-zinc-400">
-                Ecualizador, volumen maestro y salto automático
+                Volumen, ecualizador y salto automático de capítulos
               </div>
             </div>
           </div>
         </button>
 
-        <button
-          type="button"
-          onClick={() => setIsGuestModalOpen(true)}
-          aria-label="Control en Celu (QR)"
-          className="min-h-[64px] p-4 rounded-2xl bg-zinc-900 hover:bg-zinc-800/90 border border-zinc-800 text-left flex items-center justify-between gap-3 transition"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-              <Users className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="text-sm font-bold text-white">Control desde el celular (QR)</div>
-              <div className="text-xs text-zinc-400">
-                Compartir control remoto para {qrScreenLabel}
+        {(isTv || isElectron || isAdmin) && (
+          <button
+            type="button"
+            onClick={() => setIsGuestModalOpen(true)}
+            aria-label="Control en Celu (QR)"
+            className="min-h-[64px] p-4 rounded-2xl bg-zinc-900 hover:bg-zinc-800/90 border border-zinc-800 text-left flex items-center justify-between gap-3 transition"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                <Users className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-sm font-bold text-white">Control desde el celular (QR)</div>
+                <div className="text-xs text-zinc-400">
+                  Escaneá con tu celu para manejar {qrScreenLabel}
+                </div>
               </div>
             </div>
-          </div>
-        </button>
+          </button>
+        )}
       </div>
 
-      {/* Modo ligero (Lite) */}
+      {/* Modo ligero (Lite): automático para usuarios comunes; selector manual solo para Admin */}
+      {isAdmin && (
       <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
@@ -1921,6 +1968,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
           ))}
         </div>
       </div>
+      )}
 
       {isAdmin && (<>
         {/* Interruptor de Modo diagnóstico */}
@@ -1966,20 +2014,33 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
         )}
       </>)}
 
-      {/* IP y QR en red local: útil en la app de PC cuando se detectó una IP LAN válida */}
+      {/* QR en red local: amigable para usuarios comunes, con IP/sala técnica solo para Admin */}
       {isElectron && localIp && localIp !== '127.0.0.1' && (
         <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="space-y-1.5 text-center sm:text-left">
             <div className="inline-flex items-center gap-2 text-xs font-bold text-emerald-400">
               <Wifi className="w-4 h-4" />
-              <span>Control remoto en tu WiFi</span>
+              <span>Control remoto desde tu celular</span>
             </div>
-            <div className="font-mono text-lg font-extrabold text-white">
-              http://{localIp}:{port}
-            </div>
-            <p className="text-xs text-zinc-400">
-              Código de sala: <strong className="text-red-400 font-mono">{roomId}</strong> — Escaneá el QR con tu celular para abrir el control remoto.
-            </p>
+            {isAdmin ? (
+              <>
+                <div className="font-mono text-lg font-extrabold text-white">
+                  http://{localIp}:{port}
+                </div>
+                <p className="text-xs text-zinc-400">
+                  Código de sala: <strong className="text-red-400 font-mono">{roomId}</strong> — Escaneá el QR con tu celular para abrir el control remoto.
+                </p>
+              </>
+            ) : (
+              <>
+                <div className="text-base font-extrabold text-white">
+                  Manejá esta PC desde el sillón
+                </div>
+                <p className="text-xs text-zinc-400">
+                  Escaneá este QR con la cámara de tu celular (conectado al mismo WiFi) para usarlo como control remoto al instante.
+                </p>
+              </>
+            )}
           </div>
           {qrDataUrl && (
             <div className="p-2 bg-white rounded-xl shrink-0 shadow">
@@ -2257,20 +2318,60 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
     connectedScreenName !== 'Ninguna'
   );
 
-  const togglePlayTarget = () => {
-    setPreferLocalPlay((prev) => {
-      const next = !prev;
+  const lastBackPressRef = useRef<number>(0);
+
+  const applyPlayTarget = useCallback(
+    (local: boolean) => {
+      setPreferLocalPlay(local);
       try {
-        localStorage.setItem('cinecast_mobile_play_target', next ? 'local' : 'pc');
+        localStorage.setItem('cinecast_mobile_play_target', local ? 'local' : 'pc');
       } catch (_) { }
-      if (!next && !hasConnectedScreen) {
-        triggerNotification('⚠️ No hay ninguna pantalla conectada. Vinculá tu TV/PC en Pantallas.');
+      if (!local && !hasConnectedScreen) {
+        triggerNotification('Conectá primero tu TV o PC para enviar contenido.');
       }
-      return next;
-    });
+    },
+    [hasConnectedScreen, triggerNotification]
+  );
+
+  const togglePlayTarget = () => {
+    applyPlayTarget(!preferLocalPlay);
   };
 
-  // Manejar botón físico / gesto Atrás en Android APK sin cerrar la app inesperadamente
+  useEffect(() => {
+    const onTargetChanged = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (detail === 'local') setPreferLocalPlay(true);
+      else if (detail === 'pc') setPreferLocalPlay(false);
+    };
+    window.addEventListener('cinecast:play-target-changed', onTargetChanged);
+    return () => window.removeEventListener('cinecast:play-target-changed', onTargetChanged);
+  }, []);
+
+  // Atajo rápido de escritorio en PC: Ctrl+K o '/' abre Buscar y enfoca el buscador
+  useEffect(() => {
+    if (isAndroidTvDevice()) return;
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (isLocalPlayerVisible) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName || '';
+      const isEditing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable;
+      const isCtrlK = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k';
+      const isSlash = !isEditing && e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey;
+      if (!isCtrlK && !isSlash) return;
+      e.preventDefault();
+      if (location.pathname !== '/buscar') {
+        navigate('/buscar');
+      }
+      setTimeout(() => {
+        const searchInput = document.querySelector<HTMLInputElement>('input[type="search"]');
+        searchInput?.focus();
+      }, 60);
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [isLocalPlayerVisible, location.pathname, navigate]);
+
+  // Manejar botón físico / gesto Atrás en Android APK (TV y Celular) con doble toque en Inicio para salir
   useEffect(() => {
     (window as any).__cinecastHandleBack = (): boolean => {
       if (isAudioModalOpen) {
@@ -2308,6 +2409,13 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
         navigate(-1);
         return true;
       }
+      // En Inicio: pedir doble presión de Atrás en 2.5s para evitar cierres accidentales en TV/Celular
+      const now = Date.now();
+      if (now - lastBackPressRef.current > 2500) {
+        lastBackPressRef.current = now;
+        triggerNotification('Presioná Atrás otra vez para salir de CineCast');
+        return true;
+      }
       return false;
     };
     return () => {
@@ -2322,6 +2430,7 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
     isGuestModalOpen,
     location.pathname,
     navigate,
+    triggerNotification,
     setIsPlayingLocally,
     setIsScreenInStandby,
     setActiveMedia,
@@ -2647,7 +2756,10 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
               isControlOpen={isRemoteSheetOpen}
               preferLocalPlay={preferLocalPlay}
               hasConnectedScreen={hasConnectedScreen}
+              connectedScreenName={connectedScreenName}
               onToggleQuickRole={togglePlayTarget}
+              onSelectLocalPlay={() => applyPlayTarget(true)}
+              onSelectCastPlay={() => applyPlayTarget(false)}
               onOpenGuestQr={() => setIsGuestModalOpen(true)}
               bottomSlot={
                 deviceRole === 'remote' && hasConnectedScreen ? (
@@ -2747,7 +2859,7 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
                           preferLocalPlay={preferLocalPlay}
                           onTogglePlayTarget={togglePlayTarget}
                           onPlayChannel={(mediaItem) => {
-                            if (!preferLocalPlay) {
+                            if (!preferLocalPlay && hasConnectedScreen) {
                               handleCastMediaToScreen(mediaItem);
                             } else {
                               handlePlayLocal(mediaItem, undefined, 0, true);

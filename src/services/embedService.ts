@@ -20,6 +20,23 @@ export interface ProviderConfig {
   notes?: string;
 }
 
+/**
+ * Evita incrustar páginas web completas (con cabeceras externas, botones de login, donaciones o cookies)
+ * directamente en un <iframe> del reproductor. Esos sitios deben pasar siempre por su extractor del servidor.
+ */
+export function isRawWebpageEmbedUrl(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const lower = url.trim().toLowerCase();
+  return (
+    /^https?:\/\/(?:www\.)?fuegocine\.com\//.test(lower) ||
+    /^https?:\/\/(?:www\.)?latanime\.org\/ver\//.test(lower) ||
+    /^https?:\/\/(?:www\.)?animeav1\.com\/media\//.test(lower) ||
+    /^https?:\/\/(?:www\.)?jkanime\.net\/[^/]+\/\d+/.test(lower) ||
+    /^https?:\/\/(?:www3?\.)?animeflv\.net\/ver\//.test(lower) ||
+    /^https?:\/\/(?:www\.)?animelatinohd\.com\/ver\//.test(lower)
+  );
+}
+
 export function buildProviderUrl(
   provider: ProviderConfig,
   opts: { tmdbId?: number; type?: string; season?: number; episode?: number }
@@ -501,7 +518,7 @@ export function generateServersForMedia(options: GenerateServersOptions): Stream
       }
 
       const url = buildProviderUrl(p, { tmdbId, type, season, episode });
-      if (!url) continue;
+      if (!url || isRawWebpageEmbedUrl(url)) continue;
 
       const langLabel = formatAudioLangWithSource(undefined, p.languages, p.langHintUnreliable);
 
@@ -553,6 +570,7 @@ export function generateServersForMedia(options: GenerateServersOptions): Stream
         if (isGenericAggregator) return false;
       }
 
+      if (isRawWebpageEmbedUrl(s.url)) return false;
       return !lower.includes('tukiplay') && !lower.includes('videoapp') && !lower.includes('vimeo') && !lower.includes('streamhg');
     });
     servers.length = 0;

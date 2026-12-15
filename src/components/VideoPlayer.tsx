@@ -793,6 +793,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [captchaRequired, setCaptchaRequired] = useState<boolean>(false);
   const [forceVisibleIframeForCaptcha, setForceVisibleIframeForCaptcha] = useState<boolean>(false);
   const [showIframePlayBanner, setShowIframePlayBanner] = useState<boolean>(false);
+  const [hudFeedback, setHudFeedback] = useState<{ text: string; side: 'left' | 'right' | 'center' } | null>(null);
+  const hudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastVideoTapRef = useRef<{ ts: number; side: 'left' | 'right' | 'center' }>({ ts: 0, side: 'center' });
+  const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flashHud = useCallback((text: string, side: 'left' | 'right' | 'center' = 'center') => {
+    setHudFeedback({ text, side });
+    if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
+    hudTimerRef.current = setTimeout(() => setHudFeedback(null), 900);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+    };
+  }, []);
   const animeAttemptCountRef = useRef<number>(0);
   const loadDirectStreamRef = useRef<() => void>(() => { });
   const autoAdvanceCountRef = useRef<number>(0);
@@ -1312,6 +1329,30 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const preferredNameForResolve = persistedIsMm ? undefined : persisted?.name;
       console.log(`[VideoPlayer] Solicitando /api/resolve/play para "${currentTitle}" (tmdbId=${tmdbIdToUse}, tipo=${resolveType}, lang=latino, preferredId=${preferredIdForResolve})...`);
 
+      // En películas/series (no anime), consultar en segundo plano el extractor limpio de FuegoCine
+      // (devuelve únicamente reproductores internos limpios, nunca la página web completa).
+      if (!isAnimeContent && tmdbIdToUse > 0) {
+        const fcQs = new URLSearchParams({
+          tmdbId: String(tmdbIdToUse),
+          title: media.title || '',
+          type: isSeriesOrAnime ? 'tv' : 'movie',
+          season: String(selectedSeason),
+          episode: String(selectedEpisode),
+        });
+        fetch(`/api/fuegocine/servers?${fcQs.toString()}`, { signal: abortController.signal })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((fcData) => {
+            if (!isMounted || serversEpochRef.current !== epoch) return;
+            const fcServers: StreamServer[] = Array.isArray(fcData?.servers) ? fcData.servers : [];
+            if (fcServers.length === 0) return;
+            setResolvedServers((prev) => {
+              if (serversEpochRef.current !== epoch) return prev;
+              return mergePreservingMovieMaster(fcServers, prev || []);
+            });
+          })
+          .catch(() => { });
+      }
+
       resolveServerPlay({
         providerId: persistedIsMm ? 'vidlink.pro' : ((persisted as any)?.providerId || 'vidlink.pro'),
         preferredServerId: preferredIdForResolve,
@@ -1658,7 +1699,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }
             // Lista vacia por error/timeout de red: permitir fallback embed Latino en vez de mentir que es solo ingles
             mmSpanishVerified = true;
-            triggerSignalToast('MovieMaster demoró en responder, abriendo reproductor alternativo...');
+            triggerSignalToast('Buscando otra señal disponible...');
           }
           loadTraditionalServers();
         })
@@ -2625,7 +2666,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }
             } else {
               // Acuñado fallido: no dejar un servidor con url vacia en la lista (daba "Invalid URL")
-              triggerSignalToast('MovieMaster no disponible para este capítulo');
+              triggerSignalToast('Probando otra señal...');
               setResolvedServers((prev) =>
                 prev ? prev.filter((item) => !(item.name === clickedName && !item.url)) : prev
               );
@@ -2633,7 +2674,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }
           })
           .catch(() => {
-            triggerSignalToast('Error al conectar con MovieMaster');
+            triggerSignalToast('Probando otro servidor...');
             setResolvedServers((prev) =>
               prev ? prev.filter((item) => !(item.name === clickedName && !item.url)) : prev
             );
@@ -2723,7 +2764,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       elapsedSec: Number(((Date.now() - iframeLoadedAtRef.current) / 1000).toFixed(2)),
     });
 
-    triggerSignalToast(`Rotando servidor en ${delay / 1000}s...`);
+    triggerSignalToast('Cambiando de servidor automáticamente...');
     isRotatingRef.current = true;
 
     if (rotateTimerRef.current) clearTimeout(rotateTimerRef.current);
@@ -2871,7 +2912,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     console.log(`[AutoAdvance] Avance #${autoAdvanceCountRef.current} al servidor id="${nextId}" (${nextSrv?.name})`);
 
-    triggerSignalToast(`Avance #${autoAdvanceCountRef.current}: Conectando a ${nextSrv.name}...`);
+    triggerSignalToast('Probando otra señal...');
 
     if (tmdbIdToUse > 0 && !nextSrv.url && (nextSrv as any)?.providerId !== 'moviemaster') {
       console.log(`[AutoAdvance] Acuñando servidor id="${nextId}" (${nextSrv?.name}) en /api/resolve/play...`);
@@ -4063,8 +4104,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       resumeControllerRef.current?.cancel();
     }
     if (isIframeMode) {
-      const res = await window.electronAPI?.controlActiveMedia?.({ action: 'togglePlay' });
-      const nextPlaying = typeof (res as any)?.isPlaying === 'boolean' ? (res as any).isPlaying : !isPlaying;
+      if (window.electronAPI?.controlActiveMedia) {
+        const res = await window.electronAPI.controlActiveMedia({ action: 'togglePlay' });
+        const nextPlaying = typeof (res as any)?.isPlaying === 'boolean' ? (res as any).isPlaying : !isPlaying;
+        setIsPlaying(nextPlaying);
+        broadcastImmediate(nextPlaying);
+        return;
+      }
+      // En Android / Android TV: enviar un toque nativo real al centro del reproductor
+      // para que el botón OK del control remoto pueda iniciar/pausar iframes de respaldo.
+      const androidBridge = (window as any).CineCastAndroid;
+      if (androidBridge && typeof androidBridge.tapScreenCenter === 'function') {
+        try {
+          androidBridge.tapScreenCenter();
+        } catch (_) { }
+      }
+      const nextPlaying = !isPlaying;
       setIsPlaying(nextPlaying);
       broadcastImmediate(nextPlaying);
       return;
@@ -4741,12 +4796,50 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         return;
       }
 
-      // Barra espaciadora para pausar/reanudar en PC cuando no hay un botón enfocado
-      if (e.key === ' ' && !hasOpenOverlay && target?.tagName !== 'BUTTON' && target?.tagName !== 'A') {
-        e.preventDefault();
-        handleMouseMove();
-        void togglePlay();
-        return;
+      // Atajos nativos de escritorio (PC): Espacio/K, ←/→ (±10s), ↑/↓ (volumen), M (silenciar), F (pantalla completa)
+      if (!isTvDevice && !hasOpenOverlay) {
+        const isOnControl = target?.tagName === 'BUTTON' || target?.tagName === 'A' || target?.tagName === 'SELECT';
+        if ((e.key === ' ' || e.key === 'k' || e.key === 'K') && !isOnControl) {
+          e.preventDefault();
+          handleMouseMove();
+          flashHud(isPlaying ? '⏸ Pausa' : '▶ Reproduciendo', 'center');
+          void togglePlay();
+          return;
+        }
+        if (e.key === 'ArrowLeft' && !isOnControl) {
+          e.preventDefault();
+          handleMouseMove();
+          flashHud('« 10s', 'left');
+          void seekRelative(-10);
+          return;
+        }
+        if (e.key === 'ArrowRight' && !isOnControl) {
+          e.preventDefault();
+          handleMouseMove();
+          flashHud('10s »', 'right');
+          void seekRelative(10);
+          return;
+        }
+        if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !isOnControl) {
+          e.preventDefault();
+          const curPct = Math.round(effectiveVolume01Ref.current * 100);
+          const nextPct = Math.max(0, Math.min(100, curPct + (e.key === 'ArrowUp' ? 5 : -5)));
+          onUpdateAudio({ volume: nextPct, isMuted: false });
+          flashHud(`🔊 ${nextPct}%`, 'center');
+          return;
+        }
+        if ((e.key === 'm' || e.key === 'M') && !isOnControl) {
+          e.preventDefault();
+          const nextMuted = !audioSettingsRef.current?.isMuted;
+          onUpdateAudio({ isMuted: nextMuted });
+          flashHud(nextMuted ? '🔇 Silenciado' : '🔊 Audio activo', 'center');
+          return;
+        }
+        if ((e.key === 'f' || e.key === 'F') && !isOnControl) {
+          e.preventDefault();
+          void toggleFullscreen();
+          return;
+        }
       }
 
       // Control remoto D-Pad en Android TV: despertar controles, buscar +-10s y pausar/reanudar con OK
@@ -4762,8 +4855,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setTopBarHiddenPersisted(false);
           handleMouseMove();
           if (e.key === 'ArrowLeft' || kc === 21) {
+            flashHud('« 10s', 'left');
             void seekRelative(-10);
           } else if (e.key === 'ArrowRight' || kc === 22) {
+            flashHud('10s »', 'right');
             void seekRelative(10);
           } else if (isOkKey) {
             void togglePlay();
@@ -5099,10 +5194,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   const iframeEl = e.currentTarget;
                   setTimeout(() => {
                     if (!iframeEl) return;
-                    const rect = iframeEl.getBoundingClientRect();
-                    const centerX = Math.round(rect.left + rect.width / 2);
-                    const centerY = Math.round(rect.top + rect.height / 2);
-                    window.electronAPI?.simulatePlayClick?.({ x: centerX, y: centerY });
+                    if (window.electronAPI?.simulatePlayClick) {
+                      const rect = iframeEl.getBoundingClientRect();
+                      const centerX = Math.round(rect.left + rect.width / 2);
+                      const centerY = Math.round(rect.top + rect.height / 2);
+                      window.electronAPI.simulatePlayClick({ x: centerX, y: centerY });
+                    } else if (isTvDevice) {
+                      try {
+                        (window as any).CineCastAndroid?.tapScreenCenter?.();
+                      } catch (_) { }
+                    }
                   }, 1800);
                 }
               }}
@@ -5189,7 +5290,39 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             if (isEpisodic && hasNextEpisode && (playbackSettings.autoPlayNext || marathonMode)) tryAutoAdvanceEpisode();
             else setIsPlaying(false);
           }}
-          onClick={togglePlay}
+          onClick={(e) => {
+            const isMobileTouch = !isTvDevice && (isCapacitorNative() || (typeof window !== 'undefined' && window.innerWidth < 768));
+            if (isMobileTouch) {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+              const side: 'left' | 'right' | 'center' = relX < 0.35 ? 'left' : relX > 0.65 ? 'right' : 'center';
+              const now = Date.now();
+              if (side !== 'center' && lastVideoTapRef.current.side === side && now - lastVideoTapRef.current.ts < 340) {
+                if (singleTapTimerRef.current) {
+                  clearTimeout(singleTapTimerRef.current);
+                  singleTapTimerRef.current = null;
+                }
+                lastVideoTapRef.current = { ts: 0, side: 'center' };
+                const delta = side === 'left' ? -10 : 10;
+                flashHud(side === 'left' ? '« 10s' : '10s »', side);
+                void seekRelative(delta);
+                return;
+              }
+              lastVideoTapRef.current = { ts: now, side };
+              if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+              singleTapTimerRef.current = setTimeout(() => {
+                setShowControls((prev) => !prev);
+                singleTapTimerRef.current = null;
+              }, 240);
+              return;
+            }
+            void togglePlay();
+          }}
+          onDoubleClick={() => {
+            if (!isTvDevice && !isCapacitorNative()) {
+              void toggleFullscreen();
+            }
+          }}
         >
           {directCaptions.map((cap, i) => (
             <track
@@ -5202,6 +5335,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             />
           ))}
         </video>
+      )}
+
+      {/* Indicador visual instantáneo para saltos ±10s, volumen y pausa (TV, Celular y PC) */}
+      {hudFeedback && (
+        <div
+          className={`pointer-events-none fixed top-1/2 -translate-y-1/2 z-[75] px-5 py-3 rounded-2xl bg-black/80 border border-white/15 text-white font-extrabold text-lg sm:text-2xl shadow-2xl backdrop-blur-md transition-opacity ${
+            hudFeedback.side === 'left'
+              ? 'left-10 sm:left-20'
+              : hudFeedback.side === 'right'
+                ? 'right-10 sm:right-20'
+                : 'left-1/2 -translate-x-1/2'
+          }`}
+        >
+          {hudFeedback.text}
+        </div>
       )}
 
       {!isIframeMode && media?.category !== 'live_tv' && (unavailableWarning || cfWarning) && (

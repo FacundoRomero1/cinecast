@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   LICENSE_DISABLED,
   LicenseError,
@@ -7,6 +8,7 @@ import {
   type LicenseStatus,
   type RegisterResult,
   type SignupInfo,
+  type TvLoginStartResult,
   cachedAllows,
   fetchSignupInfo,
   fetchStatus,
@@ -18,9 +20,12 @@ import {
   isCacheUsable,
   login,
   logout,
+  pollTvLogin,
   refreshProfiles,
   setActiveProfileId,
+  startTvLogin,
 } from './licenseClient';
+import { isAndroidTvDevice } from '../services/apiOrigin';
 import { ProfileCreatorForm } from './ProfileCreatorForm';
 
 type View = 'checking' | 'login' | 'register' | 'welcome' | 'blocked' | 'offline' | 'profiles' | 'app';
@@ -114,11 +119,219 @@ function useSignupInfo(): SignupInfo | null {
   return info;
 }
 
+function formatTvCodeDisplay(code: string): string {
+  const clean = (code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return clean.length > 3 ? `${clean.slice(0, 3)} - ${clean.slice(3)}` : clean;
+}
+
+const TvQrLoginView: React.FC<{
+  notice?: string;
+  onLoggedIn: (s: LicenseStatus) => void;
+  onUseKeyboard: () => void;
+}> = ({ notice, onLoggedIn, onUseKeyboard }) => {
+  const [session, setSession] = useState<TvLoginStartResult | null>(null);
+  const [qrUrl, setQrUrl] = useState('');
+  const [secondsLeft, setSecondsLeft] = useState(0);
+  const [statusMsg, setStatusMsg] = useState<'loading' | 'ready' | 'expired' | 'error'>('loading');
+  const [errText, setErrText] = useState('');
+  const onLoggedInRef = useRef(onLoggedIn);
+  onLoggedInRef.current = onLoggedIn;
+
+  const requestNewCode = useCallback(async () => {
+    setStatusMsg('loading');
+    setErrText('');
+    setQrUrl('');
+    try {
+      const savedRoom = (typeof localStorage !== 'undefined' && localStorage.getItem('cinecast_room_id')) || '';
+      const started = await startTvLogin(savedRoom);
+      setSession(started);
+      setSecondsLeft(started.expiresInSec || 600);
+      setStatusMsg('ready');
+      try {
+        const dataUrl = await QRCode.toDataURL(started.verifyUrl, {
+          width: 280,
+          margin: 2,
+          color: { dark: '#09090b', light: '#ffffff' },
+        });
+        setQrUrl(dataUrl);
+      } catch (_) {}
+    } catch {
+      setStatusMsg('error');
+      setErrText('No pudimos conectar con el servidor. Revisá el WiFi del televisor o probá de nuevo.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void requestNewCode();
+  }, [requestNewCode]);
+
+  // Cuenta regresiva visual
+  useEffect(() => {
+    if (statusMsg !== 'ready') return;
+    const t = setInterval(() => {
+      setSecondsLeft((prev) => {
+        if (prev <= 1) {
+          setStatusMsg('expired');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, [statusMsg]);
+
+  // Consulta automática cada 2.5s para detectar la aprobación desde el celular
+  useEffect(() => {
+    if (statusMsg !== 'ready' || !session?.pollToken) return;
+    let alive = true;
+    let inFlight = false;
+    const tick = async () => {
+      if (!alive || inFlight) return;
+      inFlight = true;
+      try {
+        const res = await pollTvLogin(session.pollToken);
+        if (!alive) return;
+        if (res.status === 'approved') {
+          onLoggedInRef.current(res.licenseStatus);
+          return;
+        }
+        if (res.status === 'expired') {
+          setStatusMsg('expired');
+        }
+      } catch {
+        // Error temporal de red: reintentar en el próximo ciclo
+      } finally {
+        inFlight = false;
+      }
+    };
+    const interval = setInterval(tick, 2500);
+    return () => {
+      alive = false;
+      clearInterval(interval);
+    };
+  }, [statusMsg, session?.pollToken]);
+
+  const mins = Math.floor(secondsLeft / 60);
+  const secs = String(secondsLeft % 60).padStart(2, '0');
+
+  return (
+    <Screen>
+      <div className="w-full max-w-4xl mx-auto">
+        {notice && (
+          <p className="mb-5 text-sm text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 max-w-xl mx-auto">
+            {notice}
+          </p>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center bg-zinc-900/80 border border-zinc-800 rounded-3xl p-6 sm:p-8 text-left shadow-2xl">
+          {/* Izquierda: QR + Código grande */}
+          <div className="flex flex-col items-center justify-center text-center space-y-4">
+            {statusMsg === 'loading' ? (
+              <div className="w-56 h-56 rounded-2xl bg-zinc-950 border border-zinc-800 flex flex-col items-center justify-center gap-3">
+                <div className="w-10 h-10 rounded-full border-4 border-zinc-700 border-t-red-600 animate-spin" />
+                <span className="text-xs text-zinc-400">Generando código…</span>
+              </div>
+            ) : statusMsg === 'ready' && session ? (
+              <>
+                <div className="p-3.5 bg-white rounded-2xl shadow-xl">
+                  {qrUrl ? (
+                    <img src={qrUrl} alt="QR para iniciar sesión en TV" className="w-52 h-52 rounded-lg" />
+                  ) : (
+                    <div className="w-52 h-52 flex items-center justify-center text-zinc-500 text-xs">QR</div>
+                  )}
+                </div>
+                <div className="space-y-1">
+                  <div className="text-[11px] uppercase tracking-widest text-zinc-400 font-bold">
+                    Código para activar esta TV
+                  </div>
+                  <div className="font-mono text-3xl sm:text-4xl font-black tracking-[0.2em] text-white bg-zinc-950 border border-zinc-700 rounded-2xl px-6 py-2.5">
+                    {formatTvCodeDisplay(session.code)}
+                  </div>
+                  <div className="text-xs text-emerald-400 font-semibold pt-1">
+                    Esperando autorización desde tu celular… ({mins}:{secs})
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="w-full max-w-xs py-6 space-y-4">
+                <p className="text-sm text-amber-300 font-semibold">
+                  {statusMsg === 'expired' ? 'El código venció por seguridad.' : errText || 'No se pudo generar el código.'}
+                </p>
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={() => void requestNewCode()}
+                  className={`${primaryBtn} w-full`}
+                >
+                  Generar código nuevo
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Derecha: Instrucciones ultra claras */}
+          <div className="space-y-5">
+            <div>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-white">Iniciá sesión sin escribir</h1>
+              <p className="text-sm text-zinc-400 mt-1.5">
+                Usá tu celular para activar esta tele en segundos.
+              </p>
+            </div>
+
+            <ol className="space-y-3.5 text-sm text-zinc-200">
+              <li className="flex items-start gap-3">
+                <span className="w-7 h-7 rounded-full bg-red-600 text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">
+                  1
+                </span>
+                <div>
+                  <strong className="text-white">Escaneá el QR</strong> con la cámara de tu celular — o abrí{' '}
+                  <strong className="text-white">CineCast</strong> en el celular y entrá en{' '}
+                  <strong className="text-white">Ajustes → Activar una TV</strong>.
+                </div>
+              </li>
+              <li className="flex items-start gap-3">
+                <span className="w-7 h-7 rounded-full bg-red-600 text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">
+                  2
+                </span>
+                <div>
+                  Tocá <strong className="text-white">Autorizar TV</strong> y listo: esta tele inicia sesión sola con tu cuenta y tus perfiles.
+                </div>
+              </li>
+            </ol>
+
+            <div className="pt-3 border-t border-zinc-800 flex flex-wrap gap-3">
+              {statusMsg === 'ready' && (
+                <button
+                  type="button"
+                  onClick={() => void requestNewCode()}
+                  className={secondaryBtn}
+                >
+                  Nuevo código
+                </button>
+              )}
+              <button
+                type="button"
+                autoFocus={statusMsg === 'ready'}
+                onClick={onUseKeyboard}
+                className={secondaryBtn}
+              >
+                Ingresar con usuario y contraseña
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Screen>
+  );
+};
+
 const LoginScreen: React.FC<{
   notice?: string;
   onLoggedIn: (s: LicenseStatus) => void;
   onRegister: () => void;
 }> = ({ notice, onLoggedIn, onRegister }) => {
+  const isTv = isAndroidTvDevice();
+  const [useKeyboardForm, setUseKeyboardForm] = useState<boolean>(() => !isTv);
   const signup = useSignupInfo();
   const [username, setUsername] = useState(() => getSession()?.username || '');
   const [password, setPassword] = useState('');
@@ -128,6 +341,30 @@ const LoginScreen: React.FC<{
   const [error, setError] = useState('');
   const userRef = useRef<HTMLInputElement | null>(null);
   const passRef = useRef<HTMLInputElement | null>(null);
+
+  // En TV, si abrió el teclado manual y presiona Atrás, volver al QR
+  useEffect(() => {
+    if (!isTv || !useKeyboardForm) return;
+    const prev = (window as any).__cinecastHandleBack;
+    (window as any).__cinecastHandleBack = () => {
+      setUseKeyboardForm(false);
+      return true;
+    };
+    return () => {
+      if (prev) (window as any).__cinecastHandleBack = prev;
+      else delete (window as any).__cinecastHandleBack;
+    };
+  }, [isTv, useKeyboardForm]);
+
+  if (isTv && !useKeyboardForm) {
+    return (
+      <TvQrLoginView
+        notice={notice}
+        onLoggedIn={onLoggedIn}
+        onUseKeyboard={() => setUseKeyboardForm(true)}
+      />
+    );
+  }
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -216,6 +453,15 @@ const LoginScreen: React.FC<{
         <button type="submit" className={`${primaryBtn} w-full touch-manipulation`} disabled={busy}>
           {busy ? 'Entrando…' : 'Entrar'}
         </button>
+        {isTv && (
+          <button
+            type="button"
+            className={`${secondaryBtn} w-full`}
+            onClick={() => setUseKeyboardForm(false)}
+          >
+            Volver al inicio rápido con QR
+          </button>
+        )}
         {slow && <p className="text-xs text-zinc-400 text-center">Conectando con el servidor, puede tardar hasta un minuto…</p>}
         {signup?.registrationOpen && (
           <div className="pt-4 border-t border-zinc-800 text-center space-y-3">

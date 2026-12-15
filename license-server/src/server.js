@@ -5,6 +5,7 @@ import { initDb } from './db.js';
 import { createAdminRouter } from './routes/admin.js';
 import { createClientRouter } from './routes/client.js';
 import { createInvitesRouter } from './routes/invites.js';
+import { createTvLoginPageRouter } from './routes/tvLoginPage.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4000);
@@ -29,6 +30,7 @@ export async function buildApp() {
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
 
   app.use('/api/client', createClientRouter());
+  app.use(createTvLoginPageRouter());
   app.use(createInvitesRouter());
   app.use('/admin/api', createAdminRouter({ adminPassword, secureCookies: IS_PROD }));
 

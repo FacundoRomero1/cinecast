@@ -4,6 +4,8 @@ import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -37,7 +39,7 @@ public class MainActivity extends BridgeActivity {
         "juicyads", "clickadu", "galaksion", "magsrv", "acscdn.com",
         "onclickalgo", "pushame", "adsco.re", "dtscout", "vidazoo",
         "springserve", "spotxchange", "connatix", "aniview", "shein.com",
-        "1xbet", "betwinner", "melbet", "mostbet", "stake.com"
+        "1xbet", "betwinner", "melbet", "mostbet", "stake.com", "cafecito.app"
     );
 
     private boolean isAdOrPrerollUrl(String url) {
@@ -279,7 +281,46 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    public void tapPointNative(float normalizedX, float normalizedY) {
+        runOnUiThread(() -> {
+            if (this.bridge == null || this.bridge.getWebView() == null) return;
+            WebView wv = this.bridge.getWebView();
+            int w = wv.getWidth();
+            int h = wv.getHeight();
+            if (w <= 0 || h <= 0) return;
+            float clampedX = Math.max(0.05f, Math.min(0.95f, normalizedX));
+            float clampedY = Math.max(0.05f, Math.min(0.95f, normalizedY));
+            float x = w * clampedX;
+            float y = h * clampedY;
+            long downTime = SystemClock.uptimeMillis();
+            MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0);
+            MotionEvent up = MotionEvent.obtain(downTime, downTime + 45, MotionEvent.ACTION_UP, x, y, 0);
+            try {
+                wv.dispatchTouchEvent(down);
+                wv.dispatchTouchEvent(up);
+            } catch (Exception ignored) {
+            } finally {
+                down.recycle();
+                up.recycle();
+            }
+        });
+    }
+
+    public void tapScreenCenterNative() {
+        tapPointNative(0.5f, 0.5f);
+    }
+
     private class AndroidBridge {
+        @JavascriptInterface
+        public void tapScreenCenter() {
+            tapScreenCenterNative();
+        }
+
+        @JavascriptInterface
+        public void tapPoint(float normalizedX, float normalizedY) {
+            tapPointNative(normalizedX, normalizedY);
+        }
+
         @JavascriptInterface
         public void enterPlayerLandscape() {
             enterPlayerLandscapeNative();

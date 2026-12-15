@@ -61,12 +61,14 @@ export const Row: React.FC<RowProps> = ({
     }
   };
 
-  return (
-    <section className="relative py-3" aria-label={title}>
-      <div className="flex items-center justify-between px-4 sm:px-8 mb-3">
-        <h2 className="text-base sm:text-lg font-bold text-zinc-100 tracking-tight">{title}</h2>
+  const isTv = isAndroidTvDevice();
 
-        {!isAndroidTvDevice() && (
+  return (
+    <section className={`relative ${isTv ? 'py-4' : 'py-3'}`} aria-label={title}>
+      <div className={`flex items-center justify-between ${isTv ? 'px-6 mb-3.5' : 'px-4 sm:px-8 mb-3'}`}>
+        <h2 className={`${isTv ? 'text-xl font-extrabold' : 'text-base sm:text-lg font-bold'} text-zinc-100 tracking-tight`}>{title}</h2>
+
+        {!isTv && (
           <div className="hidden md:flex items-center gap-2">
             <button
               type="button"
@@ -93,10 +95,12 @@ export const Row: React.FC<RowProps> = ({
       <div
         ref={scrollerRef}
         onScroll={handleHorizontalScroll}
-        className={`flex gap-3.5 overflow-x-auto no-scrollbar ${lite ? '' : 'scroll-smooth'} px-4 sm:px-8 pb-2`}
+        className={`flex overflow-x-auto no-scrollbar ${lite ? '' : 'scroll-smooth'} ${
+          isTv ? 'gap-4 px-6 py-3' : 'gap-3.5 px-4 sm:px-8 pb-2'
+        }`}
       >
         {visibleItems.map((item) => (
-          <div key={item.id} className="w-[148px] sm:w-[172px] shrink-0">
+          <div key={item.id} className={`${isTv ? 'w-[178px] lg:w-[198px]' : 'w-[148px] sm:w-[172px]'} shrink-0`}>
             <TitleCard
               item={item}
               onSelect={onSelectItem}

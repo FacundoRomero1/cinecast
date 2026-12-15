@@ -15,9 +15,11 @@ export function normalizeVolume01(raw: unknown, fallback = 1): number {
   return Math.max(0, Math.min(1, Number(n.toFixed(4))));
 }
 
+export type PreferredAudioLanguage = 'latino' | 'sub';
+
 export type AudioPrefEntry = {
   serverName: string;
-  audio: 'latino' | 'sub';
+  audio: PreferredAudioLanguage;
   updatedAt: number;
 };
 

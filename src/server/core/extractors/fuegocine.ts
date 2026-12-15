@@ -151,19 +151,43 @@ export function parseFuegoCineHtml(html: string): FuegoCineServer[] {
   const audioLangs: string[] = ['desconocido'];
   const language = hasLatinoBadge ? 'Latino' : 'Desconocido';
 
-  // 2. Extraer todos los iframes
+  // 2. Extraer únicamente iframes de reproductores de video limpios (nunca páginas web completas, ads ni widgets)
+  const isCleanVideoIframe = (rawUrl: string): boolean => {
+    try {
+      const u = new URL(rawUrl);
+      const host = u.hostname.toLowerCase();
+      if (host.includes('fuegocine.com') || host.includes('cafecito.app')) return false;
+      if (
+        host.includes('google.com') ||
+        host.includes('googletagmanager') ||
+        host.includes('doubleclick') ||
+        host.includes('facebook.') ||
+        host.includes('twitter.') ||
+        host.includes('disqus.') ||
+        host.includes('recaptcha') ||
+        host.includes('hcaptcha') ||
+        host.includes('cloudflare')
+      ) {
+        return false;
+      }
+      return u.protocol === 'https:' || u.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  };
+
   const iframeUrls: string[] = [];
   $('iframe').each((_, el) => {
-    const src = $(el).attr('src') || $(el).attr('data-src');
-    if (src && src.startsWith('http') && !iframeUrls.includes(src)) {
+    const src = ($(el).attr('src') || $(el).attr('data-src') || '').trim();
+    if (src && isCleanVideoIframe(src) && !iframeUrls.includes(src)) {
       iframeUrls.push(src);
     }
   });
 
   if (iframeUrls.length === 0) {
-    const rawMatches = [...html.matchAll(/<iframe[^>]+src="([^"]+)"/gi)].map((m) => m[1]);
+    const rawMatches = [...html.matchAll(/<iframe[^>]+(?:src|data-src)="([^"]+)"/gi)].map((m) => m[1].trim());
     for (const src of rawMatches) {
-      if (src.startsWith('http') && !iframeUrls.includes(src)) {
+      if (src && isCleanVideoIframe(src) && !iframeUrls.includes(src)) {
         iframeUrls.push(src);
       }
     }

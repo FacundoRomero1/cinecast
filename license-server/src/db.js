@@ -112,6 +112,23 @@ CREATE TABLE IF NOT EXISTS profile_sync (
 );
 ALTER TABLE profile_sync ADD COLUMN IF NOT EXISTS watch_history_updated_at TIMESTAMPTZ;
 ALTER TABLE profile_sync ADD COLUMN IF NOT EXISTS my_list_updated_at TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS tv_login_codes (
+  code          TEXT PRIMARY KEY,
+  poll_token    TEXT NOT NULL UNIQUE,
+  device_id     TEXT NOT NULL,
+  device_name   TEXT NOT NULL DEFAULT 'Android TV',
+  platform      TEXT NOT NULL DEFAULT 'android-tv',
+  room_id       TEXT NOT NULL DEFAULT '',
+  status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'consumed', 'expired')),
+  account_id    INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
+  issued_token  TEXT,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at    TIMESTAMPTZ NOT NULL,
+  approved_at   TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS tv_login_codes_poll_idx ON tv_login_codes (poll_token);
+CREATE INDEX IF NOT EXISTS tv_login_codes_expires_idx ON tv_login_codes (expires_at);
 `;
 
 export async function initDb() {

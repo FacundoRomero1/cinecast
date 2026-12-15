@@ -91,4 +91,18 @@ public class CineCastPlayerPlugin extends Plugin {
         ret.put("isTv", BuildConfig.IS_TV);
         call.resolve(ret);
     }
+
+    @PluginMethod
+    public void tapCenter(PluginCall call) {
+        MainActivity act = getMainActivity();
+        JSObject ret = new JSObject();
+        if (act == null) {
+            ret.put("ok", false);
+            call.resolve(ret);
+            return;
+        }
+        act.tapScreenCenterNative();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
 }

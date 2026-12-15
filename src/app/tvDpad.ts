@@ -18,25 +18,24 @@ function injectTvFocusStyles(): void {
   style.id = 'cinecast-tv-dpad-styles';
   style.textContent = `
     .cinecast-tv-mode :focus {
-      outline: 3px solid #ef4444 !important;
+      outline: 3px solid #ffffff !important;
       outline-offset: 2px !important;
-      box-shadow: 0 0 0 6px rgba(239, 68, 68, 0.45) !important;
+      box-shadow: 0 0 0 6px rgba(239, 68, 68, 0.85) !important;
       z-index: 30;
     }
     .cinecast-tv-mode article[role="button"]:focus {
-      transform: scale(1.04) !important;
-      border-color: #ef4444 !important;
+      transform: scale(1.06) !important;
+      border-color: #ffffff !important;
     }
     /* Margen seguro (overscan) para televisores */
     .cinecast-tv-mode aside[aria-label="Navegación principal"] {
-      padding-top: 18px !important;
-      padding-bottom: 18px !important;
-      padding-left: 10px !important;
+      padding-top: 20px !important;
+      padding-bottom: 20px !important;
     }
     .cinecast-tv-mode main {
-      padding-top: 14px !important;
-      padding-right: 24px !important;
-      padding-bottom: 28px !important;
+      padding-top: 18px !important;
+      padding-right: 32px !important;
+      padding-bottom: 36px !important;
     }
     .cinecast-tv-mode [data-testid="player-top-panel"] {
       padding-top: 22px !important;
@@ -144,7 +143,8 @@ export function initTvDpadNavigation(): void {
       } else if (rect.top < marginY) {
         window.scrollBy({ top: rect.top - marginY - 40, behavior: 'auto' });
       }
-      if (rect.right > vw - 30 || rect.left < 240) {
+      const leftSafeEdge = isAndroidTvDevice() ? 96 : 240;
+      if (rect.right > vw - 36 || rect.left < leftSafeEdge) {
         try {
           el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
         } catch (_) {}
@@ -288,12 +288,14 @@ export function initTvDpadNavigation(): void {
     if (!best && dir === 'left' && aside && !activeInAside) {
       const asideItems = getFocusables(aside);
       if (asideItems.length > 0) {
-        best = findNearestToPoint(asideItems, 100, cy);
+        // Priorizar la pestaña activa actual del riel si existe para una sensación nativa de Smart TV
+        const activeNav = aside.querySelector<HTMLElement>('a[aria-current="page"]');
+        best = (activeNav && asideItems.includes(activeNav)) ? activeNav : findNearestToPoint(asideItems, 44, cy);
       }
     } else if (!best && dir === 'right' && aside && activeInAside && mainEl) {
       const mainItems = getFocusables(mainEl);
       if (mainItems.length > 0) {
-        best = findNearestToPoint(mainItems, 360, cy);
+        best = findNearestToPoint(mainItems, isAndroidTvDevice() ? 220 : 360, cy);
       }
     }
 

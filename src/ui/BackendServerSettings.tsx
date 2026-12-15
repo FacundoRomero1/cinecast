@@ -100,8 +100,9 @@ export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
   const isElectron = typeof window !== 'undefined' && Boolean((window as any).electronAPI?.isElectron);
   const isDedicatedScreen = isTv || isElectron;
 
-  // En PC o Android TV para usuarios comunes (sin showServerConfig), no mostrar selector de roles móviles
-  if (isDedicatedScreen && !showServerConfig) {
+  // Para usuarios comunes (no-admin), el modo de dispositivo y servidor es 100% automático:
+  // PC/TV actúan como pantalla principal y el celular reproduce localmente o envía con el botón Cast.
+  if (!showServerConfig) {
     return null;
   }
 

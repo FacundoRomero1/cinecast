@@ -416,7 +416,7 @@
   {
     "id": "fuegocine",
     "name": "FuegoCine (Latino)",
-    "enabled": true,
+    "enabled": false,
     "needsBrowser": false,
     "priority": 8,
     "langHintUnreliable": false,
@@ -428,7 +428,7 @@
     "urlTvEpisode": "https://fuegocine.com/shows/watch/{slug}/{id}/{season}/{episode}",
     "requiresReferer": false,
     "tlsLax": false,
-    "notes": "Agregador FuegoCine con reproductores AbyssPlayer, Unlimplay y Videro. Audio Latino verificado en probe (15/15)."
+    "notes": "Deshabilitado como iframe directo (cargaba la web completa con cabecera, Cafecito, Login y cookies). Los reproductores limpios se extraen vía /api/fuegocine/servers."
   },
   {
     "id": "latanime",
