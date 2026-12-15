@@ -6,6 +6,7 @@ import {
   reportAnimeSuccess,
   resolveAnimeServers,
 } from '../anime/orchestrator.js';
+import { getServers as getLatanimeServers } from '../anime/latanime.js';
 import { getFuegoCineMapping, resolveFuegoCine } from '../extractors/fuegocine.js';
 import { getVidLinkProVideo } from '../extractors/vidlink.js';
 import { getTmdbKey, TMDB_URL } from '../tmdb.js';
@@ -570,20 +571,17 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
       console.warn('[anime/jimov] Error consultando Jimov API:', err?.message);
     }
 
-    // 3. Fallback inteligente con enlaces funcionales si Jimov API no devolvió reproductores
+    // 3. Si Jimov API no devolvió nada, consultar Latanime en vez de redirigir a animelatinohd.com (Cloudflare CAPTCHA)
     if (extractedServers.length === 0) {
-      extractedServers.push(
-        {
-          name: 'Latino (AnimeLatinoHD)',
-          url: `https://www.animelatinohd.com/ver/${slug}/${episode}`,
-          language: 'Latino',
-        },
-        {
-          name: 'Latino (StreamWish)',
-          url: `https://streamwish.to/e/${slug}-ep-${episode}`,
-          language: 'Latino',
-        }
-      );
+      const seasonNum = Math.max(1, Number(req.query.season) || 1);
+      const latSrvs = await getLatanimeServers(rawTitle, episode, undefined, seasonNum, episode).catch(() => []);
+      for (const ls of latSrvs) {
+        extractedServers.push({
+          name: ls.name,
+          url: ls.url,
+          language: ls.language === 'latino' ? 'Latino' : 'Sub Español',
+        });
+      }
     }
 
     // Si la petición proviene de un navegador o iframe directamente (pide text/html sin application/json), redirigir al embed
@@ -661,13 +659,13 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
       if (effectiveEpisode !== episode) {
         console.log(`[anime/servers] Mapeo T${season}E${episode} -> episodio absoluto ${effectiveEpisode} (tmdb=${tmdbId})`);
       }
-      let servers = await resolveAnimeServers(tmdbId || '0', rawTitle || tmdbId, effectiveEpisode, runtime);
+      let servers = await resolveAnimeServers(tmdbId || '0', rawTitle || tmdbId, effectiveEpisode, runtime, season, episode);
       // Si el sitio separa temporadas en slugs propios (ej. "Black Clover 2") en vez de numeración continua,
       // probar con título + número de temporada y el número de episodio local, sin caer nunca a T1.
       if (season > 1 && servers.length === 0 && rawTitle) {
         const seasonalTitle = `${rawTitle} ${season}`;
         console.log(`[anime/servers] Sin resultados en ep absoluto ${effectiveEpisode}; probando temporada separada "${seasonalTitle}" ep=${episode}`);
-        servers = await resolveAnimeServers(tmdbId || '0', seasonalTitle, episode, runtime);
+        servers = await resolveAnimeServers(tmdbId || '0', seasonalTitle, episode, runtime, season, episode);
       }
       res.json({
         success: true,

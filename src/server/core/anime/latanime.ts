@@ -15,6 +15,8 @@ export interface LatanimeSlugEntry {
 }
 
 let cachedSlugs: LatanimeSlugEntry[] | null = null;
+const searchCache = new Map<string, { slugs: string[]; at: number }>();
+const SEARCH_CACHE_TTL_MS = 30 * 60 * 1000;
 
 export function loadLatanimeSlugs(): LatanimeSlugEntry[] {
   if (cachedSlugs) return cachedSlugs;
@@ -38,6 +40,15 @@ export function loadLatanimeSlugs(): LatanimeSlugEntry[] {
   return [];
 }
 
+function slugifyTitle(title: string): string {
+  return (title || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
 export function getSlugForAnime(title: string, tmdbId?: number | string): string {
   const slugs = loadLatanimeSlugs();
   if (tmdbId) {
@@ -50,28 +61,107 @@ export function getSlugForAnime(title: string, tmdbId?: number | string): string
   const matchTitle = slugs.find((s) => s.title.toLowerCase().trim() === clean);
   if (matchTitle?.slug) return matchTitle.slug;
 
-  // Fallback slugify
-  const baseSlug = clean
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-
+  const baseSlug = slugifyTitle(clean);
   return `${baseSlug}-latino`;
+}
+
+/**
+ * Busca en latanime.org/buscar?q=... todos los slugs disponibles para un anime
+ * (necesario porque Latanime separa temporadas en slugs propios, ej. baki-2nd-season-latino).
+ */
+async function searchLatanimeSlugs(title: string): Promise<string[]> {
+  const clean = (title || '').trim();
+  if (!clean) return [];
+  const key = clean.toLowerCase();
+  const cached = searchCache.get(key);
+  if (cached && Date.now() - cached.at < SEARCH_CACHE_TTL_MS) {
+    return cached.slugs;
+  }
+  try {
+    const res = await fetch(`https://latanime.org/buscar?q=${encodeURIComponent(clean)}`, {
+      headers: {
+        'User-Agent': UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
+      },
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    const found: string[] = [];
+    const seen = new Set<string>();
+    for (const m of html.matchAll(/href="https?:\/\/latanime\.org\/anime\/([a-z0-9-]+)"/gi)) {
+      const slug = m[1].toLowerCase().trim();
+      if (slug && !seen.has(slug)) {
+        seen.add(slug);
+        found.push(slug);
+      }
+    }
+    searchCache.set(key, { slugs: found, at: Date.now() });
+    return found;
+  } catch (err: any) {
+    console.warn(`[latanime] Error buscando "${clean}":`, err?.message);
+    return [];
+  }
+}
+
+function seasonRegexFor(season: number): RegExp {
+  const ordinals: Record<number, string> = {
+    2: '2nd|second|ii|2',
+    3: '3rd|third|iii|3',
+    4: '4th|fourth|iv|4',
+    5: '5th|fifth|v|5',
+  };
+  const ord = ordinals[season] || String(season);
+  return new RegExp(`(?:^|-)(?:(?:${ord})(?:-season)?|season-${season}|temporada-${season}|s${season}|part-${season})(?:-|$)`, 'i');
+}
+
+function pickSeasonSlugs(allSlugs: string[], baseSlug: string, season: number): string[] {
+  const baseWords = baseSlug.split('-').filter((w) => w.length >= 2);
+  const seasonRe = season > 1 ? seasonRegexFor(season) : null;
+  const anyOtherSeasonRe = /(?:^|-)(?:2nd-season|3rd-season|4th-season|season-[2-9]|temporada-[2-9]|s[2-9])(?:-|$)/i;
+
+  const scored = allSlugs
+    .filter((slug) => {
+      // Excluir castellano explícito si vamos por Latino; mantener latino o neutro
+      if (slug.includes('castellano')) return false;
+      // Debe coincidir con las palabras clave del título base (ej. "baki")
+      if (baseWords.length > 0 && !baseWords.every((w) => slug.includes(w))) return false;
+      return true;
+    })
+    .map((slug) => {
+      let score = 0;
+      const isLatino = slug.includes('latino');
+      if (isLatino) score += 50;
+      if (season > 1 && seasonRe) {
+        if (seasonRe.test(slug)) score += 100;
+        else return { slug, score: -1 }; // Si buscamos T2+, descartar slugs de T1 o spin-offs sin número de temporada
+      } else {
+        if (slug === `${baseSlug}-latino`) score += 100;
+        else if (slug === baseSlug) score += 60;
+        else if (!anyOtherSeasonRe.test(slug)) score += 20;
+      }
+      // Penalizar slugs mucho más largos (spin-offs como baki-hanma-vs-kengan-ashura)
+      const extraLen = Math.max(0, slug.length - (baseSlug.length + 18));
+      score -= Math.floor(extraLen / 2);
+      return { slug, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  return scored.slice(0, 3).map((x) => x.slug);
 }
 
 /**
  * Parser de HTML de /ver/{slug}-episodio-{episode} de Latanime
  * - Desofusca data-player en Base64
- * - Orden de servidores por el arreglo del sitio, con Filemoon primero
- * - audioLangs ['latino'] solo si la ficha dice latino
+ * - Prioriza servidores confiables y rápidos (Filemoon, StreamWish, ok.ru HTTPS, MP4Upload, Sendvid, Uqload)
  */
 export function parseLatanimeEpisodeHtml(html: string, slug?: string): AnimeServer[] {
   if (!html || typeof html !== 'string') return [];
 
   const $ = cheerio.load(html);
 
-  // 1. Detectar si la ficha declara "Latino"
   const bodyText = $('body').text() || html;
   const isLatinoSlug = (slug || '').toLowerCase().includes('latino');
   const isLatinoBadge =
@@ -80,66 +170,68 @@ export function parseLatanimeEpisodeHtml(html: string, slug?: string): AnimeServ
     /latino/i.test($('title').text());
 
   const hasLatino = isLatinoSlug || isLatinoBadge;
-  // Regla: Para iframes sin pistas HLS declaradas en stream, dejar audioLangs en 'desconocido'
-  const audioLangs: string[] = ['desconocido'];
+  const audioLangs: string[] = hasLatino ? ['latino'] : ['desconocido'];
   const serverLang: 'latino' | 'sub' = hasLatino ? 'latino' : 'sub';
 
-  // 2. Extraer y desofuscar reproductores data-player Base64
-  const rawServers: Array<{ name: string; url: string; isFilemoon: boolean }> = [];
+  const blockedHosts = ['verystream', 'fembed', 'vidlox', 'videobin', 'mega.nz', 'mega.co.nz'];
+  const normalizeUrl = (u: string): string => {
+    const trimmed = u.trim();
+    if (/^http:\/\/(?:www\.)?ok\.ru\//i.test(trimmed)) {
+      return trimmed.replace(/^http:\/\//i, 'https://');
+    }
+    return trimmed;
+  };
+  const hostRank = (u: string, label: string): number => {
+    const s = `${u} ${label}`.toLowerCase();
+    if (s.includes('filemoon') || s.includes('byse')) return 1;
+    if (s.includes('streamwish') || s.includes('voe')) return 2;
+    if (s.includes('ok.ru')) return 3;
+    if (s.includes('mp4upload')) return 4;
+    if (s.includes('sendvid')) return 5;
+    if (s.includes('uqload')) return 6;
+    if (s.includes('drive.google.com')) return 7;
+    return 8;
+  };
+
+  const rawServers: Array<{ name: string; url: string; rank: number }> = [];
+  const seen = new Set<string>();
+
+  const pushCandidate = (rawUrl: string, rawLabel: string) => {
+    const url = normalizeUrl(rawUrl);
+    if (!url || !url.startsWith('http') || seen.has(url)) return;
+    const lower = url.toLowerCase();
+    if (blockedHosts.some((h) => lower.includes(h))) return;
+    seen.add(url);
+    const label = rawLabel.trim() || (lower.includes('filemoon') ? 'Filemoon' : lower.includes('ok.ru') ? 'OK.ru' : 'Mirror');
+    rawServers.push({
+      name: `Latanime (${label})`,
+      url,
+      rank: hostRank(url, label),
+    });
+  };
 
   $('[data-player]').each((_, el) => {
     const b64 = $(el).attr('data-player') || '';
     const label = $(el).text().trim() || 'Player';
     if (!b64) return;
-
-    let decodedUrl = '';
     try {
-      decodedUrl = Buffer.from(b64, 'base64').toString('utf-8').trim();
+      const decodedUrl = Buffer.from(b64, 'base64').toString('utf-8').trim();
+      pushCandidate(decodedUrl, label);
     } catch (_) { }
-
-    if (decodedUrl && decodedUrl.startsWith('http')) {
-      // Filtrar hosts bloqueados o caídos (verystream, fembed)
-      const isBlocked = ['verystream', 'fembed'].some((h) => decodedUrl.toLowerCase().includes(h));
-      if (isBlocked) return;
-
-      const isFilemoon = decodedUrl.includes('filemoon') || /filemoon/i.test(label);
-      rawServers.push({
-        name: `Latanime (${label || (isFilemoon ? 'Filemoon' : 'Mirror')})`,
-        url: decodedUrl,
-        isFilemoon,
-      });
-    }
   });
 
-  // Si no se extrajeron con data-player en DOM, buscar regex en HTML crudo
   if (rawServers.length === 0) {
     const b64Matches = [...html.matchAll(/data-player="([A-Za-z0-9+/=]{16,})"/gi)].map((m) => m[1]);
     for (const b64 of b64Matches) {
       try {
         const decoded = Buffer.from(b64, 'base64').toString('utf-8').trim();
-        if (decoded.startsWith('http')) {
-          const isBlocked = ['verystream', 'fembed'].some((h) => decoded.toLowerCase().includes(h));
-          if (!isBlocked) {
-            const isFilemoon = decoded.includes('filemoon');
-            rawServers.push({
-              name: `Latanime (${isFilemoon ? 'Filemoon' : 'Mirror'})`,
-              url: decoded,
-              isFilemoon,
-            });
-          }
-        }
+        pushCandidate(decoded, 'Mirror');
       } catch (_) { }
     }
   }
 
-  // 3. Ordenar: Filemoon primero, y el resto manteniendo el orden del sitio
-  rawServers.sort((a, b) => {
-    if (a.isFilemoon && !b.isFilemoon) return -1;
-    if (!a.isFilemoon && b.isFilemoon) return 1;
-    return 0;
-  });
+  rawServers.sort((a, b) => a.rank - b.rank);
 
-  // 4. Mapear al tipo AnimeServer
   return rawServers.map((s) => ({
     provider: 'latanime',
     name: s.name,
@@ -150,46 +242,77 @@ export function parseLatanimeEpisodeHtml(html: string, slug?: string): AnimeServ
   }));
 }
 
+async function fetchLatanimeEpisode(slug: string, episodeNum: number): Promise<AnimeServer[]> {
+  const epUrl = `https://latanime.org/ver/${slug}-episodio-${episodeNum}`;
+  try {
+    const res = await fetch(epUrl, {
+      headers: {
+        'User-Agent': UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    return parseLatanimeEpisodeHtml(html, slug);
+  } catch (err: any) {
+    console.warn(`[latanime] Error consultando ${epUrl}:`, err?.message);
+    return [];
+  }
+}
+
 /**
- * Obtener servidores de Latanime para un episodio de anime
+ * Obtener servidores de Latanime para un episodio de anime (soporta multi-temporada ej. Baki T2E1 -> baki-2nd-season-latino-episodio-1).
  */
 export async function getServers(
   title: string,
   episode: number,
-  tmdbId?: number | string
+  tmdbId?: number | string,
+  season: number = 1,
+  localEpisode?: number
 ): Promise<AnimeServer[]> {
   const cleanTitle = (title || '').trim();
   if (!cleanTitle) return [];
 
+  const baseSlug = slugifyTitle(cleanTitle);
+  const epLocal = localEpisode && localEpisode > 0 ? localEpisode : episode;
+
+  // 1. Si es Temporada 2+, buscar primero el slug específico de esa temporada (ej. baki-2nd-season-latino) con el episodio local
+  if (season > 1) {
+    const foundSlugs = await searchLatanimeSlugs(cleanTitle);
+    const seasonSlugs = pickSeasonSlugs(foundSlugs, baseSlug, season);
+    for (const sSlug of seasonSlugs) {
+      const parsed = await fetchLatanimeEpisode(sSlug, epLocal);
+      if (parsed.length > 0) {
+        console.log(`[latanime] Match T${season}E${epLocal} en ${sSlug} (${parsed.length} servidores)`);
+        return parsed;
+      }
+    }
+  }
+
+  // 2. Probar slug directo / precacheado con número de episodio (absoluto o local)
   const primarySlug = getSlugForAnime(cleanTitle, tmdbId);
   const plainSlug = primarySlug.replace(/-latino$/i, '');
   const candidateSlugs = plainSlug && plainSlug !== primarySlug ? [primarySlug, plainSlug] : [primarySlug];
 
   for (const slug of candidateSlugs) {
-    const epUrl = `https://latanime.org/ver/${slug}-episodio-${episode}`;
-    try {
-      const res = await fetch(epUrl, {
-        headers: {
-          'User-Agent': UA,
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
-        },
-        signal: AbortSignal.timeout(5000),
-      });
+    const parsed = await fetchLatanimeEpisode(slug, episode);
+    if (parsed.length > 0) return parsed;
+  }
 
-      if (!res.ok) {
-        if (slug === candidateSlugs[candidateSlugs.length - 1]) {
-          console.warn(`[latanime] HTTP ${res.status} en ${epUrl}`);
-        }
-        continue;
+  // 3. Si T1 falló con slug adivinado, buscar el slug real en latanime.org/buscar
+  if (season <= 1) {
+    const foundSlugs = await searchLatanimeSlugs(cleanTitle);
+    const bestSlugs = pickSeasonSlugs(foundSlugs, baseSlug, 1).filter((s) => !candidateSlugs.includes(s));
+    for (const sSlug of bestSlugs) {
+      const parsed = await fetchLatanimeEpisode(sSlug, episode);
+      if (parsed.length > 0) {
+        console.log(`[latanime] Match búsqueda T1E${episode} en ${sSlug} (${parsed.length} servidores)`);
+        return parsed;
       }
-
-      const html = await res.text();
-      const parsed = parseLatanimeEpisodeHtml(html, slug);
-      if (parsed.length > 0) return parsed;
-    } catch (err: any) {
-      console.warn(`[latanime] Error consultando ${epUrl}:`, err?.message);
     }
   }
+
   return [];
 }

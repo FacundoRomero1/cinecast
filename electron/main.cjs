@@ -1926,6 +1926,7 @@ ipcMain.handle('get-real-media-state', async () => {
   perfCounters.getRealMediaState++;
   const frames = getAllFrames();
   let best = null;
+  let anyEmbedUnavailable = false;
   for (const frame of frames) {
     try {
       const res = await frame.executeJavaScript(`(() => {
@@ -1948,17 +1949,34 @@ ipcMain.handle('get-real-media-state', async () => {
             };
           }
         }
+        if (location.hostname.includes('moviemaster.lat')) {
+          const txt = (document.body ? (document.body.innerText || '') : '').toLowerCase();
+          if (
+            txt.includes('ninguna opción responde') ||
+            txt.includes('ninguna opcion responde') ||
+            txt.includes('aún no hay opciones') ||
+            txt.includes('aun no hay opciones') ||
+            txt.includes('contenido no disponible')
+          ) {
+            return { found: false, unavailable: true, frameUrl: location.href || '' };
+          }
+        }
         return null;
       })()`);
       if (res && res.found) {
         if (!best || res.isPlaying || res.currentTime > best.currentTime) {
           best = res;
         }
+      } else if (res && res.unavailable) {
+        anyEmbedUnavailable = true;
       }
     } catch (_) {}
   }
   if (best) {
     return { ...best, detectedTracks: lastDetectedTracks };
+  }
+  if (anyEmbedUnavailable) {
+    return { found: false, unavailable: true, detectedTracks: lastDetectedTracks };
   }
   if (lastDetectedTracks) {
     return { found: false, detectedTracks: lastDetectedTracks };
@@ -1992,6 +2010,8 @@ ipcMain.handle('control-active-media', async (_event, { action, value }) => {
             bodyTxt.includes('aun no esta disponible') ||
             bodyTxt.includes('no está disponible') ||
             bodyTxt.includes('no esta disponible') ||
+            bodyTxt.includes('ninguna opción responde') ||
+            bodyTxt.includes('ninguna opcion responde') ||
             bodyTxt.includes('aún no hay opciones') ||
             bodyTxt.includes('aun no hay opciones') ||
             bodyTxt.includes('no hay opciones para este título') ||

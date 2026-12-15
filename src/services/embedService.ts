@@ -451,23 +451,9 @@ export function generateServersForMedia(options: GenerateServersOptions): Stream
   if (tmdbId && tmdbId > 0) {
     const isTV = type === 'series' || type === 'anime';
 
-    // Doblaje Latino para Animes (Jimov API)
-    if (type === 'anime') {
-      const animeTitle = options.title || '';
-      const jimovServer: StreamServer = {
-        id: 'jimov-latino',
-        name: 'Latino (Jimov)',
-        url: `/api/anime/jimov?title=${encodeURIComponent(animeTitle)}&episode=${episode || 1}`,
-        type: 'iframe',
-        playable: 'iframe',
-        language: '🇲🇽 Latino (Jimov)',
-        validated: true,
-      };
-      // Primera opción para animes con doblaje latino
-      servers.unshift(jimovServer);
-    }
-
     // Direct HLS se resuelve en segundo plano vía /api/stream/direct y se inserta con su URL .m3u8 real validada
+    // (Los servidores Latino de anime vienen del Meta-Orquestador /api/anime/servers: Latanime + MovieMaster,
+    // sin inyectar el antiguo fallback roto de Jimov/animelatinohd que caía en CAPTCHA de Cloudflare.)
     void isTV;
 
     // Verificación de mapa de anime con doblaje latino verificado

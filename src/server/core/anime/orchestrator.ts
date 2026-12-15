@@ -85,9 +85,11 @@ export async function resolveAnimeServers(
   tmdbId: number | string,
   title: string,
   episode: number,
-  expectedRuntimeMinutes: number = 24
+  expectedRuntimeMinutes: number = 24,
+  season: number = 1,
+  localEpisode?: number
 ): Promise<AnimeServer[]> {
-  console.log(`[AnimeOrchestrator] Consultando fuentes de anime para "${title}" (tmdbId=${tmdbId}, ep=${episode}, runtime=${expectedRuntimeMinutes}m)...`);
+  console.log(`[AnimeOrchestrator] Consultando fuentes de anime para "${title}" (tmdbId=${tmdbId}, ep=${episode}, T${season}E${localEpisode ?? episode}, runtime=${expectedRuntimeMinutes}m)...`);
 
   // Consultar en paralelo a JKAnime, AnimeAV1, AnimeFLV (deadline duro 3.5 s), AnimeLatinoHD y Latanime
   const animeFlvWithDeadline = Promise.race<AnimeServer[]>([
@@ -99,7 +101,7 @@ export async function resolveAnimeServers(
     getAnimeAV1Servers(title, episode),
     animeFlvWithDeadline,
     getAnimeLatinoServers(title, episode, tmdbId),
-    getLatanimeServers(title, episode, tmdbId),
+    getLatanimeServers(title, episode, tmdbId, season, localEpisode),
   ]);
 
   const rawServers: AnimeServer[] = [];

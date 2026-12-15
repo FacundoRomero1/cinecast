@@ -1634,9 +1634,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               skipMmHls: Boolean(preferredAudioLang === 'latino' && !hasAnimeLatino && !mmLatinoServer),
             }).filter((s) => s.id !== 'direct-hls');
 
-            const mmEmbedLatino = mmHasSpanishOnEmbed
-              ? traditionalServers.find((s) => (s as any).providerId === 'moviemaster-embed' && Boolean(s.url)) || null
-              : null;
+            const mmEmbedLatino =
+              (mmHasSpanishOnEmbed || hasAnimeLatino) && preferredAudioLang === 'latino'
+                ? traditionalServers.find((s) => (s as any).providerId === 'moviemaster-embed' && Boolean(s.url)) || null
+                : null;
 
             // Ordenar los candidatos respetando el idioma elegido por el usuario (Latino o Sub)
             const sortedAnime = [...animeServers].sort((a, b) => {
@@ -1646,10 +1647,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               return 0;
             });
 
+            const animeLatinoOnly = sortedAnime.filter((s) => isLatinoServerMatch(s));
+            const animeSubOnly = sortedAnime.filter((s) => !isLatinoServerMatch(s));
+
+            // Si el usuario prefiere Latino:
+            // 1) MovieMaster HLS (si acuñó), 2) Latanime / mirrors anime Latino (sin límite MEGA),
+            // 3) MovieMaster Embed (Latino), 4) Sub Español SOLO al final como último respaldo.
             const latinoFront: StreamServer[] = [];
             if (mmLatinoServer) latinoFront.push(mmLatinoServer);
-            if (mmEmbedLatino) latinoFront.push(mmEmbedLatino);
-            const orderedPrimary = latinoFront.length > 0 ? [...latinoFront, ...sortedAnime] : sortedAnime;
+            if (preferredAudioLang === 'latino') {
+              latinoFront.push(...animeLatinoOnly);
+              if (mmEmbedLatino) latinoFront.push(mmEmbedLatino);
+            }
+            const orderedPrimary =
+              preferredAudioLang === 'latino'
+                ? [...latinoFront, ...animeSubOnly]
+                : [...animeSubOnly, ...animeLatinoOnly, ...(mmLatinoServer ? [mmLatinoServer] : [])];
 
             const remainingTraditional = traditionalServers.filter(
               (s) => !latinoFront.some((f) => f.name === s.name || (f.url && f.url === s.url))
@@ -2018,6 +2031,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         serverName.startsWith('Avanzando') ||
         serverName.startsWith('Fin de la serie') ||
         serverName.startsWith('Buffer') ||
+        serverName.startsWith('Sin ') ||
+        serverName.startsWith('Probando') ||
+        serverName.startsWith('Buscando') ||
+        serverName.startsWith('Cambiando') ||
+        serverName.startsWith('Este ') ||
+        serverName.startsWith('Viendo ') ||
+        serverName.startsWith('Fuentes') ||
         serverName.startsWith('🏃') ||
         serverName.startsWith('Canal') ||
         serverName.startsWith('🛠️') ||
@@ -4498,6 +4518,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const realState = await window.electronAPI?.getRealMediaState?.();
       if (realState?.detectedTracks) {
         setDetectedTracks(realState.detectedTracks);
+      }
+      // Si MovieMaster Embed cayó en "Ninguna opción responde en Latino" (por bloqueo/cuota en mitad de maratón),
+      // rotar automáticamente al siguiente espejo en Latino (ej. Latanime) en vez de quedar congelado.
+      if (isIframeMode && (realState as any)?.unavailable && !allServersExhaustedRef.current) {
+        const curSrv = availableServersRef.current[activeServerIndexRef.current];
+        const curKey = curSrv ? getServerEpisodeKey(curSrv) : '';
+        if (curKey && !unavailableServersForEpisodeRef.current.has(curKey)) {
+          unavailableServersForEpisodeRef.current.add(curKey);
+          failedServersForEpisodeRef.current.add(curKey);
+          setUnavailableWarning(true);
+          advanceToNextServerRef.current('Ninguna opción responde en el servidor');
+          return;
+        }
       }
       if (realState && realState.found) {
         simulatedTimeRef.current = realState.currentTime;
