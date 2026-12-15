@@ -1540,16 +1540,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           const animeServers: StreamServer[] =
             data?.success && Array.isArray(data.servers)
               ? data.servers.map((s: any, idx: number) => ({
-                  id: s.id || `anime-${s.provider}-${s.name || idx}-${s.url}`,
-                  providerId: s.provider,
-                  name: s.name || `${s.provider.toUpperCase()} (${s.type === 'hls' ? 'HLS' : 'Embed'})`,
-                  url: s.url,
-                  type: s.type,
-                  playable: s.type === 'hls' ? 'hls' : 'iframe',
-                  language: s.language === 'latino' ? 'Latino' : 'Sub Español',
-                  validated: true,
-                  qualityScore: s.qualityScore,
-                }))
+                id: s.id || `anime-${s.provider}-${s.name || idx}-${s.url}`,
+                providerId: s.provider,
+                name: s.name || `${s.provider.toUpperCase()} (${s.type === 'hls' ? 'HLS' : s.type === 'mp4' ? 'HD' : 'Embed'})`,
+                url: s.url,
+                type: s.type,
+                playable: s.type === 'hls' ? 'hls' : s.type === 'mp4' ? 'mp4' : 'iframe',
+                language: s.language === 'latino' ? 'Latino' : 'Sub Español',
+                validated: true,
+                qualityScore: s.qualityScore,
+              }))
               : [];
 
           const hasAnimeLatino = animeServers.some((s) => isLatinoServerMatch(s));
@@ -1599,7 +1599,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   } as any;
                 }
               }
-            } catch (_) {}
+            } catch (_) { }
 
             // Si el acuñado HLS directo de MovieMaster falló o tardó demasiado, verificar si MovieMaster Embed
             // sí tiene el episodio en Latino/Castellano antes de caer a AnimeAV1/JKAnime Sub Español.
@@ -4768,7 +4768,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         vEl.pause();
         vEl.removeAttribute('src');
         vEl.load();
-      } catch (_) {}
+      } catch (_) { }
     }
     if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
     if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
@@ -5347,7 +5347,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           key={corsMode ? 'cors' : 'nocors'}
           src={(!videoSrc || videoSrc.includes('.m3u8') || videoSrc.includes('/api/mm/manifest/') || activeServer?.type === 'hls' || (activeServer as any)?.playable === 'hls') ? undefined : videoSrc}
           className="relative z-[1] w-full h-full object-contain bg-black"
-          crossOrigin={corsMode ? 'anonymous' : undefined}
+          crossOrigin={corsMode && !/(mp4upload\.com|sendvid\.com)/i.test(videoSrc || '') ? 'anonymous' : undefined}
           muted={false}
           playsInline
           onPlay={() => setIsPlaying(true)}
@@ -5472,13 +5472,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {/* Indicador visual instantáneo para saltos ±10s, volumen y pausa (TV, Celular y PC) */}
       {hudFeedback && (
         <div
-          className={`pointer-events-none fixed top-1/2 -translate-y-1/2 z-[75] px-5 py-3 rounded-2xl bg-black/80 border border-white/15 text-white font-extrabold text-lg sm:text-2xl shadow-2xl backdrop-blur-md transition-opacity ${
-            hudFeedback.side === 'left'
-              ? 'left-10 sm:left-20'
-              : hudFeedback.side === 'right'
-                ? 'right-10 sm:right-20'
-                : 'left-1/2 -translate-x-1/2'
-          }`}
+          className={`pointer-events-none fixed top-1/2 -translate-y-1/2 z-[75] px-5 py-3 rounded-2xl bg-black/80 border border-white/15 text-white font-extrabold text-lg sm:text-2xl shadow-2xl backdrop-blur-md transition-opacity ${hudFeedback.side === 'left'
+            ? 'left-10 sm:left-20'
+            : hudFeedback.side === 'right'
+              ? 'right-10 sm:right-20'
+              : 'left-1/2 -translate-x-1/2'
+            }`}
         >
           {hudFeedback.text}
         </div>

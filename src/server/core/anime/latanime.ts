@@ -17,6 +17,202 @@ export interface LatanimeSlugEntry {
 let cachedSlugs: LatanimeSlugEntry[] | null = null;
 const searchCache = new Map<string, { slugs: string[]; at: number }>();
 const SEARCH_CACHE_TTL_MS = 30 * 60 * 1000;
+const episodeServerCache = new Map<string, { servers: AnimeServer[]; at: number }>();
+const EPISODE_CACHE_TTL_MS = 20 * 60 * 1000;
+const MIN_REAL_VIDEO_BYTES = 500_000;
+
+/**
+ * Desempaquetador puro (sin eval) de scripts Dean Edwards p,a,c,k,e,d
+ * usado por Uqload y otros hosts para ocultar la URL .m3u8/.mp4 del reproductor.
+ */
+function unpackDeanEdwards(html: string): string | null {
+  const m = html.match(
+    /eval\(function\(p,a,c,k,e,[dr]\)\{[\s\S]*?return p\}\('([\s\S]*?)',\s*(\d+),\s*(\d+),\s*'([\s\S]*?)'\.split\('\|'\)/
+  );
+  if (!m) return null;
+  let p = m[1];
+  const a = parseInt(m[2], 10);
+  let c = parseInt(m[3], 10);
+  const k = m[4].split('|');
+  if (!Number.isFinite(a) || !Number.isFinite(c) || a < 2 || a > 62) return null;
+  const encodeBase = (n: number): string =>
+    (n < a ? '' : encodeBase(Math.floor(n / a))) +
+    ((n = n % a) > 35 ? String.fromCharCode(n + 29) : n.toString(36));
+  while (c--) {
+    if (k[c]) {
+      p = p.replace(new RegExp(`\\b${encodeBase(c)}\\b`, 'g'), k[c]);
+    }
+  }
+  return p;
+}
+
+/**
+ * Valida y extrae streams directos (HLS/MP4 sin anuncios) de cada mirror de Latanime,
+ * descartando de raíz enlaces muertos (ok.ru bloqueados por copyright, sendvid de 36 KB
+ * "This video is temporarily unavailable" y archivos borrados) para PC, Mobile y TV.
+ */
+async function enrichLatanimeCandidate(
+  srv: AnimeServer,
+  baseRank: number
+): Promise<{ server: AnimeServer; rank: number } | null> {
+  const url = srv.url;
+  const lower = url.toLowerCase();
+  const isCloudRender = Boolean(process.env.RENDER || process.env.CINECAST_CLOUD_SERVER);
+
+  // 1) OK.RU: descartar videos bloqueados por copyright / borrados
+  if (lower.includes('ok.ru')) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': UA, Referer: 'https://latanime.org/' },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return null;
+      const html = await res.text();
+      const isDead =
+        html.includes('vp_video_stub') ||
+        /заблокировано|авторских прав|видео недоступно|видео удалено|copyright/i.test(html) ||
+        !html.includes('data-options');
+      if (isDead) {
+        console.log(`[latanime] Descartado ok.ru bloqueado/muerto: ${url}`);
+        return null;
+      }
+      return { server: srv, rank: 4 };
+    } catch (_) {
+      return { server: srv, rank: baseRank };
+    }
+  }
+
+  // 2) SENDVID: extraer MP4 real o descartar el video falso de 36 KB ("temporarily unavailable")
+  if (lower.includes('sendvid.com')) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': UA, Referer: 'https://latanime.org/' },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return null;
+      const html = await res.text();
+      const src =
+        html.match(/video_source\s*=\s*["']([^"']+)["']/i)?.[1] ||
+        html.match(/property=["']og:video["'][^>]*content=["']([^"']+)["']/i)?.[1];
+      if (!src || !src.startsWith('http')) {
+        console.log(`[latanime] Descartado sendvid sin video_source: ${url}`);
+        return null;
+      }
+      const head = await fetch(src, {
+        method: 'HEAD',
+        headers: { 'User-Agent': UA, Referer: 'https://sendvid.com/' },
+        signal: AbortSignal.timeout(4500),
+      });
+      const len = Number(head.headers.get('content-length') || 0);
+      if (!head.ok || (len > 0 && len < MIN_REAL_VIDEO_BYTES)) {
+        console.log(`[latanime] Descartado sendvid placeholder (${head.status}, ${len} bytes): ${url}`);
+        return null;
+      }
+      return {
+        server: {
+          ...srv,
+          name: 'Latanime (Sendvid HD)',
+          url: src,
+          type: src.includes('.m3u8') ? 'hls' : 'mp4',
+        },
+        rank: 2,
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // 3) UQLOAD: desempaquetar el HLS 720p directo (CORS *, sin IP-lock, cero anuncios ni popups falsos)
+  if (lower.includes('uqload.')) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': UA, Referer: 'https://latanime.org/' },
+        signal: AbortSignal.timeout(5500),
+      });
+      if (!res.ok) return null;
+      const html = await res.text();
+      if (/file was deleted|file is no longer available|file not found/i.test(html)) {
+        console.log(`[latanime] Descartado uqload borrado: ${url}`);
+        return null;
+      }
+      const unpacked = unpackDeanEdwards(html) || html;
+      const hlsUrl = unpacked.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i)?.[0];
+      const mp4Url =
+        unpacked.match(/sources\s*:\s*\[\s*(?:\{\s*file\s*:\s*)?["'](https?:\/\/[^"'\s\\]+\.mp4[^"'\s\\]*)["']/i)?.[1] ||
+        unpacked.match(/https?:\/\/[^"'\s\\]+\/v\.mp4[^"'\s\\]*/i)?.[0];
+      const directUrl = hlsUrl || mp4Url;
+      if (directUrl) {
+        const head = await fetch(directUrl, {
+          method: 'HEAD',
+          headers: { 'User-Agent': UA },
+          signal: AbortSignal.timeout(4500),
+        });
+        if (head.ok) {
+          const isHls = directUrl.includes('.m3u8');
+          console.log(`[latanime] Uqload extraído directo (${isHls ? 'HLS' : 'MP4'}): ${directUrl.slice(0, 70)}...`);
+          return {
+            server: {
+              ...srv,
+              name: isHls ? 'Latanime (HD)' : 'Latanime (Uqload HD)',
+              url: directUrl,
+              type: isHls ? 'hls' : 'mp4',
+            },
+            rank: isHls ? 0 : 1,
+          };
+        }
+      }
+      return { server: srv, rank: 9 };
+    } catch (_) {
+      return { server: srv, rank: 9 };
+    }
+  }
+
+  // 4) MP4UPLOAD: descartar borrados y, en servidor local (PC), entregar el MP4 directo sin anuncios
+  if (lower.includes('mp4upload.com')) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': UA, Referer: 'https://latanime.org/' },
+        signal: AbortSignal.timeout(5500),
+      });
+      if (!res.ok) return null;
+      const html = await res.text();
+      if (/file was deleted|file not found|video not found/i.test(html)) {
+        console.log(`[latanime] Descartado mp4upload borrado: ${url}`);
+        return null;
+      }
+      // En local (Electron PC) la IP que extrae es la misma que reproduce -> MP4 directo sin anuncios ni auto-pausa.
+      // En nube (Render) el token /d/ de mp4upload suele estar atado a la IP del servidor, así que se mantiene iframe como respaldo detrás de Uqload HD.
+      if (!isCloudRender) {
+        const mp4Url = html.match(/https?:\/\/[a-z0-9.-]*mp4upload\.com(?::\d+)?\/d\/[^"'\s<>]+\.mp4[^"'\s<>]*/i)?.[0];
+        if (mp4Url) {
+          const head = await fetch(mp4Url, {
+            method: 'HEAD',
+            headers: { 'User-Agent': UA, Referer: 'https://www.mp4upload.com/' },
+            signal: AbortSignal.timeout(4500),
+          });
+          const len = Number(head.headers.get('content-length') || 0);
+          if (head.ok && (len === 0 || len >= MIN_REAL_VIDEO_BYTES)) {
+            console.log(`[latanime] MP4Upload extraído directo (${Math.round(len / 1048576)} MB)`);
+            return {
+              server: {
+                ...srv,
+                name: 'Latanime (MP4Upload HD)',
+                url: mp4Url,
+                type: 'mp4',
+              },
+              rank: 1,
+            };
+          }
+        }
+      }
+      return { server: srv, rank: 3 };
+    } catch (_) {
+      return { server: srv, rank: 4 };
+    }
+  }
+
+  return { server: srv, rank: baseRank };
+}
 
 export function loadLatanimeSlugs(): LatanimeSlugEntry[] {
   if (cachedSlugs) return cachedSlugs;
@@ -244,6 +440,12 @@ export function parseLatanimeEpisodeHtml(html: string, slug?: string): AnimeServ
 }
 
 async function fetchLatanimeEpisode(slug: string, episodeNum: number): Promise<AnimeServer[]> {
+  const cacheKey = `${slug}::${episodeNum}`;
+  const cached = episodeServerCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < EPISODE_CACHE_TTL_MS) {
+    return cached.servers;
+  }
+
   const epUrl = `https://latanime.org/ver/${slug}-episodio-${episodeNum}`;
   try {
     const res = await fetch(epUrl, {
@@ -256,7 +458,24 @@ async function fetchLatanimeEpisode(slug: string, episodeNum: number): Promise<A
     });
     if (!res.ok) return [];
     const html = await res.text();
-    return parseLatanimeEpisodeHtml(html, slug);
+    const parsed = parseLatanimeEpisodeHtml(html, slug);
+    if (parsed.length === 0) return [];
+
+    const settled = await Promise.allSettled(
+      parsed.map((srv, idx) => enrichLatanimeCandidate(srv, idx + 3))
+    );
+    const enriched: Array<{ server: AnimeServer; rank: number }> = [];
+    for (const item of settled) {
+      if (item.status === 'fulfilled' && item.value) {
+        enriched.push(item.value);
+      }
+    }
+    enriched.sort((a, b) => a.rank - b.rank);
+    const result = enriched.map((e) => e.server);
+    if (result.length > 0) {
+      episodeServerCache.set(cacheKey, { servers: result, at: Date.now() });
+    }
+    return result;
   } catch (err: any) {
     console.warn(`[latanime] Error consultando ${epUrl}:`, err?.message);
     return [];

@@ -14,8 +14,8 @@ export async function validateStreamDuration(
   if (!m3u8Url || typeof m3u8Url !== 'string') return false;
 
   const expectedSeconds = (expectedMinutes || 24) * 60;
-  const minAllowed = expectedSeconds * 0.8; // Tolerancia -20%
-  const maxAllowed = expectedSeconds * 1.2; // Tolerancia +20%
+  const minAllowed = expectedSeconds * 0.65; // Tolerancia episodios más cortos
+  const maxAllowed = expectedSeconds * 2.5; // Permitir especiales/estrenos dobles (45-60m)
 
   let durationSeconds = 0;
 

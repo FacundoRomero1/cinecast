@@ -201,6 +201,13 @@ const EMBED_HOSTS = [
   'latanime.org',
   'ok.ru',
   'filemoon.sx',
+  'moviemaster.lat',
+  'api.moviemaster.lat',
+  'api-encrypted.moviemaster.lat',
+  'latgw.fun',
+  'mp4upload.com',
+  'uqload.vc',
+  'uqload.com',
 ];
 
 // Casas de apuestas / casinos (anuncios a pantalla completa tipo OROBET). Se expanden por TLD comun.
@@ -441,7 +448,7 @@ const GAMBLING_SHIELD = `(function(){
   if (window.__cineBet) return;
   window.__cineBet = true;
   var RE = new RegExp('orobet|1xbet|bet365|betano|betway|bwin|codere|caliente[.]mx|1win|mostbet|melbet|22bet|betwinner|linebet|parimatch|pin-?up|stake[.]com|betsson|rivalo|megapari|bc[.]game|casino|apuestas|chromewebstore[.]google[.]com|chrome[.]google[.]com/webstore', 'i');
-  var SCARE_RE = /ad\s*blocker\s*pro|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension/i;
+  var SCARE_RE = /ad\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension|un paso m[aá]s|vaya a captcha|no soy un robot/i;
 
   // 1) Clicks en enlaces de apuestas: se anulan (no navegan ni abren popup)
   document.addEventListener('click', function(e){
@@ -1227,7 +1234,7 @@ function createWindow() {
     }
     callback({ cancel: false });
   };
-  customSession.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => handleAdRequest(details, callback, true));
+  customSession.webRequest.onBeforeRequest({ urls: AD_FILTER_PATTERNS }, fakeAdResponse);
   session.defaultSession.webRequest.onBeforeRequest({ urls: AD_FILTER_PATTERNS }, fakeAdResponse);
 
   const videoSesForTrace = session.fromPartition('persist:videosession', { cache: true });
@@ -2038,6 +2045,9 @@ ipcMain.handle('get-real-media-state', async () => {
         for (const el of els) {
           const dur = Number.isFinite(el.duration) ? el.duration : 0;
           const cur = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+          if (location.hostname.includes('sendvid.com') && dur > 0 && dur <= 15) {
+            return { found: false, unavailable: true, frameUrl: location.href || '' };
+          }
           if (dur > 0 || cur > 0 || !el.paused || el.readyState >= 2) {
             return {
               found: true,

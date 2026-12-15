@@ -3,7 +3,7 @@ export interface AnimeServer {
   provider: string;
   name: string;
   url: string;
-  type: 'hls' | 'iframe';
+  type: 'hls' | 'mp4' | 'iframe';
   language: 'latino' | 'sub' | 'es';
   audioLangs?: string[];
   qualityScore?: number;

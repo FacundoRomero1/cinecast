@@ -194,8 +194,8 @@ export async function resolveAnimeServers(
       return langA - langB;
     }
 
-    const priorityA = a.type === 'hls' ? 0 : 1;
-    const priorityB = b.type === 'hls' ? 0 : 1;
+    const priorityA = a.type === 'hls' ? 0 : a.type === 'mp4' ? 1 : 2;
+    const priorityB = b.type === 'hls' ? 0 : b.type === 'mp4' ? 1 : 2;
     if (priorityA !== priorityB) {
       return priorityA - priorityB;
     }

@@ -39,8 +39,48 @@ public class MainActivity extends BridgeActivity {
         "juicyads", "clickadu", "galaksion", "magsrv", "acscdn.com",
         "onclickalgo", "pushame", "adsco.re", "dtscout", "vidazoo",
         "springserve", "spotxchange", "connatix", "aniview", "shein.com",
-        "1xbet", "betwinner", "melbet", "mostbet", "stake.com", "cafecito.app"
+        "1xbet", "betwinner", "melbet", "mostbet", "stake.com", "cafecito.app",
+        "orobet", "bet365", "betano", "arkitedauber", "popunder", "adcash",
+        "admaven", "richpush", "evadav", "a-ads.com", "mgid.com", "taboola",
+        "outbrain", "revcontent", "bidvertiser", "infolinks", "chromewebstore",
+        "chaturbate", "stripchat", "bongacams", "livejasmin", "xhamster",
+        "pornhub", "xnxx", "xvideos", "bestporn", "adnxs.com", "cpmstar",
+        "histats.com", "llvpn.com", "waust.at", "aclib.js"
     );
+
+    private static final String EMBED_AD_SHIELD_JS =
+        "(function(){" +
+        "try{" +
+        "var h=location.hostname||'';" +
+        "if(!h||h==='localhost'||h==='127.0.0.1'||!/^https?:$/.test(location.protocol))return;" +
+        "if(window.__cineAndroidShield)return;window.__cineAndroidShield=true;" +
+        "window.open=function(){return {closed:false,focus:function(){},close:function(){},location:{href:'about:blank'}};};" +
+        "var RE=/un paso m[aá]s|vaya a captcha|no soy un robot|ad\\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|live sex|orobet|1xbet|betano|bet365|casino|apuestas/i;" +
+        "function sweep(){" +
+        "try{" +
+        "var nodes=document.querySelectorAll('div,section,aside,iframe,a');" +
+        "for(var i=0;i<nodes.length;i++){" +
+        "var el=nodes[i];if(el.querySelector&&el.querySelector('video'))continue;" +
+        "var tag=el.tagName;" +
+        "if(tag==='A'||tag==='IFRAME'){" +
+        "var u=(el.href||el.src||'')+'';if(RE.test(u)){el.remove();continue;}" +
+        "}" +
+        "var cs=window.getComputedStyle(el);" +
+        "if(cs.position!=='fixed'&&cs.position!=='absolute')continue;" +
+        "var z=parseInt(cs.zIndex,10)||0;if(z<50)continue;" +
+        "var txt=(el.innerText||'').slice(0,400);" +
+        "if(txt&&RE.test(txt)){el.remove();}" +
+        "}" +
+        "}catch(_){}" +
+        "}" +
+        "var t=null;function sched(){if(t)return;t=setTimeout(function(){t=null;sweep();},250);}" +
+        "document.addEventListener('DOMContentLoaded',function(){" +
+        "try{new MutationObserver(sched).observe(document.documentElement,{childList:true,subtree:true});}catch(_){}" +
+        "sweep();" +
+        "});" +
+        "setTimeout(sweep,800);setTimeout(sweep,2500);" +
+        "}catch(_){}" +
+        "})();";
 
     private boolean isAdOrPrerollUrl(String url) {
         if (url == null || url.isEmpty()) return false;
@@ -72,6 +112,16 @@ public class MainActivity extends BridgeActivity {
         settings.setDomStorageEnabled(true);
         settings.setSupportMultipleWindows(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try {
+                WebViewCompat.addDocumentStartJavaScript(
+                    wv,
+                    EMBED_AD_SHIELD_JS,
+                    Collections.singleton("*")
+                );
+            } catch (Exception ignored) {
+            }
+        }
         if (BuildConfig.IS_TV) {
             String ua = settings.getUserAgentString();
             if (ua != null && !ua.contains("CineCastTV")) {
