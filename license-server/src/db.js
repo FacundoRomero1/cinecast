@@ -168,7 +168,74 @@ export async function initDb() {
   await impl.exec(SCHEMA);
   await impl.exec(MIGRATIONS);
   await backfillReferralCodes();
+  await compactBloatedProfileSync();
   return impl.kind;
+}
+
+/**
+ * Compacta filas históricas infladas de profile_sync (donde mediaItem.episodes guardaba cientos de episodios)
+ * para bajar almacenamiento y transferencia de red en Postgres en >99%.
+ */
+async function compactBloatedProfileSync() {
+  try {
+    const { rows } = await query(
+      "SELECT profile_id, watch_history FROM profile_sync WHERE octet_length(watch_history::text) > 16000"
+    );
+    for (const r of rows) {
+      const list = Array.isArray(r.watch_history) ? r.watch_history : [];
+      const compact = list
+        .filter((it) => it && typeof it === 'object' && it.id)
+        .slice(0, 12)
+        .map((it) => ({
+          id: String(it.id || '').slice(0, 120),
+          mediaId: String(it.mediaId || it.id || '').slice(0, 120),
+          title: String(it.title || it.mediaItem?.title || '').slice(0, 200),
+          posterUrl: String(it.posterUrl || it.mediaItem?.posterUrl || '').slice(0, 400),
+          backdropUrl: it.backdropUrl || it.mediaItem?.backdropUrl ? String(it.backdropUrl || it.mediaItem?.backdropUrl).slice(0, 400) : undefined,
+          type: String(it.type || it.mediaItem?.type || 'movie').slice(0, 24),
+          category: it.category || it.mediaItem?.category ? String(it.category || it.mediaItem?.category).slice(0, 24) : undefined,
+          seasonNumber: it.seasonNumber != null ? Number(it.seasonNumber) : undefined,
+          episodeNumber: it.episodeNumber != null ? Number(it.episodeNumber) : undefined,
+          episodeTitle: it.episodeTitle ? String(it.episodeTitle).slice(0, 160) : undefined,
+          currentTime: Math.max(0, Math.floor(Number(it.currentTime || 0))),
+          duration: Math.max(0, Math.floor(Number(it.duration || 0))),
+          progressPercentage: Math.min(100, Math.max(0, Math.round(Number(it.progressPercentage || 0)))),
+          lastWatchedAt: Number(it.lastWatchedAt || Date.now()),
+          mediaItem: it.mediaItem
+            ? {
+                id: String(it.mediaItem.id || it.mediaId || it.id || '').slice(0, 120),
+                tmdbId: Number(it.mediaItem.tmdbId || 0) || undefined,
+                title: String(it.mediaItem.title || it.title || '').slice(0, 200),
+                titleEs: it.mediaItem.titleEs ? String(it.mediaItem.titleEs).slice(0, 200) : undefined,
+                originalTitle: it.mediaItem.originalTitle ? String(it.mediaItem.originalTitle).slice(0, 200) : undefined,
+                type: String(it.mediaItem.type || it.type || 'movie').slice(0, 24),
+                category: it.mediaItem.category ? String(it.mediaItem.category).slice(0, 24) : undefined,
+                posterUrl: String(it.mediaItem.posterUrl || it.posterUrl || '').slice(0, 400),
+                backdropUrl: it.mediaItem.backdropUrl ? String(it.mediaItem.backdropUrl).slice(0, 400) : undefined,
+                year: Number(it.mediaItem.year || 0) || undefined,
+                genres: Array.isArray(it.mediaItem.genres) ? it.mediaItem.genres.slice(0, 5) : [],
+                overview: String(it.mediaItem.overview || '').slice(0, 220),
+              }
+            : undefined,
+          episodeItem: it.episodeItem
+            ? {
+                id: String(it.episodeItem.id || '').slice(0, 120),
+                title: String(it.episodeItem.title || '').slice(0, 160),
+                seasonNumber: Number(it.episodeItem.seasonNumber || it.seasonNumber || 1) || 1,
+                episodeNumber: Number(it.episodeItem.episodeNumber || it.episodeNumber || 1) || 1,
+                durationSeconds: Number(it.episodeItem.durationSeconds || it.duration || 0) || 0,
+              }
+            : null,
+        }));
+      await query('UPDATE profile_sync SET watch_history = $2::jsonb WHERE profile_id = $1', [
+        r.profile_id,
+        JSON.stringify(compact),
+      ]);
+      console.log(`[db] Compactado watch_history del perfil #${r.profile_id} (${compact.length} ítems)`);
+    }
+  } catch (err) {
+    console.warn('[db] No se pudo compactar profile_sync:', err?.message);
+  }
 }
 
 // ---------- Códigos de invitación ----------

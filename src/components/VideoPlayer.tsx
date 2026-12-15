@@ -4629,6 +4629,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         episodeNumber: meta.episodeNum,
         currentTime: finalTime,
         duration: meta.duration > 0 ? meta.duration : 5400,
+        immediate: true,
       });
     }
     // Liberar buffers y decodificadores de video al cambiar capítulo o cerrar (clave en PCs con poca RAM)
@@ -5232,6 +5233,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 episodeNumber: selectedEpisode,
                 currentTime: t,
                 duration: d > 0 ? d : 5400,
+                immediate: true,
               });
             }
           }}

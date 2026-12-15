@@ -35,8 +35,40 @@ const MY_LIST_V2_KEY = 'cinecast_my_list_v2';
 const MY_LIST_V1_KEY = 'cinecast_my_list';
 const MAX_HISTORY_ITEMS = 12;
 const MAX_CONTINUE_WATCHING = 6;
+const CLOUD_HISTORY_THROTTLE_MS = 60_000;
+
+/**
+ * Compacta MediaItem antes de persistir en historial (localStorage / LAN / Postgres).
+ * Elimina episodes (hasta 800 objetos), servers y cast para reducir el payload en >99% (~0.6 KB vs ~300 KB).
+ */
+function compactMediaForHistory(mediaItem: MediaItem, safePoster: string, safeBackdrop: string): MediaItem {
+  return {
+    id: mediaItem.id,
+    tmdbId: mediaItem.tmdbId,
+    title: mediaItem.title,
+    titleEs: (mediaItem as any).titleEs,
+    originalTitle: mediaItem.originalTitle,
+    type: mediaItem.type,
+    category: mediaItem.category,
+    overview: (mediaItem.overview || '').slice(0, 220),
+    year: mediaItem.year,
+    ratingBadge: mediaItem.ratingBadge,
+    matchScore: mediaItem.matchScore,
+    qualityBadge: mediaItem.qualityBadge,
+    originalLanguage: (mediaItem as any).originalLanguage,
+    genres: Array.isArray(mediaItem.genres) ? mediaItem.genres.slice(0, 5) : [],
+    cast: [],
+    creatorOrDirector: '',
+    posterUrl: safePoster,
+    backdropUrl: safeBackdrop,
+    servers: [],
+    episodes: undefined,
+  } as MediaItem;
+}
 
 class WatchHistoryService {
+  private lastCloudPushKey = '';
+  private lastCloudPushAt = 0;
   constructor() {
     if (typeof window !== 'undefined') {
       const onScopeChange = () => this.notifyListeners();
@@ -128,8 +160,9 @@ class WatchHistoryService {
     episodeNumber?: number;
     currentTime: number;
     duration: number;
+    immediate?: boolean;
   }): void {
-    const { mediaItem, episodeItem, seasonNumber, episodeNumber, currentTime, duration } = params;
+    const { mediaItem, episodeItem, seasonNumber, episodeNumber, currentTime, duration, immediate = false } = params;
     if (!mediaItem || !mediaItem.id || currentTime <= 0) return;
 
     const sNum = seasonNumber ?? episodeItem?.seasonNumber;
@@ -211,11 +244,7 @@ class WatchHistoryService {
       duration: Math.floor(safeDuration),
       progressPercentage,
       lastWatchedAt: Date.now(),
-      mediaItem: {
-        ...mediaItem,
-        posterUrl: safePoster,
-        backdropUrl: safeBackdrop,
-      },
+      mediaItem: compactMediaForHistory(mediaItem, safePoster, safeBackdrop),
       episodeItem: effectiveEpisodeItem,
     };
 
@@ -233,7 +262,7 @@ class WatchHistoryService {
       localStorage.setItem(this.getStorageKey(), JSON.stringify(trimmed));
       this.notifyListeners();
 
-      // Enviar progreso al servidor en segundo plano aislado por cuenta+perfil y sala
+      // Enviar progreso al servidor LAN/local en segundo plano (sin costo de nube)
       const qs = this.getRoomQuery();
       fetch(`/api/watch-history${qs}`, {
         method: 'POST',
@@ -241,15 +270,26 @@ class WatchHistoryService {
         body: JSON.stringify({ items: [newItem] }),
       }).catch(() => { });
 
-      // Sincronización central por perfil en PostgreSQL (unifica PC + Celular + TV sin duplicados)
+      // Sincronización central por perfil en PostgreSQL (compacta y con throttle de 60s durante reproducción;
+      // envío inmediato al empezar un título/capítulo nuevo, pausar o cerrar).
       const profileId = getEffectiveProfileId();
       if (profileId) {
-        const tsKey = getScopedLocalKey('cinecast_history_cloud_ts');
-        void pushCloudWatchHistory(profileId, [newItem]).then((res) => {
-          if (res?.updatedAt) {
-            try { localStorage.setItem(tsKey, res.updatedAt); } catch (_) { }
-          }
-        });
+        const pushSig = `${profileId}:${newKey}:${sNum || 0}:${eNum || 0}`;
+        const nowMs = Date.now();
+        const shouldPushCloud =
+          immediate ||
+          pushSig !== this.lastCloudPushKey ||
+          nowMs - this.lastCloudPushAt >= CLOUD_HISTORY_THROTTLE_MS;
+        if (shouldPushCloud) {
+          this.lastCloudPushKey = pushSig;
+          this.lastCloudPushAt = nowMs;
+          const tsKey = getScopedLocalKey('cinecast_history_cloud_ts');
+          void pushCloudWatchHistory(profileId, [newItem], immediate).then((res) => {
+            if (res?.updatedAt) {
+              try { localStorage.setItem(tsKey, res.updatedAt); } catch (_) { }
+            }
+          });
+        }
       }
     } catch (e) {
       console.error('Error saving watch progress:', e);

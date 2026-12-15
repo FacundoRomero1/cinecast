@@ -276,8 +276,15 @@ export function createClientRouter() {
 
   router.get('/status', requireDevice, async (req, res, next) => {
     try {
-      await query('UPDATE devices SET last_seen_at = now() WHERE id = $1', [req.deviceRowId]);
-      await query('UPDATE accounts SET last_seen_at = now() WHERE id = $1', [req.account.id]);
+      // Actualizar last_seen_at como máximo cada 15 min para no generar escrituras/WAL innecesarias en Postgres
+      await query(
+        "UPDATE devices SET last_seen_at = now() WHERE id = $1 AND (last_seen_at IS NULL OR last_seen_at < now() - interval '15 minutes')",
+        [req.deviceRowId]
+      );
+      await query(
+        "UPDATE accounts SET last_seen_at = now() WHERE id = $1 AND (last_seen_at IS NULL OR last_seen_at < now() - interval '15 minutes')",
+        [req.account.id]
+      );
       res.json(await statusPayload(req.account));
     } catch (err) {
       next(err);
@@ -599,18 +606,98 @@ export function createClientRouter() {
     return Number(incoming?.lastWatchedAt || 0) >= Number(existing?.lastWatchedAt || 0);
   }
 
+  function sanitizeCompactMedia(m) {
+    if (!m || typeof m !== 'object') return undefined;
+    // Eliminar arrays gigantes (episodes con 800 capítulos, servers, cast, similar) que inflaban JSONB a varios MB
+    const out = {
+      id: str(m.id, 120),
+      tmdbId: Number(m.tmdbId || 0) || undefined,
+      title: str(m.title, 200),
+      titleEs: m.titleEs ? str(m.titleEs, 200) : undefined,
+      originalTitle: m.originalTitle ? str(m.originalTitle, 200) : undefined,
+      type: str(m.type, 24) || 'movie',
+      category: m.category ? str(m.category, 24) : undefined,
+      posterUrl: str(m.posterUrl, 400),
+      backdropUrl: m.backdropUrl ? str(m.backdropUrl, 400) : undefined,
+      year: Number(m.year || 0) || undefined,
+      ratingBadge: m.ratingBadge ? str(m.ratingBadge, 24) : undefined,
+      matchScore: typeof m.matchScore === 'number' ? m.matchScore : undefined,
+      qualityBadge: m.qualityBadge ? str(m.qualityBadge, 24) : undefined,
+      originalLanguage: m.originalLanguage ? str(m.originalLanguage, 16) : undefined,
+      genres: Array.isArray(m.genres) ? m.genres.slice(0, 5).map((g) => str(g, 40)).filter(Boolean) : [],
+      overview: m.overview ? str(m.overview, 220) : '',
+    };
+    return out;
+  }
+
+  function sanitizeHistoryItem(raw) {
+    if (!raw || typeof raw !== 'object' || !raw.id) return null;
+    const ep = raw.episodeItem && typeof raw.episodeItem === 'object'
+      ? {
+          id: str(raw.episodeItem.id, 120),
+          title: str(raw.episodeItem.title, 160),
+          seasonNumber: Number(raw.episodeItem.seasonNumber || raw.seasonNumber || 1) || 1,
+          episodeNumber: Number(raw.episodeItem.episodeNumber || raw.episodeNumber || 1) || 1,
+          durationSeconds: Number(raw.episodeItem.durationSeconds || raw.duration || 0) || 0,
+          thumbnailUrl: raw.episodeItem.thumbnailUrl ? str(raw.episodeItem.thumbnailUrl, 400) : undefined,
+        }
+      : null;
+    return {
+      id: str(raw.id, 120),
+      mediaId: str(raw.mediaId || raw.id, 120),
+      title: str(raw.title || raw.mediaItem?.title, 200),
+      posterUrl: str(raw.posterUrl || raw.mediaItem?.posterUrl, 400),
+      backdropUrl: raw.backdropUrl || raw.mediaItem?.backdropUrl ? str(raw.backdropUrl || raw.mediaItem?.backdropUrl, 400) : undefined,
+      type: str(raw.type || raw.mediaItem?.type, 24) || 'movie',
+      category: raw.category || raw.mediaItem?.category ? str(raw.category || raw.mediaItem?.category, 24) : undefined,
+      seasonNumber: raw.seasonNumber != null ? Number(raw.seasonNumber) : undefined,
+      episodeNumber: raw.episodeNumber != null ? Number(raw.episodeNumber) : undefined,
+      episodeTitle: raw.episodeTitle ? str(raw.episodeTitle, 160) : undefined,
+      currentTime: Math.max(0, Math.floor(Number(raw.currentTime || 0))),
+      duration: Math.max(0, Math.floor(Number(raw.duration || 0))),
+      progressPercentage: Math.min(100, Math.max(0, Math.round(Number(raw.progressPercentage || 0)))),
+      lastWatchedAt: Number(raw.lastWatchedAt || Date.now()),
+      mediaItem: sanitizeCompactMedia(raw.mediaItem),
+      episodeItem: ep,
+    };
+  }
+
+  function sanitizeMyListItem(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const id = str(raw.id, 120);
+    if (!id) return null;
+    return {
+      id,
+      tmdbId: Number(raw.tmdbId || 0) || 0,
+      title: str(raw.title || raw.titleEs || raw.originalTitle || id, 200),
+      titleEs: raw.titleEs ? str(raw.titleEs, 200) : undefined,
+      originalTitle: raw.originalTitle ? str(raw.originalTitle, 200) : undefined,
+      posterUrl: str(raw.posterUrl, 400),
+      backdropUrl: raw.backdropUrl ? str(raw.backdropUrl, 400) : undefined,
+      year: Number(raw.year || 0) || undefined,
+      rating: typeof raw.rating === 'number' ? raw.rating : undefined,
+      genres: Array.isArray(raw.genres) ? raw.genres.slice(0, 5).map((g) => str(g, 40)).filter(Boolean) : [],
+      category: raw.category ? str(raw.category, 24) : undefined,
+      type: raw.type ? str(raw.type, 24) : undefined,
+      quality: raw.quality ? str(raw.quality, 24) : undefined,
+      upcoming: raw.upcoming ? true : undefined,
+      addedAt: Number(raw.addedAt || 0) || undefined,
+    };
+  }
+
   function mergeHistoryLists(existingList, incomingList) {
     const map = new Map();
     for (const raw of [...(Array.isArray(existingList) ? existingList : []), ...(Array.isArray(incomingList) ? incomingList : [])]) {
-      if (!raw || typeof raw !== 'object' || !raw.id) continue;
-      const key = canonicalHistoryKey(raw);
+      const clean = sanitizeHistoryItem(raw);
+      if (!clean) continue;
+      const key = canonicalHistoryKey(clean);
       if (!key) continue;
       const prev = map.get(key);
-      if (!prev || shouldReplaceHistory(prev, raw)) map.set(key, raw);
+      if (!prev || shouldReplaceHistory(prev, clean)) map.set(key, clean);
     }
     return Array.from(map.values())
       .sort((a, b) => Number(b.lastWatchedAt || 0) - Number(a.lastWatchedAt || 0))
-      .slice(0, 50);
+      .slice(0, 12);
   }
 
   function canonicalListKey(it) {
@@ -628,14 +715,13 @@ export function createClientRouter() {
     const seen = new Set();
     const out = [];
     for (const raw of Array.isArray(items) ? items : []) {
-      if (!raw || typeof raw !== 'object') continue;
-      const id = String(raw.id || '').trim();
-      if (!id) continue;
-      const key = canonicalListKey(raw) || id.toLowerCase();
+      const clean = sanitizeMyListItem(raw);
+      if (!clean) continue;
+      const key = canonicalListKey(clean) || clean.id.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push(raw);
-      if (out.length >= 200) break;
+      out.push(clean);
+      if (out.length >= 120) break;
     }
     return out;
   }
@@ -677,11 +763,36 @@ export function createClientRouter() {
     }
   });
 
+  // Rate-limit en memoria por perfil para proteger Postgres aunque queden APKs viejos enviando cada 5s
+  const lastHistoryWriteByProfile = new Map();
+
   router.post('/profiles/:id/watch-history', requireDevice, requireAllowed, async (req, res, next) => {
     try {
       const profileId = await requireOwnedProfile(req, res);
       if (!profileId) return;
-      const incoming = Array.isArray(req.body?.items) ? req.body.items : req.body?.id ? [req.body] : [];
+      const rawIncoming = Array.isArray(req.body?.items) ? req.body.items : req.body?.id ? [req.body] : [];
+      const incoming = rawIncoming.map(sanitizeHistoryItem).filter(Boolean);
+      if (incoming.length === 0) {
+        return res.json({ ok: true, skipped: true });
+      }
+
+      // Si llega un único tick periódico del mismo capítulo en < 25s (ej. APK viejo guardando cada 5s),
+      // saltar el viaje a Postgres para ahorrar >95% de transferencia de red y WAL.
+      if (incoming.length === 1 && !req.body?.immediate) {
+        const it = incoming[0];
+        const sig = `${canonicalHistoryKey(it)}:${it.seasonNumber || 0}:${it.episodeNumber || 0}`;
+        const prev = lastHistoryWriteByProfile.get(profileId);
+        const nowMs = Date.now();
+        if (prev && prev.sig === sig && nowMs - prev.at < 25_000 && Math.abs((it.currentTime || 0) - prev.sec) < 40) {
+          return res.json({
+            ok: true,
+            skipped: true,
+            watchHistoryUpdatedAt: prev.updatedAt || null,
+            updatedAt: prev.updatedAt || null,
+          });
+        }
+      }
+
       const row = await one('SELECT watch_history FROM profile_sync WHERE profile_id = $1', [profileId]);
       const merged = mergeHistoryLists(row?.watch_history || [], incoming);
       const saved = await one(
@@ -694,6 +805,15 @@ export function createClientRouter() {
          RETURNING watch_history_updated_at, updated_at`,
         [profileId, JSON.stringify(merged)]
       );
+      if (incoming.length === 1) {
+        const it = incoming[0];
+        lastHistoryWriteByProfile.set(profileId, {
+          sig: `${canonicalHistoryKey(it)}:${it.seasonNumber || 0}:${it.episodeNumber || 0}`,
+          sec: it.currentTime || 0,
+          at: Date.now(),
+          updatedAt: saved.watch_history_updated_at || saved.updated_at,
+        });
+      }
       res.json({
         ok: true,
         items: merged,

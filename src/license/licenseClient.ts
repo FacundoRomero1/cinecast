@@ -440,7 +440,8 @@ export async function fetchCloudProfileSync(profileId: number): Promise<CloudPro
 
 export async function pushCloudWatchHistory(
   profileId: number,
-  items: any[]
+  items: any[],
+  immediate = false
 ): Promise<{ items: any[]; updatedAt: string | null } | null> {
   const session = getSession();
   if (LICENSE_DISABLED || !session || !profileId) return null;
@@ -450,7 +451,7 @@ export async function pushCloudWatchHistory(
       {
         method: 'POST',
         token: session.token,
-        body: JSON.stringify({ items }),
+        body: JSON.stringify({ items, ...(immediate ? { immediate: true } : {}) }),
       }
     );
     return { items: Array.isArray(data.items) ? data.items : [], updatedAt: data.updatedAt || null };
