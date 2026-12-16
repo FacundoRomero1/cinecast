@@ -457,7 +457,8 @@ export const RemotePanel: React.FC<RemotePanelProps> = ({
     currentMedia?.title ||
     (playbackState?.duration && playbackState.duration > 0)
   );
-  const isWithoutData = hasActiveContent && timeSinceLastState > 3000;
+  const isWithoutData = hasActiveContent && timeSinceLastState > 12000;
+  const isRemoteOffline = !isConnected || connStatus.state === 'disconnected' || isWithoutData;
 
   const isYouTube = activeHub === 'youtube';
   const isSpotify = activeHub === 'spotify';
@@ -954,7 +955,9 @@ export const RemotePanel: React.FC<RemotePanelProps> = ({
 
       {activeMainTab === 'control' ? (
         <>
-          {/* 2. Fila 'Ir a' fija con accesos rápidos (altura mínima 44 px) */}
+          {/* 2. Accesos rápidos + Pad/Cruceta solo cuando la pantalla está conectada y respondiendo */}
+          {!isRemoteOffline && (
+          <>
           <nav
             aria-label="Accesos rápidos Ir a"
             className="p-1.5 rounded-2xl bg-zinc-900/90 border border-zinc-800 grid grid-cols-2 gap-1.5 shadow-md"
@@ -1059,6 +1062,8 @@ export const RemotePanel: React.FC<RemotePanelProps> = ({
               </div>
             )}
           </section>
+          </>
+          )}
 
           {/* 3. Tarjeta de reproducción activa según el estado */}
           {isYouTube || isSpotify ? (
@@ -1198,6 +1203,48 @@ export const RemotePanel: React.FC<RemotePanelProps> = ({
                 >
                   <Film className="w-4 h-4" />
                   <span>Volver a películas</span>
+                </button>
+              </div>
+            </section>
+          ) : isRemoteOffline ? (
+            /* Estado Sin conexión / Sin datos reales de la pantalla: NO mostrar controles fantasma que no hacen nada */
+            <section
+              aria-label="Sin conexión con la pantalla"
+              className="p-6 rounded-2xl bg-zinc-900/95 border border-amber-500/30 shadow-xl text-center space-y-4"
+            >
+              <div className="w-12 h-12 mx-auto rounded-full bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-amber-400">
+                <Tv className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-extrabold text-white">
+                  {isWithoutData ? 'La pantalla dejó de responder' : 'No hay ninguna pantalla conectada'}
+                </h3>
+                <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                  {isWithoutData
+                    ? `No recibimos señal de ${connectedScreenName || 'la PC/TV'}. Verificá que CineCast esté abierto en la otra pantalla y en la misma red.`
+                    : 'Conectá tu PC o Android TV para usar el control remoto, o cambiá a mirar directo en este celular.'}
+                </p>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={onOpenCastModal}
+                  className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs transition shadow"
+                >
+                  Conectar o cambiar pantalla
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      localStorage.setItem('cinecast_mobile_play_target', 'local');
+                      window.dispatchEvent(new CustomEvent('cinecast:play-target-changed', { detail: 'local' }));
+                    } catch (_) {}
+                    if (onNavigateToCatalog) onNavigateToCatalog();
+                  }}
+                  className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-bold text-xs border border-zinc-700 transition"
+                >
+                  Mirar en este celular
                 </button>
               </div>
             </section>

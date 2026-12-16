@@ -37,7 +37,7 @@ import { audioPrefs, type PreferredAudioLanguage } from '../services/audioPrefs'
 import { getProfileStorageScope } from '../license/profileScope';
 import { CatalogProviderError, localCatalogProvider } from '../providers/localCatalogProvider';
 import type { CardItem, CatalogSortOption, GenreCountItem, HomeRow } from '../providers/types';
-import { isAndroidTvDevice } from '../services/apiOrigin';
+import { isAndroidTvDevice, isMobilePhoneDevice } from '../services/apiOrigin';
 import { deviceSync } from '../services/deviceSync';
 import { diagnosticService } from '../services/diagnosticService';
 import { watchHistoryService } from '../services/watchHistoryService';
@@ -2749,8 +2749,8 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
           )}
           <div className={isLocalPlayerVisible ? 'hidden' : 'contents'}>
             <AppShell
-              extraBottomPadding={deviceRole === 'remote' && hasConnectedScreen}
-              hasMiniRemote={deviceRole === 'remote' && hasConnectedScreen && location.pathname !== '/control'}
+              extraBottomPadding={deviceRole === 'remote' && hasConnectedScreen && !preferLocalPlay}
+              hasMiniRemote={deviceRole === 'remote' && hasConnectedScreen && !preferLocalPlay && location.pathname !== '/control'}
               hasConnectedRemote={deviceRole !== 'remote' && hasConnectedRemote}
               onOpenControl={() => setIsRemoteSheetOpen((p) => !p)}
               isControlOpen={isRemoteSheetOpen}
@@ -2762,20 +2762,22 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
               onSelectCastPlay={() => applyPlayTarget(false)}
               onOpenGuestQr={() => setIsGuestModalOpen(true)}
               bottomSlot={
-                deviceRole === 'remote' && hasConnectedScreen ? (
+                deviceRole === 'remote' && hasConnectedScreen && !preferLocalPlay ? (
                   <>
-                    <div className="hidden md:block">
-                      <RemoteControlDrawer
-                        playbackState={remotePlaybackState}
-                        currentMedia={remoteMediaItem}
-                        currentEpisode={remoteEpisodeItem}
-                        connectedScreenName={connectedScreenName}
-                        onSendCommand={sendRemoteCommand}
-                        onOpenAudioModal={() => setIsAudioModalOpen(true)}
-                        onOpenCastModal={() => navigate('/pantallas')}
-                        onOpenGuestModal={() => setIsGuestModalOpen(true)}
-                      />
-                    </div>
+                    {!isMobilePhoneDevice() && (
+                      <div className="hidden md:block">
+                        <RemoteControlDrawer
+                          playbackState={remotePlaybackState}
+                          currentMedia={remoteMediaItem}
+                          currentEpisode={remoteEpisodeItem}
+                          connectedScreenName={connectedScreenName}
+                          onSendCommand={sendRemoteCommand}
+                          onOpenAudioModal={() => setIsAudioModalOpen(true)}
+                          onOpenCastModal={() => navigate('/pantallas')}
+                          onOpenGuestModal={() => setIsGuestModalOpen(true)}
+                        />
+                      </div>
+                    )}
                     {location.pathname !== '/control' && (
                       <MiniRemote
                         connectedScreenName={connectedScreenName}

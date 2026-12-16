@@ -16,7 +16,7 @@ import React, { useState, useSyncExternalStore } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { ActivateTvModal } from '../license/ActivateTvModal';
 import { isAdminUser, subscribeLicenseStatus } from '../license/licenseClient';
-import { isAndroidTvDevice } from '../services/apiOrigin';
+import { isAndroidTvDevice, isMobilePhoneDevice } from '../services/apiOrigin';
 
 import { LayoutDebug } from './LayoutDebug';
 import { getRememberedTabUrl, saveTabScroll } from './navigationMemory';
@@ -84,6 +84,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const location = useLocation();
   const navigate = useNavigate();
   const isTv = isAndroidTvDevice();
+  const isMobilePhone = isMobilePhoneDevice();
   const isAdmin = useSyncExternalStore(subscribeLicenseStatus, isAdminUser);
   const [tvRailExpanded, setTvRailExpanded] = useState(false);
   const [castSheetOpen, setCastSheetOpen] = useState(false);
@@ -129,9 +130,10 @@ export const AppShell: React.FC<AppShellProps> = ({
   };
 
   return (
-    <div className="min-h-[100dvh] md:min-h-screen bg-zinc-950 text-zinc-100 flex flex-col md:flex-row">
+    <div className={`min-h-[100dvh] bg-zinc-950 text-zinc-100 flex flex-col ${isMobilePhone ? '' : 'md:min-h-screen md:flex-row'}`}>
       <LayoutDebug />
-      {/* Menú lateral: riel colapsable nativo en Android TV (76px -> 256px al enfocar), barra fija en PC */}
+      {/* Menú lateral: solo en PC y Android TV (NUNCA en smartphone, ni siquiera en horizontal) */}
+      {!isMobilePhone && (
       <aside
         aria-label="Navegación principal"
         onFocusCapture={() => {
@@ -246,11 +248,12 @@ export const AppShell: React.FC<AppShellProps> = ({
           </NavLink>
         </div>
       </aside>
+      )}
 
-      {/* Barra superior en móvil (< 768px): estilo nativo Netflix / YouTube con ícono Cast limpio */}
+      {/* Barra superior en móvil: siempre visible en smartphone (vertical u horizontal), oculta en PC/TV */}
       <header
         style={{ paddingTop: 'max(2.25rem, env(safe-area-inset-top))' }}
-        className="md:hidden sticky top-0 z-40 pb-3 px-3.5 bg-zinc-950/95 backdrop-blur-md border-b border-zinc-900 flex items-center justify-between gap-2 select-none"
+        className={`${isMobilePhone ? '' : 'md:hidden'} sticky top-0 z-40 pb-3 px-3.5 bg-zinc-950/95 backdrop-blur-md border-b border-zinc-900 flex items-center justify-between gap-2 select-none`}
       >
         <button
           type="button"
@@ -270,9 +273,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             className={`relative min-h-[44px] px-3 rounded-2xl flex items-center gap-2 border transition active:scale-95 ${
               isActivelyCasting
                 ? 'bg-emerald-600/20 border-emerald-500/60 text-emerald-300'
-                : hasConnectedScreen
-                  ? 'bg-zinc-900 border-emerald-700/50 text-zinc-100'
-                  : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-300'
             }`}
           >
             <Cast className={`w-5 h-5 ${isActivelyCasting ? 'text-emerald-400' : ''}`} />
@@ -281,12 +282,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                 {connectedScreenName || 'TV/PC'}
               </span>
             )}
-            {hasConnectedScreen && (
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  isActivelyCasting ? 'bg-emerald-400 animate-pulse' : 'bg-emerald-500/80'
-                }`}
-              />
+            {isActivelyCasting && (
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             )}
           </button>
 
@@ -321,16 +318,16 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
       </header>
 
-      {/* Contenido principal con padding izquierdo adaptado a TV (76px) vs PC (240px) */}
+      {/* Contenido principal con padding izquierdo adaptado a TV (76px) vs PC (240px), nunca en smartphone */}
       <main
-        className={`flex-1 ${isTv ? 'md:pl-[76px]' : 'md:pl-60'} min-w-0 transition-[padding] duration-200 ${
-          isControlOpen ? 'md:pr-96' : ''
+        className={`flex-1 ${isMobilePhone ? '' : isTv ? 'md:pl-[76px]' : 'md:pl-60'} min-w-0 transition-[padding] duration-200 ${
+          !isMobilePhone && isControlOpen ? 'md:pr-96' : ''
         } ${
           hasMiniRemote
-            ? 'pb-[calc(124px+env(safe-area-inset-bottom,0px)+var(--vv-bottom-offset,0px))] md:pb-24'
+            ? `pb-[calc(124px+env(safe-area-inset-bottom,0px)+var(--vv-bottom-offset,0px))] ${isMobilePhone ? '' : 'md:pb-24'}`
             : extraBottomPadding || bottomSlot
-              ? 'pb-[calc(76px+env(safe-area-inset-bottom,0px)+var(--vv-bottom-offset,0px))] md:pb-24'
-              : 'pb-[calc(68px+env(safe-area-inset-bottom,0px)+var(--vv-bottom-offset,0px))] md:pb-10'
+              ? `pb-[calc(76px+env(safe-area-inset-bottom,0px)+var(--vv-bottom-offset,0px))] ${isMobilePhone ? '' : 'md:pb-24'}`
+              : `pb-[calc(68px+env(safe-area-inset-bottom,0px)+var(--vv-bottom-offset,0px))] ${isMobilePhone ? '' : 'md:pb-10'}`
         }`}
       >
         {children}
@@ -339,13 +336,13 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Slot fijo sobre la barra de pestañas móvil */}
       {bottomSlot && <div className="z-cc-minicontrol [&>div]:!static">{bottomSlot}</div>}
 
-      {/* Barra de pestañas inferior en móvil (< 768px): fija, consistente y safe-area aware */}
+      {/* Barra de pestañas inferior en smartphone: siempre visible en móvil, nunca en PC/TV */}
       <nav
         aria-label="Navegación móvil"
         style={{
           bottom: 'var(--vv-bottom-offset, 0px)',
         }}
-        className="fixed inset-x-0 h-[calc(60px+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)] md:hidden bg-zinc-950/95 backdrop-blur-md border-t border-zinc-800/80 z-cc-tabbar flex items-center justify-around px-1 py-1 select-none"
+        className={`fixed inset-x-0 h-[calc(60px+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)] ${isMobilePhone ? '' : 'md:hidden'} bg-zinc-950/95 backdrop-blur-md border-t border-zinc-800/80 z-cc-tabbar flex items-center justify-around px-1 py-1 select-none`}
       >
         {MOBILE_TAB_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -373,7 +370,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         <div
           role="dialog"
           aria-label="Conectar a TV o PC"
-          className="fixed inset-0 z-50 md:hidden bg-black/75 backdrop-blur-sm flex items-end"
+          className={`fixed inset-0 z-50 ${isMobilePhone ? '' : 'md:hidden'} bg-black/75 backdrop-blur-sm flex items-end`}
           onClick={() => setCastSheetOpen(false)}
         >
           <div

@@ -149,6 +149,9 @@ public class MainActivity extends BridgeActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (BuildConfig.IS_TV) {
             setImmersiveMode(true);
+        } else {
+            // En celular, el catálogo siempre vive en vertical para que nunca se rompa al rotar
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         }
         configureWebViewOnce();
 
@@ -305,7 +308,7 @@ public class MainActivity extends BridgeActivity {
         if (BuildConfig.IS_TV) return;
         runOnUiThread(() -> {
             isLandscapeLocked = false;
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
             setImmersiveMode(false);
         });
     }
@@ -314,7 +317,7 @@ public class MainActivity extends BridgeActivity {
         if (BuildConfig.IS_TV) return;
         runOnUiThread(() -> {
             isLandscapeLocked = false;
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
             setImmersiveMode(false);
         });
     }

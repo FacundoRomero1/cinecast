@@ -92,6 +92,23 @@ export function isAndroidTvDevice(): boolean {
   return false;
 }
 
+/**
+ * Verdadero siempre que la app corre en un smartphone (APK móvil o navegador móvil táctil),
+ * sin importar si el teléfono está en vertical u horizontal (evita que al rotar a landscape
+ * el celular cambie a la barra lateral de PC).
+ */
+export function isMobilePhoneDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isAndroidTvDevice()) return false;
+  if (Boolean((window as any).electronAPI?.isElectron)) return false;
+  if (isCapacitorNative()) return true;
+  const ua = navigator.userAgent || '';
+  if (/Android|iPhone|iPod|Mobile/i.test(ua) && !/iPad/i.test(ua)) return true;
+  const minSide = Math.min(window.innerWidth || 0, window.innerHeight || 0);
+  const hasTouch = 'ontouchstart' in window || (navigator.maxTouchPoints || 0) > 0;
+  return hasTouch && minSide > 0 && minSide < 600;
+}
+
 export function getSavedLanServerUrl(): string {
   if (typeof localStorage === 'undefined') return DEFAULT_LAN_FALLBACK;
   const direct = normalizeServerUrl(localStorage.getItem(LAN_SERVER_KEY));

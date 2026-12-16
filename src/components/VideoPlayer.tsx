@@ -22,17 +22,16 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ResumeController, type ResumeState } from '../app/resumeController';
-import { isAdminUser, subscribeLicenseStatus } from '../license/licenseClient';
-import { isAndroidTvDevice, isCapacitorNative } from '../services/apiOrigin';
+import { getCachedStatus, getDeviceInfo, getSession, isAdminUser, subscribeLicenseStatus } from '../license/licenseClient';
+import { isAndroidTvDevice, isCapacitorNative, isMobilePhoneDevice } from '../services/apiOrigin';
 import { globalAudioEngine } from '../services/audioEngine';
 import { audioPrefs, normalizeVolume01 } from '../services/audioPrefs';
 import { diagnosticService } from '../services/diagnosticService';
 import { applyProviderRanking, extractCleanRouteAndEp, filterSpanishOnlyServers, generateServersForMedia } from '../services/embedService';
+import { logAppError } from '../services/errorLogger';
 import { iptvService } from '../services/iptvService';
 import { reportServerPlaybackPenalty, resolveServerPlay } from '../services/resolveService';
 import { watchHistoryService } from '../services/watchHistoryService';
-import { logAppError } from '../services/errorLogger';
-import { getCachedStatus, getDeviceInfo, getSession } from '../license/licenseClient';
 import { AudioSettings, Episode, LiveSportsChannel, MediaItem, PlaybackSettings, RemoteCommand, StreamServer } from '../types';
 
 interface VideoPlayerProps {
@@ -587,9 +586,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, []);
 
+  const isMobilePhone = isMobilePhoneDevice();
   const isPortraitPhone = !isAndroidTvDevice() && viewport.w < 768 && viewport.h > viewport.w;
   const isLandscapePhone =
-    !isAndroidTvDevice() && (isCapacitorNative() || viewport.h < 540) && viewport.w > viewport.h;
+    !isAndroidTvDevice() && (isMobilePhone || isCapacitorNative() || viewport.h < 540) && viewport.w > viewport.h;
+  const [isVideoBuffering, setIsVideoBuffering] = useState(true);
 
   const callNativePlayer = useCallback(
     async (method: 'enterLandscape' | 'enterPortrait' | 'exitFullscreen' | 'toggleOrientation'): Promise<{ handled: boolean; landscape?: boolean }> => {
@@ -647,6 +648,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       (window as any).CineCastAndroid?.toggleOrientation ||
       (window as any).CineCastAndroid?.enterPlayerLandscape
     );
+
+  // Al abrir un capítulo en smartphone, rotar automáticamente a horizontal inmersivo (estilo Netflix / YouTube)
+  useEffect(() => {
+    if (!hasNativeOrientationControl || !isMobilePhone) return;
+    void callNativePlayer('enterLandscape');
+  }, [hasNativeOrientationControl, isMobilePhone, callNativePlayer]);
 
   // Sincronizar estado isFullscreen con la orientación real en móvil y con document.fullscreenElement en web
   useEffect(() => {
@@ -3388,14 +3395,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
           const reseekStart = pendingMmReseekTimeRef.current > 0 ? pendingMmReseekTimeRef.current : -1;
           const isLiveStream = mediaRef.current?.category === 'live_tv';
+          setIsVideoBuffering(true);
           hlsInstance = new Hls({
             enableWorker: false,
-            lowLatencyMode: !isLiveStream,
+            lowLatencyMode: false,
             startLevel: 0,
             startPosition: reseekStart,
-            maxBufferLength: 30,
-            maxMaxBufferLength: 60,
-            backBufferLength: isLiveStream ? 20 : 30,
+            maxBufferLength: isMobilePhone ? 20 : 30,
+            maxMaxBufferLength: isMobilePhone ? 40 : 60,
+            backBufferLength: isMobilePhone ? 15 : isLiveStream ? 20 : 30,
             liveSyncDurationCount: isLiveStream ? 5 : 3,
             liveMaxLatencyDurationCount: isLiveStream ? 12 : 10,
             fragLoadingMaxRetry: 6,
@@ -4328,7 +4336,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (res.handled) {
         const nextFs = typeof res.landscape === 'boolean' ? res.landscape : goingLandscape;
         setIsFullscreen(nextFs);
-        if (nextFs) setShowControls(false);
+        // Mantener los controles visibles brevemente tras rotar para que el usuario nunca pierda la barra
+        setShowControls(true);
         return;
       }
     }
@@ -4803,14 +4812,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [isPlaying]);
 
   useEffect(() => {
-    if (!showControls || isTopBarHidden || !isPlaying || isPointerOverPanel) {
+    if (!showControls || isTopBarHidden || !isPlaying || isPointerOverPanel || showSettingsMenu || isVideoBuffering) {
       if (controlsTimeoutRef.current) {
         clearTimeout(controlsTimeoutRef.current);
         controlsTimeoutRef.current = null;
       }
       return;
     }
-    const delayMs = panelGracePendingRef.current ? 6000 : 4000;
+    const delayMs = panelGracePendingRef.current ? 6000 : isMobilePhone ? 4500 : 4000;
     panelGracePendingRef.current = false;
     scheduleAutoHide(delayMs);
     return () => {
@@ -4819,7 +4828,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         controlsTimeoutRef.current = null;
       }
     };
-  }, [showControls, isTopBarHidden, isPlaying, isPointerOverPanel, scheduleAutoHide]);
+  }, [showControls, isTopBarHidden, isPlaying, isPointerOverPanel, showSettingsMenu, isVideoBuffering, isMobilePhone, scheduleAutoHide]);
 
   const handleMouseMove = useCallback(() => {
     panelGracePendingRef.current = false;
@@ -5177,7 +5186,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   return (
-    <div ref={containerRef} onMouseMove={handleMouseMove} onTouchStart={handleMouseMove}
+    <div ref={containerRef} onMouseMove={isMobilePhone ? undefined : handleMouseMove}
       data-testid="video-player"
       data-season={selectedSeason}
       data-episode={selectedEpisode}
@@ -5186,8 +5195,42 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       className="fixed inset-0 w-full h-[100dvh] bg-black overflow-hidden select-none flex items-center justify-center font-sans">
 
       {/* Franjas invisibles de detección de mouse para cuando el iframe captura el cursor (debajo del panel z-40 cuando está visible) */}
-      <div onMouseEnter={handleMouseMove} onMouseMove={handleMouseMove} onTouchStart={handleMouseMove} className={`absolute top-0 inset-x-0 h-5 z-30 ${!isTopBarHidden && showControls ? 'pointer-events-none' : 'pointer-events-auto'}`} />
-      <div onMouseEnter={handleMouseMove} onMouseMove={handleMouseMove} onTouchStart={handleMouseMove} className={`absolute bottom-0 inset-x-0 h-5 z-20 ${showControls ? 'pointer-events-none' : 'pointer-events-auto'}`} />
+      <div onMouseEnter={handleMouseMove} onMouseMove={handleMouseMove} onClick={handleMouseMove} className={`absolute top-0 inset-x-0 ${isMobilePhone && isIframeMode ? 'h-10' : 'h-5'} z-30 ${!isTopBarHidden && showControls ? 'pointer-events-none' : 'pointer-events-auto'}`} />
+      <div onMouseEnter={handleMouseMove} onMouseMove={handleMouseMove} onClick={handleMouseMove} className={`absolute bottom-0 inset-x-0 h-5 z-20 ${showControls ? 'pointer-events-none' : 'pointer-events-auto'}`} />
+
+      {/* En celular con iframe embebido: botón discreto siempre accesible para nunca quedar atrapado sin controles */}
+      {isMobilePhone && isIframeMode && !showControls && !showSettingsMenu && !isResolving && (
+        <div
+          style={{
+            top: isPortraitPhone
+              ? 'max(2.75rem, calc(env(safe-area-inset-top, 0px) + 0.5rem))'
+              : 'max(0.65rem, env(safe-area-inset-top, 0px))',
+            right: 'max(0.75rem, env(safe-area-inset-right, 0px))',
+          }}
+          className="fixed z-50 flex items-center gap-1.5 pointer-events-auto"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setShowControls(true);
+              setShowSettingsMenu(true);
+            }}
+            aria-label="Abrir opciones del reproductor"
+            className="min-w-[40px] min-h-[40px] px-3 rounded-full bg-black/70 border border-white/20 text-white text-xs font-bold flex items-center gap-1.5 backdrop-blur-md shadow-lg active:scale-95"
+          >
+            <Settings className="w-4 h-4 text-red-400" />
+            <span>Opciones</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Salir del reproductor"
+            className="min-w-[40px] min-h-[40px] rounded-full bg-black/70 border border-white/20 text-white flex items-center justify-center backdrop-blur-md shadow-lg active:scale-95"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Requisito 2: Spinner mientras resolveService resuelve los mejores servidores */}
       {isResolving && (
@@ -5350,7 +5393,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           crossOrigin={corsMode && !/(mp4upload\.com|sendvid\.com)/i.test(videoSrc || '') ? 'anonymous' : undefined}
           muted={false}
           playsInline
-          onPlay={() => setIsPlaying(true)}
+          preload="auto"
+          onPlay={() => { setIsPlaying(true); }}
+          onPlaying={() => { setIsPlaying(true); setIsVideoBuffering(false); }}
+          onWaiting={() => { setIsVideoBuffering(true); }}
           onPause={() => {
             setIsPlaying(false);
             const t = videoRef.current?.currentTime || 0;
@@ -5385,6 +5431,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             handleTimeUpdate();
             const v = videoRef.current;
             if (v && v.currentTime > 0) {
+              setIsVideoBuffering(false);
               lastRealTimeRef.current = v.currentTime;
               if (hlsErrorTimeoutRef.current) {
                 clearTimeout(hlsErrorTimeoutRef.current);
@@ -5410,6 +5457,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             if (videoRef.current) setDuration(videoRef.current.duration);
           }}
           onCanPlay={(e) => {
+            setIsVideoBuffering(false);
             applyVolumeToElement(e.currentTarget);
           }}
           onEmptied={(e) => {
@@ -5423,13 +5471,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             else setIsPlaying(false);
           }}
           onClick={(e) => {
-            const isMobileTouch = !isTvDevice && (isCapacitorNative() || (typeof window !== 'undefined' && window.innerWidth < 768));
+            const isMobileTouch = !isTvDevice && (isMobilePhone || isCapacitorNative() || (typeof window !== 'undefined' && window.innerWidth < 768));
             if (isMobileTouch) {
               const rect = e.currentTarget.getBoundingClientRect();
               const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
               const side: 'left' | 'right' | 'center' = relX < 0.35 ? 'left' : relX > 0.65 ? 'right' : 'center';
               const now = Date.now();
-              if (side !== 'center' && lastVideoTapRef.current.side === side && now - lastVideoTapRef.current.ts < 340) {
+              if (side !== 'center' && lastVideoTapRef.current.side === side && now - lastVideoTapRef.current.ts < 320) {
                 if (singleTapTimerRef.current) {
                   clearTimeout(singleTapTimerRef.current);
                   singleTapTimerRef.current = null;
@@ -5443,9 +5491,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               lastVideoTapRef.current = { ts: now, side };
               if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
               singleTapTimerRef.current = setTimeout(() => {
-                setShowControls((prev) => !prev);
+                setShowControls((prev) => {
+                  const next = !prev;
+                  if (next) scheduleAutoHide(4500);
+                  return next;
+                });
                 singleTapTimerRef.current = null;
-              }, 240);
+              }, 220);
               return;
             }
             void togglePlay();
@@ -6324,6 +6376,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </aside>
       )}
 
+      {/* Spinner limpio de carga/buffer en modo nativo para no mostrar pantalla negra muda */}
+      {!isIframeMode && !isResolving && !allServersExhausted && !tvSignalDown && isVideoBuffering && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/55 backdrop-blur-[2px] pointer-events-none">
+          <div className="w-11 h-11 border-4 border-red-600 border-t-transparent rounded-full animate-spin mb-3 shadow-lg" />
+          <p className="text-white text-xs sm:text-sm font-bold tracking-wide drop-shadow">
+            Cargando {activeServer?.name || 'video'}...
+          </p>
+        </div>
+      )}
+
       {!isIframeMode && (
         <div
           style={
@@ -6339,26 +6401,56 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 }
                 : undefined
           }
-          className={`absolute inset-0 z-30 flex flex-col justify-between px-3.5 pt-6 pb-6 sm:p-8 bg-gradient-to-t from-black/95 via-transparent to-transparent transition-opacity duration-300 pointer-events-none ${showControls ? 'opacity-100' : 'opacity-0'}`}
+          className={`absolute inset-0 z-30 flex flex-col justify-between px-3.5 pt-6 pb-6 sm:p-8 bg-gradient-to-t from-black/95 via-black/20 to-transparent transition-opacity duration-200 pointer-events-none ${showControls ? 'opacity-100' : 'opacity-0'}`}
         >
-          <div className="h-16" />
-          <div className="flex items-center justify-center pointer-events-none">
-            {!isPlaying && !isIframeMode && (
+          <div className="h-14" />
+          {/* Controles centrales grandes estilo Netflix en smartphone (y botón Play grande si está pausado en PC) */}
+          <div className="flex items-center justify-center gap-7 sm:gap-10 pointer-events-none">
+            {isMobilePhone && showControls ? (
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); scheduleAutoHide(4500); void seekRelative(-10); }}
+                  aria-label="Retroceder 10 segundos"
+                  className="w-14 h-14 rounded-full bg-black/60 border border-white/20 text-white flex flex-col items-center justify-center backdrop-blur-md active:scale-90 transition pointer-events-auto shadow-xl"
+                >
+                  <RotateCcw className="w-5 h-5" />
+                  <span className="text-[10px] font-extrabold leading-none mt-0.5">10</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); void togglePlay(); }}
+                  aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
+                  className="w-16 h-16 rounded-full bg-red-600/95 hover:bg-red-600 text-white flex items-center justify-center backdrop-blur-md active:scale-90 transition pointer-events-auto shadow-2xl shadow-red-950/60"
+                >
+                  {isPlaying ? <Pause className="w-8 h-8 fill-current" /> : <Play className="w-8 h-8 fill-current translate-x-0.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); scheduleAutoHide(4500); void seekRelative(10); }}
+                  aria-label="Adelantar 10 segundos"
+                  className="w-14 h-14 rounded-full bg-black/60 border border-white/20 text-white flex flex-col items-center justify-center backdrop-blur-md active:scale-90 transition pointer-events-auto shadow-xl"
+                >
+                  <RotateCw className="w-5 h-5" />
+                  <span className="text-[10px] font-extrabold leading-none mt-0.5">10</span>
+                </button>
+              </>
+            ) : !isPlaying && !isIframeMode ? (
               <button onClick={togglePlay}
                 className="p-6 rounded-full bg-red-600/90 hover:bg-red-600 text-white transition transform hover:scale-110 shadow-2xl pointer-events-auto backdrop-blur-md animate-pulse">
                 <Play className="w-12 h-12 fill-current translate-x-1" />
               </button>
-            )}
+            ) : null}
           </div>
           <div className={`space-y-2.5 sm:space-y-3 ${showControls ? 'pointer-events-auto' : 'pointer-events-none'}`}>
             <div className="flex sm:hidden items-center justify-between text-[11px] font-mono text-zinc-300 px-0.5">
               <span>{formatTime(currentTime)}</span>
               <span>{formatTime(duration)}</span>
             </div>
-            <div className="relative group cursor-pointer flex items-center">
+            <div className="relative group cursor-pointer flex items-center py-1.5">
               <input type="range" min="0" max={duration || 100} value={currentTime}
-                onChange={(e) => handleSeek(Number(e.target.value))}
-                className="w-full h-1.5 group-hover:h-2.5 bg-zinc-700/80 rounded-lg appearance-none cursor-pointer accent-red-600 transition-all" />
+                onChange={(e) => { if (isMobilePhone) scheduleAutoHide(4500); handleSeek(Number(e.target.value)); }}
+                className={`w-full ${isMobilePhone ? 'h-2' : 'h-1.5 group-hover:h-2.5'} bg-zinc-700/80 rounded-lg appearance-none cursor-pointer accent-red-600 transition-all`} />
             </div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1 sm:gap-4 min-w-0">
@@ -6391,7 +6483,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 </div>
               </div>
               {!isTvDevice && (
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                  {isMobilePhone && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowSettingsMenu((prev) => !prev);
+                      }}
+                      aria-label="Servidores y opciones"
+                      className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-zinc-900/85 border border-zinc-700/70 text-zinc-100 text-[11px] font-bold flex items-center gap-1.5 active:scale-95 transition"
+                    >
+                      <Settings className="w-4 h-4 text-red-400" />
+                      <span>Opciones</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void toggleFullscreen()}
