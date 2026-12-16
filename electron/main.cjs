@@ -1996,7 +1996,10 @@ async function applyMasterVolumeToFrame(frame, vol01 = currentMasterVolume01, mu
     const frameUrl = frame.url || '';
     if (!frameUrl || /scdn\.co|spotify\.com/i.test(frameUrl)) return 0;
     perfCounters.embedAudioScript++;
-    const count = await frame.executeJavaScript(buildEmbedVolumeScript(vol01, muted));
+    const count = await Promise.race([
+      frame.executeJavaScript(buildEmbedVolumeScript(vol01, muted)),
+      new Promise((resolve) => setTimeout(() => resolve(0), 1200)),
+    ]);
     return typeof count === 'number' ? count : 0;
   } catch (_) {
     return 0;
@@ -2022,6 +2025,7 @@ async function applyMasterVolumeToWebContents(wc, vol01 = currentMasterVolume01,
 }
 
 ipcMain.handle('set-master-volume', async (_event, payload) => {
+  try {
   const { volume, isMuted, preset, bassGain, midGain, trebleGain, compressorEnabled } = payload || {};
   const nextPct = typeof volume === 'number' && Number.isFinite(volume)
     ? Math.max(0, Math.min(100, Math.round(volume)))
@@ -2074,6 +2078,9 @@ ipcMain.handle('set-master-volume', async (_event, payload) => {
   }
 
   return { ok: true, webContentsCount, elementsCount, volume: vol01, muted };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || 'volume-error' };
+  }
 });
 
 // Control de volumen del sistema operativo (Windows) vía PowerShell SendKeys

@@ -381,5 +381,57 @@ export function createDiagnosticsRouter(options: DiagnosticsOptions): Router {
     });
   });
 
+  // Medición HTTP de hosts clave (funciona tanto en PC como en Celular/TV vía servidor)
+  router.get('/diagnostic/measure-servers', async (_req, res) => {
+    const targets = [
+      { name: 'MovieMaster Embed', host: 'api.moviemaster.lat', url: 'https://api.moviemaster.lat/' },
+      { name: 'Latanime', host: 'latanime.org', url: 'https://latanime.org/' },
+      { name: 'JKAnime', host: 'jkanime.net', url: 'https://jkanime.net/' },
+      { name: 'Deportes (StreamTP)', host: 'streamtp99a.sbs', url: 'https://streamtp99a.sbs/' },
+      { name: 'Deportes (Stream85x)', host: 'stream85x.sbs', url: 'https://stream85x.sbs/' },
+      { name: 'Agenda Deportiva', host: 'tudeporte.lat', url: 'https://tudeporte.lat/' },
+    ];
+    const results = await Promise.all(
+      targets.map(async (t, index) => {
+        const started = Date.now();
+        try {
+          const r = await fetch(t.url, {
+            method: 'HEAD',
+            headers: { 'User-Agent': 'Mozilla/5.0' },
+            signal: AbortSignal.timeout(5000),
+          });
+          const totalMs = Date.now() - started;
+          return {
+            index,
+            name: t.name,
+            host: t.host,
+            ok: r.status > 0 && r.status < 500,
+            statusCode: r.status,
+            dnsMs: '-',
+            connectMs: '-',
+            tlsMs: '-',
+            ttfbMs: totalMs,
+            totalMs,
+          };
+        } catch (err: any) {
+          return {
+            index,
+            name: t.name,
+            host: t.host,
+            ok: false,
+            statusCode: 0,
+            error: err?.name === 'TimeoutError' ? 'TIMEOUT' : (err?.message || 'ERROR').slice(0, 40),
+            dnsMs: '-',
+            connectMs: '-',
+            tlsMs: '-',
+            ttfbMs: '-',
+            totalMs: Date.now() - started,
+          };
+        }
+      })
+    );
+    res.json({ ok: true, results });
+  });
+
   return router;
 }

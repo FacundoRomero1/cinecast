@@ -22,10 +22,15 @@ import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class MainActivity extends BridgeActivity {
     private boolean isLandscapeLocked = false;
@@ -246,6 +251,48 @@ public class MainActivity extends BridgeActivity {
                                 "utf-8",
                                 new ByteArrayInputStream(new byte[0])
                             );
+                        }
+                        String lower = urlStr.toLowerCase();
+                        if ((lower.startsWith("http://") || lower.startsWith("https://"))
+                                && lower.contains("uqload.")
+                                && (lower.contains(".m3u8") || lower.contains(".ts") || lower.contains("/hls") || lower.contains(".mp4"))) {
+                            try {
+                                HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                                conn.setInstanceFollowRedirects(true);
+                                conn.setConnectTimeout(8000);
+                                conn.setReadTimeout(15000);
+                                Map<String, String> reqHeaders = request.getRequestHeaders();
+                                String ua = reqHeaders != null ? reqHeaders.get("User-Agent") : null;
+                                conn.setRequestProperty("User-Agent", ua != null ? ua : "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36");
+                                conn.setRequestProperty("Referer", "https://uqload.vc/");
+                                conn.setRequestProperty("Origin", "https://uqload.vc");
+                                String range = reqHeaders != null ? reqHeaders.get("Range") : null;
+                                if (range != null && !range.isEmpty()) {
+                                    conn.setRequestProperty("Range", range);
+                                }
+                                int code = conn.getResponseCode();
+                                if (code == 200 || code == 206) {
+                                    String ct = conn.getContentType();
+                                    String mime = lower.contains(".m3u8")
+                                        ? "application/vnd.apple.mpegurl"
+                                        : lower.contains(".ts")
+                                            ? "video/mp2t"
+                                            : lower.contains(".mp4")
+                                                ? "video/mp4"
+                                                : (ct != null ? ct.split(";")[0].trim() : "application/octet-stream");
+                                    Map<String, String> respHeaders = new HashMap<>();
+                                    respHeaders.put("Access-Control-Allow-Origin", "*");
+                                    respHeaders.put("Access-Control-Allow-Headers", "*");
+                                    String cr = conn.getHeaderField("Content-Range");
+                                    if (cr != null) respHeaders.put("Content-Range", cr);
+                                    String ar = conn.getHeaderField("Accept-Ranges");
+                                    if (ar != null) respHeaders.put("Accept-Ranges", ar);
+                                    InputStream is = conn.getInputStream();
+                                    String reason = code == 206 ? "Partial Content" : "OK";
+                                    return new WebResourceResponse(mime, "utf-8", code, reason, respHeaders, is);
+                                }
+                            } catch (Exception ignored) {
+                            }
                         }
                     }
                     return super.shouldInterceptRequest(view, request);

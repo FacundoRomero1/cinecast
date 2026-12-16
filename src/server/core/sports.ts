@@ -973,6 +973,7 @@ export async function extractStreamTpM3u8(
     ? [raw]
     : [
         `https://streamtp99a.sbs/global1.php?stream=${encodeURIComponent(raw)}`,
+        `https://stream85x.sbs/global1.php?channel=${encodeURIComponent(raw)}`,
         `https://stream85x.sbs/global1.php?stream=${encodeURIComponent(raw)}`,
       ];
 
@@ -1122,7 +1123,7 @@ export async function fetchTudeporteAgenda(cacheDir?: string, forceRefresh = fal
         if (lowerLink.includes('streamtp') || lowerLink.includes('stream85x.sbs')) {
           try {
             const parsed = new URL(ch.link);
-            const slug = parsed.searchParams.get('stream')?.trim();
+            const slug = (parsed.searchParams.get('stream') || parsed.searchParams.get('channel'))?.trim();
             if (slug && /^[a-z0-9_-]{1,40}$/i.test(slug)) {
               ch.link = `/api/sports/streamtp/${encodeURIComponent(slug)}.m3u8`;
               ch.server = 'HLS Directo';

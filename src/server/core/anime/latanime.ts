@@ -498,34 +498,38 @@ export async function getServers(
   const baseSlug = slugifyTitle(cleanTitle);
   const epLocal = localEpisode && localEpisode > 0 ? localEpisode : episode;
 
-  // 1. Si es Temporada 2+, probar primero slugs deterministas de temporada (rápidos, no dependen de /buscar
-  //    que suele hacer timeout desde datacenters como Render), y solo si fallan consultar latanime.org/buscar.
+  // 1. Si es Temporada 2+, probar primero slugs deterministas de temporada Y luego slug continuo
+  //    (ej. black-clover-latino con episodio absoluto 65) ANTES de depender de /buscar (que hace timeout en datacenter).
   if (season > 1) {
     const ordinals: Record<number, string> = { 2: '2nd', 3: '3rd', 4: '4th', 5: '5th' };
     const ord = ordinals[season] || `${season}th`;
     const mappedBase = getSlugForAnime(cleanTitle, tmdbId).replace(/-latino$/i, '');
     const roots = Array.from(new Set([baseSlug, mappedBase].filter(Boolean)));
-    const directSeasonSlugs: string[] = [];
+    const directCandidates: Array<{ slug: string; ep: number }> = [];
     for (const r of roots) {
-      directSeasonSlugs.push(
-        `${r}-${ord}-season-latino`,
-        `${r}-season-${season}-latino`,
-        `${r}-${season}-latino`
+      directCandidates.push(
+        { slug: `${r}-${ord}-season-latino`, ep: epLocal },
+        { slug: `${r}-season-${season}-latino`, ep: epLocal },
+        { slug: `${r}-${season}-latino`, ep: epLocal },
       );
+      if (episode > epLocal) {
+        directCandidates.push({ slug: `${r}-latino`, ep: episode });
+      }
     }
     const triedDirect = new Set<string>();
-    for (const sSlug of directSeasonSlugs) {
-      if (triedDirect.has(sSlug)) continue;
-      triedDirect.add(sSlug);
-      const parsed = await fetchLatanimeEpisode(sSlug, epLocal);
+    for (const cand of directCandidates) {
+      const k = `${cand.slug}::${cand.ep}`;
+      if (triedDirect.has(k)) continue;
+      triedDirect.add(k);
+      const parsed = await fetchLatanimeEpisode(cand.slug, cand.ep);
       if (parsed.length > 0) {
-        console.log(`[latanime] Match directo T${season}E${epLocal} en ${sSlug} (${parsed.length} servidores)`);
+        console.log(`[latanime] Match directo T${season}E${epLocal} (ep=${cand.ep}) en ${cand.slug} (${parsed.length} servidores)`);
         return parsed;
       }
     }
 
     const foundSlugs = await searchLatanimeSlugs(cleanTitle);
-    const seasonSlugs = pickSeasonSlugs(foundSlugs, baseSlug, season).filter((s) => !triedDirect.has(s));
+    const seasonSlugs = pickSeasonSlugs(foundSlugs, baseSlug, season).filter((s) => !triedDirect.has(`${s}::${epLocal}`));
     for (const sSlug of seasonSlugs) {
       const parsed = await fetchLatanimeEpisode(sSlug, epLocal);
       if (parsed.length > 0) {

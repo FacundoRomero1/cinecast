@@ -2098,7 +2098,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const isMockOrLocal = activeServer.url.includes('/api/') || activeServer.url.includes('localhost') || activeServer.url.includes('127.0.0.1') || activeServer.url.includes('192.168.');
     if (!isMockOrLocal) {
       const cleanId = String(tmdbIdToUse || '').replace(/[^0-9]/g, '');
-      if (!cleanId || isNaN(Number(cleanId)) || Number(cleanId) <= 0) {
+      const isKnownLiveNoTmdb =
+        media.category === 'live_tv' ||
+        String(media.id).startsWith('tud_') ||
+        String(media.id).startsWith('iptv_') ||
+        String(media.id).startsWith('sport_');
+      if (!isKnownLiveNoTmdb && (!cleanId || isNaN(Number(cleanId)) || Number(cleanId) <= 0)) {
         console.error(`[VideoPlayer] ID inválido detectado para: "${currentTitle}" (cleanId=${cleanId})`);
         return ''; // Detiene la carga si el ID está corrupto
       }
@@ -5450,7 +5455,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }
           }}
           onLoadedMetadata={(e) => {
-            applyVolumeToElement(e.currentTarget);
+            const v = e.currentTarget;
+            applyVolumeToElement(v);
+            const isTestDirectMeta = Boolean(
+              (typeof window !== 'undefined' && (window as any).__CINECAST_TEST) ||
+              (videoSrc && videoSrc.includes('/__test/'))
+            );
+            if (isEpisodic && !isIframeMode && media.category !== 'live_tv' && !isTestDirectMeta && Number.isFinite(v.duration) && v.duration > 5 && v.duration <= 45) {
+              console.warn(`[VideoPlayer] Clip corto anti-hotlink detectado (${Math.round(v.duration)}s) en "${activeServer?.name}", rotando servidor...`);
+              advanceToNextServerRef.current('Clip corto anti-hotlink detectado');
+              return;
+            }
             hlsSuccessCallbackRef.current?.('loadedmetadata');
             recordFirstFrame('loadedmetadata');
             console.log(`[VideoPlayer] loadedmetadata recibido para "${activeServer.name}" (id=${(activeServer as any).id})`);
@@ -6484,20 +6499,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </div>
               {!isTvDevice && (
                 <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                  {isMobilePhone && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setShowSettingsMenu((prev) => !prev);
-                      }}
-                      aria-label="Servidores y opciones"
-                      className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-zinc-900/85 border border-zinc-700/70 text-zinc-100 text-[11px] font-bold flex items-center gap-1.5 active:scale-95 transition"
-                    >
-                      <Settings className="w-4 h-4 text-red-400" />
-                      <span>Opciones</span>
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => void toggleFullscreen()}

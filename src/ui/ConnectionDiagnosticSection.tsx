@@ -133,24 +133,27 @@ export const ConnectionDiagnosticSection: React.FC = () => {
     return lines.join('\n');
   };
 
+  const isElectronEnv = Boolean((window as any).electronAPI?.isElectron);
+
   const handleMeasureServers = async () => {
     const api = (window as any).electronAPI;
-    if (!api?.measureServers) {
-      setServerMeasureError('Medir servidores solo está disponible en la app de escritorio (Electron).');
-      return;
-    }
     setIsMeasuringServers(true);
     setServerMeasureError('');
     setCopiedLatencyTable(false);
     try {
-      const res = await api.measureServers();
-      if (Array.isArray(res?.results)) {
-        setServerMeasureResults(res.results);
+      if (api?.measureServers) {
+        const res = await api.measureServers();
+        setServerMeasureResults(Array.isArray(res?.results) ? res.results : []);
+        if (!res?.ok && res?.error) {
+          setServerMeasureError(res.error);
+        }
       } else {
-        setServerMeasureResults([]);
-      }
-      if (!res?.ok && res?.error) {
-        setServerMeasureError(res.error);
+        const r = await fetch('/api/diagnostic/measure-servers');
+        const res = await r.json().catch(() => null);
+        setServerMeasureResults(Array.isArray(res?.results) ? res.results : []);
+        if (!r.ok || !res?.ok) {
+          setServerMeasureError(res?.error || `HTTP ${r.status} al medir servidores`);
+        }
       }
     } catch (err: any) {
       setServerMeasureError(err?.message || 'Error al medir servidores');
@@ -644,18 +647,20 @@ export const ConnectionDiagnosticSection: React.FC = () => {
           <span>{isRecordingPerf ? `Grabando rendimiento (${perfElapsedSec}s / 120s)...` : 'Grabar rendimiento 2 min'}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={handleToggleLoadRecording}
-          className={`min-h-[44px] px-4 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition ${
-            isRecordingLoad
-              ? 'bg-amber-600 hover:bg-amber-500 text-white'
-              : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700'
-          }`}
-        >
-          <Cpu className="w-4 h-4" />
-          <span>{isRecordingLoad ? 'Grabar carga: ACTIVO' : 'Grabar carga'}</span>
-        </button>
+        {isElectronEnv && (
+          <button
+            type="button"
+            onClick={handleToggleLoadRecording}
+            className={`min-h-[44px] px-4 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition ${
+              isRecordingLoad
+                ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700'
+            }`}
+          >
+            <Cpu className="w-4 h-4" />
+            <span>{isRecordingLoad ? 'Grabar carga: ACTIVO' : 'Grabar carga'}</span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -772,7 +777,8 @@ export const ConnectionDiagnosticSection: React.FC = () => {
         </div>
       )}
 
-      {/* PARTE 4 (Paso 11): Informe de "Grabar carga" */}
+      {/* PARTE 4 (Paso 11): Informe de "Grabar carga" (solo en PC; en celular/TV se muestra aviso claro) */}
+      {isElectronEnv ? (
       <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-bold text-amber-400">
@@ -837,6 +843,11 @@ export const ConnectionDiagnosticSection: React.FC = () => {
           </div>
         )}
       </div>
+      ) : (
+      <div className="p-3 rounded-xl bg-zinc-950/70 border border-zinc-800/80 text-[11px] text-zinc-400">
+        La grabación de trazas de red solo está disponible en PC. Podés usar <strong className="text-zinc-200">Medir servidores</strong> arriba para probar la latencia desde este dispositivo.
+      </div>
+      )}
 
       {/* PARTE 4: Medición serializada de latencia de servidores del reproductor actual */}
       {(serverMeasureResults.length > 0 || serverMeasureError || isMeasuringServers) && (
