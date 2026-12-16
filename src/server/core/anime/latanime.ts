@@ -498,14 +498,38 @@ export async function getServers(
   const baseSlug = slugifyTitle(cleanTitle);
   const epLocal = localEpisode && localEpisode > 0 ? localEpisode : episode;
 
-  // 1. Si es Temporada 2+, buscar primero el slug específico de esa temporada (ej. baki-2nd-season-latino) con el episodio local
+  // 1. Si es Temporada 2+, probar primero slugs deterministas de temporada (rápidos, no dependen de /buscar
+  //    que suele hacer timeout desde datacenters como Render), y solo si fallan consultar latanime.org/buscar.
   if (season > 1) {
+    const ordinals: Record<number, string> = { 2: '2nd', 3: '3rd', 4: '4th', 5: '5th' };
+    const ord = ordinals[season] || `${season}th`;
+    const mappedBase = getSlugForAnime(cleanTitle, tmdbId).replace(/-latino$/i, '');
+    const roots = Array.from(new Set([baseSlug, mappedBase].filter(Boolean)));
+    const directSeasonSlugs: string[] = [];
+    for (const r of roots) {
+      directSeasonSlugs.push(
+        `${r}-${ord}-season-latino`,
+        `${r}-season-${season}-latino`,
+        `${r}-${season}-latino`
+      );
+    }
+    const triedDirect = new Set<string>();
+    for (const sSlug of directSeasonSlugs) {
+      if (triedDirect.has(sSlug)) continue;
+      triedDirect.add(sSlug);
+      const parsed = await fetchLatanimeEpisode(sSlug, epLocal);
+      if (parsed.length > 0) {
+        console.log(`[latanime] Match directo T${season}E${epLocal} en ${sSlug} (${parsed.length} servidores)`);
+        return parsed;
+      }
+    }
+
     const foundSlugs = await searchLatanimeSlugs(cleanTitle);
-    const seasonSlugs = pickSeasonSlugs(foundSlugs, baseSlug, season);
+    const seasonSlugs = pickSeasonSlugs(foundSlugs, baseSlug, season).filter((s) => !triedDirect.has(s));
     for (const sSlug of seasonSlugs) {
       const parsed = await fetchLatanimeEpisode(sSlug, epLocal);
       if (parsed.length > 0) {
-        console.log(`[latanime] Match T${season}E${epLocal} en ${sSlug} (${parsed.length} servidores)`);
+        console.log(`[latanime] Match búsqueda T${season}E${epLocal} en ${sSlug} (${parsed.length} servidores)`);
         return parsed;
       }
     }

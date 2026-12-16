@@ -3967,8 +3967,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         setTimeout(() => { triggerAdSkip(10); }, 5500);
         return;
       }
-      if (attempts < 16 && !cancelled) {
-        setTimeout(tryAutoCommit, 450);
+      if (attempts < 32 && !cancelled) {
+        setTimeout(tryAutoCommit, 500);
       }
     };
 

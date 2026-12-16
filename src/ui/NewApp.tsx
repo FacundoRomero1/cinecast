@@ -53,6 +53,7 @@ import { Hero } from './Hero';
 import { MiniRemote } from './MiniRemote';
 import { RemotePanel } from './RemotePanel';
 import { RemoteSheet } from './RemoteSheet';
+import { StartupPreloader } from './StartupPreloader';
 import { Row } from './Row';
 import { GridSkeleton, HeroSkeleton } from './Skeleton';
 import { Switch } from './Switch';
@@ -2545,6 +2546,7 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
 
   return (
     <>
+      <StartupPreloader />
       <HubRouteSynchronizer />
 
       {/* 11. Rol 'screen' en reposo: <AmbientScreen> con las props de App.tsx L1132-1157 */}

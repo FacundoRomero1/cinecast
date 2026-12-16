@@ -187,6 +187,8 @@ const EMBED_HOSTS = [
   'earnvids.com',
   'pelixplay.com',
   'streamxhd.click',
+  'streamxhd1.com',
+  'stream85x.sbs',
   'streamtp99a.sbs',
   'streamx723.sbs',
   'tvf90.com',
@@ -442,34 +444,78 @@ const AD_SHIELD = `(function(){
   window.focus = window.focus || function(){};
 })();`;
 
-// Escudo anti-apuestas: bloquea overlays, enlaces, iframes y window.open hacia casas de apuestas.
-// No reemplaza window.open global ni toca el <video>, asi que es seguro dentro del embed legitimo (moviemaster.lat).
+// Escudo de Cuarentena Invisible ("Plano Aislado"):
+// En vez de provocar errores de red que disparan anti-adblock o cortan la señal:
+// 1) Simula variables de anuncios activos (cRAds/canRunAds) para que el proveedor nunca corte la reproducción.
+// 2) Mueve banners, popups, modales trampa ("Ad Blocker", "Un paso más", "No soy un robot", apuestas, overlays
+//    transparentes sobre el video) a un contenedor aislado fuera de pantalla (opacity:0, pointer-events:none)
+//    donde cumplen su tiempo en silencio sin que el usuario los vea ni pueda tocarlos.
 const GAMBLING_SHIELD = `(function(){
   if (window.__cineBet) return;
   window.__cineBet = true;
-  var RE = new RegExp('orobet|1xbet|bet365|betano|betway|bwin|codere|caliente[.]mx|1win|mostbet|melbet|22bet|betwinner|linebet|parimatch|pin-?up|stake[.]com|betsson|rivalo|megapari|bc[.]game|casino|apuestas|chromewebstore[.]google[.]com|chrome[.]google[.]com/webstore', 'i');
-  var SCARE_RE = /ad\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension|un paso m[aá]s|vaya a captcha|no soy un robot/i;
+  try {
+    window.cRAds = true;
+    window.canRunAds = true;
+    window.isAdBlockActive = false;
+    window.adblock = false;
+    window.noAdBlock = true;
+  } catch(_){}
 
-  // 1) Clicks en enlaces de apuestas: se anulan (no navegan ni abren popup)
+  var RE = new RegExp('orobet|1xbet|bet365|betano|betway|bwin|codere|caliente[.]mx|1win|mostbet|melbet|22bet|betwinner|linebet|parimatch|pin-?up|stake[.]com|betsson|rivalo|megapari|bc[.]game|casino|apuestas|chromewebstore[.]google[.]com|chrome[.]google[.]com/webstore|live sex|bestporn|chaturbate|stripchat', 'i');
+  var SCARE_RE = /ad\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension|un paso m[aá]s|vaya a captcha|no soy un robot|disable adblock|desactiva tu adblock/i;
+  var SKIP_RE = /^(saltar|skip|omitir)(\s+(anuncio|ad|video))?$/i;
+
+  function getQuarantine(){
+    var q = document.getElementById('__cine_ad_quarantine');
+    if (q) return q;
+    q = document.createElement('div');
+    q.id = '__cine_ad_quarantine';
+    q.setAttribute('aria-hidden', 'true');
+    q.style.cssText = 'position:fixed!important;left:-99999px!important;top:-99999px!important;width:1px!important;height:1px!important;opacity:0!important;pointer-events:none!important;overflow:hidden!important;visibility:hidden!important;z-index:-9999!important;';
+    (document.body || document.documentElement).appendChild(q);
+    return q;
+  }
+
+  function quarantineNode(el){
+    try {
+      if (!el || el.id === '__cine_ad_quarantine') return;
+      if (el.closest && el.closest('#__cine_ad_quarantine')) return;
+      if (el.querySelector && el.querySelector('video')) {
+        // Nunca mover el reproductor principal; solo silenciar si es un mini pre-roll ajeno
+        return;
+      }
+      var q = getQuarantine();
+      if (el.parentNode && el.parentNode !== q) {
+        q.appendChild(el);
+      }
+      el.style.setProperty('opacity', '0', 'important');
+      el.style.setProperty('pointer-events', 'none', 'important');
+      el.style.setProperty('visibility', 'hidden', 'important');
+    } catch(_){}
+  }
+
+  // 1) Clicks en enlaces de apuestas / tiendas falsas: se anulan silenciosamente
   document.addEventListener('click', function(e){
     try {
       var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-      if (a && RE.test(a.href)) { e.preventDefault(); e.stopPropagation(); a.remove(); }
+      if (a && RE.test(a.href)) { e.preventDefault(); e.stopPropagation(); quarantineNode(a); }
     } catch(_){}
   }, true);
 
-  // 2) window.open hacia apuestas: se bloquea (el resto se deja intacto para no romper el reproductor)
+  // 2) window.open hacia apuestas / popunders: se neutraliza devolviendo ventana viva falsa
   try {
     var origOpen = window.open;
     window.open = function(u){
-      if (RE.test(String(u || ''))) return null;
+      if (RE.test(String(u || ''))) return { closed: false, focus: function(){}, close: function(){}, location: { href: 'about:blank' } };
       return origOpen ? origOpen.apply(this, arguments) : null;
     };
   } catch(_){}
 
-  // 3) Barrido de overlays / iframes / enlaces de apuestas (nunca toca el elemento que contiene el video)
-  function isBetNode(el){
+  function isAdOrScareNode(el){
     try {
+      if (el.id === 'adbd' || (el.className && typeof el.className === 'string' && /\b(overdiv|ad-overlay|popunder|ad-banner|adsbox)\b/i.test(el.className))) {
+        return true;
+      }
       var s = (el.href || el.src || el.getAttribute('data-href') || '') + '';
       if (s && RE.test(s)) return true;
       if (el.querySelector && el.querySelector('a[href], iframe[src], img[src]')) {
@@ -482,36 +528,58 @@ const GAMBLING_SHIELD = `(function(){
       var alt = (el.getAttribute && (el.getAttribute('alt') || el.getAttribute('title') || '')) + '';
       if (RE.test(alt)) return true;
       var txt = (el.innerText || '').slice(0, 500);
-      return Boolean(txt && SCARE_RE.test(txt));
+      if (txt && SCARE_RE.test(txt)) return true;
+      return false;
     } catch(_){ return false; }
   }
+
   function sweep(){
     try {
       var vw = window.innerWidth, vh = window.innerHeight;
-      var nodes = document.querySelectorAll('a[href], iframe[src], div, section, aside');
+      var hasVideo = Boolean(document.querySelector('video'));
+      var nodes = document.querySelectorAll('a[href], iframe[src], div, section, aside, button');
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i];
+        if (!el || el.id === '__cine_ad_quarantine' || (el.closest && el.closest('#__cine_ad_quarantine'))) continue;
         if (el.querySelector && el.querySelector('video')) continue;
         var tag = el.tagName;
+        if (tag === 'BUTTON' || tag === 'A') {
+          var bt = (el.innerText || el.textContent || '').trim();
+          if (bt && bt.length <= 24 && SKIP_RE.test(bt) && !el.disabled && el.offsetParent !== null) {
+            try { el.click(); } catch(_){}
+            continue;
+          }
+        }
         if (tag === 'A' || tag === 'IFRAME') {
-          if (isBetNode(el)) { el.remove(); }
+          if (isAdOrScareNode(el)) { quarantineNode(el); }
           continue;
         }
         var cs = window.getComputedStyle(el);
         if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
         var z = parseInt(cs.zIndex, 10) || 0;
-        if (z < 100) continue;
+        if (z < 50) continue;
         var r = el.getBoundingClientRect();
-        if (((r.width >= vw * 0.3 && r.height >= vh * 0.25) || z >= 1000) && isBetNode(el)) el.remove();
+        if (isAdOrScareNode(el)) {
+          quarantineNode(el);
+          continue;
+        }
+        // Capa transparente click-jacker sobre el reproductor (sin texto ni botones legítimos, z-index muy alto)
+        if (hasVideo && z >= 9999 && r.width >= vw * 0.65 && r.height >= vh * 0.65) {
+          var cleanTxt = (el.innerText || '').trim();
+          if (!cleanTxt && !el.querySelector('button, input, select')) {
+            quarantineNode(el);
+          }
+        }
       }
     } catch(_){}
   }
   var timer = null;
-  function schedule(){ if (timer) return; timer = setTimeout(function(){ timer = null; sweep(); }, 250); }
+  function schedule(){ if (timer) return; timer = setTimeout(function(){ timer = null; sweep(); }, 220); }
   try {
     new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
   } catch(_){}
   sweep();
+  setInterval(sweep, 1500);
 })();
 `;
 
@@ -1238,9 +1306,10 @@ function createWindow() {
   session.defaultSession.webRequest.onBeforeRequest({ urls: AD_FILTER_PATTERNS }, fakeAdResponse);
 
   const videoSesForTrace = session.fromPartition('persist:videosession', { cache: true });
-  // Sesión de video: bloqueo por listas públicas (EasyList/EasyPrivacy/malware vía Ghostery) + hosts propios.
-  // Nunca se bloquea el documento del reproductor ni pedidos de video (media / .m3u8 / .ts / .mp4).
-  videoSesForTrace.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => handleAdRequest(details, callback, false));
+  // Sesión de video: solo redirigir en silencio redes de malware/popups conocidas a cine:// 200 OK
+  // (sin bloqueo agresivo por listas que dispara anti-adblock o rompe deportes en vivo).
+  // El aislamiento de anuncios visuales ocurre en el Plano de Cuarentena Invisible (GAMBLING_SHIELD).
+  videoSesForTrace.webRequest.onBeforeRequest({ urls: AD_FILTER_PATTERNS }, fakeAdResponse);
   registerCineProtocol(videoSesForTrace);
   loadDiagnostics.hookVideoSessionNetwork(videoSesForTrace);
 

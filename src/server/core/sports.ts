@@ -882,33 +882,47 @@ export async function extractStreamXhdM3u8(url: string, timeoutMs = 4000): Promi
   }
 }
 
-const streamTpResolveCache = new Map<string, { url: string; ts: number }>();
-const STREAMTP_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min (los tokens domhsd duran ~5h)
+const streamTpResolveCache = new Map<string, { url: string; referer: string; ts: number }>();
+const STREAMTP_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min (los tokens domhsd/futvivosk duran ~5h)
 
 /**
- * Extrae el enlace HLS directo (.m3u8) desde streamtp99a.sbs / streamtp*.com
- * evitando la redirección anti-embed (block.html) de los iframes.
+ * Decodifica el payload ofuscado `var data=[[idx,b64],...], k=(...)+(...);` usado por
+ * streamtp99a.sbs (JSON con { src }) y stream85x.sbs (URL directa) sin usar eval.
  */
-export async function extractStreamTpM3u8(
-  urlOrSlug: string,
-  timeoutMs = 4500,
-  forceRefresh = false
-): Promise<string | null> {
-  const raw = String(urlOrSlug || '').trim();
-  if (!raw) return null;
-  const pageUrl =
-    raw.startsWith('http://') || raw.startsWith('https://')
-      ? raw
-      : `https://streamtp99a.sbs/global1.php?stream=${encodeURIComponent(raw)}`;
-
-  const now = Date.now();
-  if (!forceRefresh) {
-    const cached = streamTpResolveCache.get(pageUrl);
-    if (cached && now - cached.ts < STREAMTP_CACHE_TTL_MS) {
-      return cached.url;
+function decodeCdnPeerPayload(html: string): string | null {
+  try {
+    const dataMatch = html.match(/var\s+data\s*=\s*(\[\[[\s\S]*?\]\])\s*,\s*k\s*=\s*([\s\S]*?);/);
+    if (!dataMatch) return null;
+    const data = JSON.parse(dataMatch[1]) as Array<[number, string]>;
+    const nums = [...dataMatch[2].matchAll(/return\s+(\d+)/g)].map((m) => parseInt(m[1], 10));
+    if (!Array.isArray(data) || data.length === 0 || nums.length === 0) return null;
+    const k = nums.reduce((a, b) => a + b, 0);
+    data.sort((a, b) => a[0] - b[0]);
+    let decoded = '';
+    for (const [, b64] of data) {
+      const digits = Buffer.from(String(b64), 'base64').toString('utf8').replace(/\D/g, '');
+      if (!digits) continue;
+      decoded += String.fromCharCode(parseInt(digits, 10) - k);
     }
-  }
+    const trimmed = decoded.trim();
+    if (/^https?:\/\/.+\.m3u8/i.test(trimmed)) {
+      return trimmed;
+    }
+    if (trimmed.startsWith('{')) {
+      const parsed = JSON.parse(trimmed);
+      const src = parsed?.src || parsed?.source || parsed?.file || '';
+      if (typeof src === 'string' && src.startsWith('http')) {
+        return src.replace(/\\\//g, '/').trim();
+      }
+    }
+  } catch (_) {}
+  return null;
+}
 
+async function fetchStreamTpCandidate(
+  pageUrl: string,
+  timeoutMs: number
+): Promise<{ url: string; referer: string } | null> {
   try {
     const res = await fetch(pageUrl, {
       headers: {
@@ -920,15 +934,79 @@ export async function extractStreamTpM3u8(
     });
     if (!res.ok) return null;
     const html = await res.text();
-    const m = html.match(/"src"\s*:\s*"(https?:[^"]+\.m3u8[^"]*)"/i);
-    if (!m?.[1]) return null;
-    const m3u8Url = m[1].replace(/\\\//g, '/').trim();
-    if (!m3u8Url.startsWith('http')) return null;
-    streamTpResolveCache.set(pageUrl, { url: m3u8Url, ts: now });
-    return m3u8Url;
-  } catch {
-    return null;
+    const origin = new URL(pageUrl).origin + '/';
+    const fromCdnPeer = decodeCdnPeerPayload(html);
+    if (fromCdnPeer) return { url: fromCdnPeer, referer: origin };
+    const m =
+      html.match(/"src"\s*:\s*"(https?:[^"]+\.m3u8[^"]*)"/i) ||
+      html.match(/playbackURL\s*=\s*["'](https?:[^"']+\.m3u8[^"']*)["']/i) ||
+      html.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i);
+    const rawUrl = (m?.[1] || m?.[0] || '').replace(/\\\//g, '/').trim();
+    if (rawUrl.startsWith('http')) return { url: rawUrl, referer: origin };
+  } catch (_) {}
+  return null;
+}
+
+/**
+ * Extrae el enlace HLS directo (.m3u8) desde streamtp99a.sbs / stream85x.sbs
+ * evitando la redirección anti-embed (block.html) y con failover automático entre nodos.
+ */
+export async function extractStreamTpM3u8(
+  urlOrSlug: string,
+  timeoutMs = 5500,
+  forceRefresh = false
+): Promise<string | null> {
+  const raw = String(urlOrSlug || '').trim();
+  if (!raw) return null;
+  const isFullUrl = raw.startsWith('http://') || raw.startsWith('https://');
+  const cacheKey = isFullUrl ? raw : `slug:${raw.toLowerCase()}`;
+
+  const now = Date.now();
+  if (!forceRefresh) {
+    const cached = streamTpResolveCache.get(cacheKey);
+    if (cached && now - cached.ts < STREAMTP_CACHE_TTL_MS) {
+      return cached.url;
+    }
   }
+
+  const candidatePages = isFullUrl
+    ? [raw]
+    : [
+        `https://streamtp99a.sbs/global1.php?stream=${encodeURIComponent(raw)}`,
+        `https://stream85x.sbs/global1.php?stream=${encodeURIComponent(raw)}`,
+      ];
+
+  let fallbackUrl: string | null = null;
+  for (const pageUrl of candidatePages) {
+    const extracted = await fetchStreamTpCandidate(pageUrl, timeoutMs);
+    if (!extracted) continue;
+    if (!fallbackUrl) fallbackUrl = extracted.url;
+    // Verificar que el nodo HLS responda 200 OK (evita nodos caídos como 93.domhsd.com ECONNREFUSED)
+    try {
+      const origin = extracted.referer.replace(/\/$/, '');
+      const probe = await fetch(extracted.url, {
+        headers: {
+          'User-Agent': DEFAULT_SPORTS_UA,
+          Referer: extracted.referer,
+          Origin: origin,
+          Accept: '*/*',
+        },
+        signal: AbortSignal.timeout(3500),
+      });
+      if (probe.ok) {
+        const txt = await probe.text();
+        if (txt.trimStart().startsWith('#EXTM3U')) {
+          streamTpResolveCache.set(cacheKey, { url: extracted.url, referer: extracted.referer, ts: now });
+          return extracted.url;
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (fallbackUrl) {
+    streamTpResolveCache.set(cacheKey, { url: fallbackUrl, referer: 'https://streamtp99a.sbs/', ts: now });
+  }
+  return fallbackUrl;
 }
 
 let inMemoryTudeporteAgendaCache: TudeporteLiveMatch[] | null = null;
@@ -1035,13 +1113,27 @@ export async function fetchTudeporteAgenda(cacheDir?: string, forceRefresh = fal
 
     const matches = Array.from(gruposMap.values());
 
-    // Resolver concurrentemente streams de streamxhd para obtener enlace directo HLS (.m3u8)
+    // Convertir canales streamtp99a.sbs / stream85x.sbs al proxy HLS directo (/api/sports/streamtp/<slug>.m3u8)
+    // para evitar block.html y popups en TODOS los partidos en vivo (PC, Celular y TV).
     const streamxhdChannels: TudeporteChannel[] = [];
     for (const match of matches) {
       for (const ch of match.channels) {
+        const lowerLink = ch.link.toLowerCase();
+        if (lowerLink.includes('streamtp') || lowerLink.includes('stream85x.sbs')) {
+          try {
+            const parsed = new URL(ch.link);
+            const slug = parsed.searchParams.get('stream')?.trim();
+            if (slug && /^[a-z0-9_-]{1,40}$/i.test(slug)) {
+              ch.link = `/api/sports/streamtp/${encodeURIComponent(slug)}.m3u8`;
+              ch.server = 'HLS Directo';
+              continue;
+            }
+          } catch (_) {}
+        }
         if (
           ch.server.toLowerCase().includes('streamxhd') ||
-          ch.link.toLowerCase().includes('streamxhd.click')
+          lowerLink.includes('streamxhd.click') ||
+          lowerLink.includes('streamxhd1.com')
         ) {
           streamxhdChannels.push(ch);
         }
