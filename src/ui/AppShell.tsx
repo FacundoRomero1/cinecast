@@ -38,6 +38,7 @@ export interface AppShellProps {
   onSelectLocalPlay?: (() => void) | undefined;
   onSelectCastPlay?: (() => void) | undefined;
   onOpenGuestQr?: (() => void) | undefined;
+  deviceRole?: string | undefined;
 }
 
 interface NavItemConfig {
@@ -78,6 +79,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onSelectLocalPlay,
   onSelectCastPlay,
   onOpenGuestQr,
+  deviceRole,
 }) => {
   useScrollRestoration();
   useViewportPin();
@@ -91,7 +93,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [activateTvOpen, setActivateTvOpen] = useState(false);
 
   const sidebarItems = DESKTOP_MAIN_ITEMS;
-  const isActivelyCasting = hasConnectedScreen && !preferLocalPlay;
+  const isActivelyCasting = hasConnectedScreen && !preferLocalPlay && deviceRole !== 'hybrid';
 
   const handleTabClick = (item: NavItemConfig, e: React.MouseEvent) => {
     const curPath = location.pathname;
@@ -212,7 +214,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             </button>
           )}
 
-          {!isTv && isAdmin && onOpenControl && (
+          {!isTv && isAdmin && onOpenControl && deviceRole !== 'screen' && (
             <button
               type="button"
               onClick={onOpenControl}

@@ -183,8 +183,8 @@ export async function getCachedCatalog(): Promise<Movie[] | null> {
 export async function setCachedCatalog(movies: Movie[]): Promise<void> {
   if (typeof window === 'undefined' || !Array.isArray(movies) || movies.length === 0) return;
   try {
-    // Almacena únicamente los primeros 12.000 títulos para no saturar memoria
-    const lean = movies.slice(0, 12000).map(compactMovie);
+    // Almacena hasta 20.000 títulos para incluir el catálogo extendido sin saturar memoria
+    const lean = movies.slice(0, 20000).map(compactMovie);
     await set(IDB_CATALOG_KEY, {
       version: CATALOG_VERSION,
       timestamp: Date.now(),

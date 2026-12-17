@@ -4,6 +4,7 @@ import { DeviceType } from '../types';
 import {
   BackendConnectionState,
   isAndroidTvDevice,
+  isMobilePhoneDevice,
   probeAndSelectBackend,
   setCloudServerUrl,
   setLanServerUrl,
@@ -16,12 +17,14 @@ interface BackendServerSettingsProps {
   setDeviceRole: React.Dispatch<React.SetStateAction<DeviceType>>;
   /** Mostrar las direcciones de servidor (LAN / Nube). Solo para el administrador. */
   showServerConfig?: boolean;
+  onSelectPlayTarget?: (target: 'local' | 'pc') => void;
 }
 
 export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
   deviceRole,
   setDeviceRole,
   showServerConfig = true,
+  onSelectPlayTarget,
 }) => {
   const [backend, setBackend] = useState<BackendConnectionState>(() => ({
     mode: 'same-origin',
@@ -49,14 +52,22 @@ export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
   const handleSelectRole = (nextRole: DeviceType) => {
     setDeviceRole(nextRole);
     deviceSync.setDeviceRole(nextRole);
+    if (nextRole === 'hybrid' || nextRole === 'remote') {
+      const target: 'local' | 'pc' = nextRole === 'hybrid' ? 'local' : 'pc';
+      try {
+        localStorage.setItem('cinecast_mobile_play_target', target);
+        window.dispatchEvent(new CustomEvent('cinecast:play-target-changed', { detail: target }));
+      } catch (_) {}
+      onSelectPlayTarget?.(target);
+    }
     setStatusMsg({
       ok: true,
       text:
         nextRole === 'hybrid'
-          ? 'Modo Independiente + Control activo: podés ver acá o enviar a tu PC/TV.'
+          ? 'Modo Ver activo: reproducís directo en este dispositivo.'
           : nextRole === 'remote'
-            ? 'Modo Control Remoto activo: lo que elijas se envía a la pantalla conectada.'
-            : 'Modo Pantalla TV activo: este dispositivo recibe reproducción del celular.',
+            ? 'Modo Control Remoto activo: lo que elijas se envía a tu PC o TV.'
+            : 'Modo Pantalla TV / PC activo: este dispositivo recibe reproducción del celular.',
     });
   };
 
@@ -97,6 +108,7 @@ export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
           : { label: 'Sin servidor', color: 'text-amber-400 bg-amber-950/60 border-amber-800/80' };
 
   const isTv = isAndroidTvDevice();
+  const isMobilePhone = isMobilePhoneDevice();
   const isElectron = typeof window !== 'undefined' && Boolean((window as any).electronAPI?.isElectron);
   const isDedicatedScreen = isTv || isElectron;
 
@@ -134,7 +146,7 @@ export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
 
       {/* Selector de modo: solo visible en celular/web (en PC/TV siempre es pantalla principal) */}
       {!isDedicatedScreen && (
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+      <div className={`grid grid-cols-1 ${isMobilePhone ? 'sm:grid-cols-2' : 'sm:grid-cols-3'} gap-2`}>
         <button
           type="button"
           onClick={() => handleSelectRole('hybrid')}
@@ -146,10 +158,10 @@ export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
         >
           <div className="flex items-center gap-2 text-xs font-extrabold">
             <Smartphone className="w-4 h-4 text-emerald-400" />
-            <span>Ver acá + Control</span>
+            <span>Ver</span>
           </div>
           <p className="text-[11px] text-zinc-400 mt-1">
-            Reproductor independiente en el celular y control opcional.
+            Reproducí directo en este dispositivo.
           </p>
         </button>
 
@@ -167,27 +179,29 @@ export const BackendServerSettings: React.FC<BackendServerSettingsProps> = ({
             <span>Control Remoto</span>
           </div>
           <p className="text-[11px] text-zinc-400 mt-1">
-            Envía películas, series, anime y deportes a tu PC o TV.
+            Usá este dispositivo como control remoto de tu PC o TV.
           </p>
         </button>
 
-        <button
-          type="button"
-          onClick={() => handleSelectRole('screen')}
-          className={`p-3 rounded-xl border text-left transition ${
-            deviceRole === 'screen'
-              ? 'bg-sky-600/20 border-sky-500 text-white'
-              : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700'
-          }`}
-        >
-          <div className="flex items-center gap-2 text-xs font-extrabold">
-            <Tv className="w-4 h-4 text-sky-400" />
-            <span>Pantalla TV / PC</span>
-          </div>
-          <p className="text-[11px] text-zinc-400 mt-1">
-            Reproduce en pantalla grande y recibe comandos del celular.
-          </p>
-        </button>
+        {!isMobilePhone && (
+          <button
+            type="button"
+            onClick={() => handleSelectRole('screen')}
+            className={`p-3 rounded-xl border text-left transition ${
+              deviceRole === 'screen'
+                ? 'bg-sky-600/20 border-sky-500 text-white'
+                : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700'
+            }`}
+          >
+            <div className="flex items-center gap-2 text-xs font-extrabold">
+              <Tv className="w-4 h-4 text-sky-400" />
+              <span>Pantalla TV / PC</span>
+            </div>
+            <p className="text-[11px] text-zinc-400 mt-1">
+              Reproduce en pantalla grande y recibe comandos del celular.
+            </p>
+          </button>
+        )}
       </div>
       )}
 

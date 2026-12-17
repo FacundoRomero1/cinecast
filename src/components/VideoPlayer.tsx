@@ -361,6 +361,9 @@ function isSubServerMatch(s?: StreamServer | null): boolean {
 function normalizeServerUrl(rawUrl: string): string {
   try {
     const u = new URL(rawUrl);
+    if (u.hostname.includes('moviemaster.lat') || /[?&](embed|h|id|v|url)=/i.test(u.search)) {
+      return u.href;
+    }
     return `${u.origin}${u.pathname}`;
   } catch {
     return rawUrl.split('?')[0];
@@ -532,6 +535,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onBeforeAutoAdvance, onOpenDetail, isDetailOpen = false,
 }) => {
   const autoAdvancedChapterGuardRef = useRef<string | null>(null);
+  const embedAutoAdvanceEpisodeKeyRef = useRef<string | null>(null);
   const tryAutoAdvanceEpisodeRef = useRef<(() => void) | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1463,9 +1467,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const preferredNameForResolve = persistedIsMm ? undefined : persisted?.name;
       console.log(`[VideoPlayer] Solicitando /api/resolve/play para "${currentTitle}" (tmdbId=${tmdbIdToUse}, tipo=${resolveType}, lang=latino, preferredId=${preferredIdForResolve})...`);
 
-      // En películas/series (no anime), consultar en segundo plano el extractor limpio de FuegoCine
-      // (devuelve únicamente reproductores internos limpios, nunca la página web completa).
-      if (!isAnimeContent && tmdbIdToUse > 0) {
+      // En películas/series (no anime), alt-servers ya consulta PoseidonHD2 + Embed69 + FuegoCine en paralelo.
+      // Solo llamamos /api/fuegocine/servers aquí como respaldo si alt-servers aún no corrió.
+      if (!isAnimeContent && tmdbIdToUse > 0 && !altServersTriggered) {
         const fcQs = new URLSearchParams({
           tmdbId: String(tmdbIdToUse),
           title: media.title || '',
@@ -1838,6 +1842,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     // Si solo hay subtitulado/EN, se avisa claro y NO se finge Latino.
     const handleMmUnavailable = (reason: string) => {
       mmMintFailed = true;
+      const spanishAlt =
+        altServersResolvedList.find((s) => /latino/i.test(String(s.language || ''))) ||
+        altServersResolvedList.find((s) => /castellano/i.test(String(s.language || '')));
+      if (spanishAlt?.url) {
+        console.log(`[MM] sin acuñado (${reason}) -> usando servidor alternativo "${spanishAlt.name}"`);
+        setNoSpanishAudio(false);
+        setResolvedServers((prev) =>
+          serversEpochRef.current !== epoch ? prev : mergePreservingMovieMaster(altServersResolvedList, prev || [])
+        );
+        setSelectedServerName(spanishAlt.name);
+        setIsResolving(false);
+        setIsPlaying(true);
+        setForceShowServerSelector(false);
+        return;
+      }
       const qs = `tmdb=${tmdbIdToUse}&type=${directType}&season=${selectedSeason}&episode=${selectedEpisode}`;
       fetch(`/api/mm/servers?${qs}`, { signal: abortController.signal })
         .then((r) => (r.ok ? r.json() : null))
@@ -1903,7 +1922,56 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         });
     };
 
+    let altServersTriggered = false;
+    let altServersResolvedList: StreamServer[] = [];
+    let mmMintedPlayableUrl = false;
+
     const loadMovieMasterDirect = () => {
+      // Disparamos en paralelo el agregador multi-fuente (PoseidonHD2 + Embed69 + FuegoCine)
+      // para tener siempre espejos alternativos listos y no depender de MovieMaster solo.
+      if (!isAnimeContent && tmdbIdToUse > 0 && !altServersTriggered) {
+        altServersTriggered = true;
+        const altQs = new URLSearchParams({
+          tmdbId: String(tmdbIdToUse),
+          title: media.title || '',
+          type: directType,
+          season: String(selectedSeason),
+          episode: String(selectedEpisode),
+        });
+        const mediaImdbId = (media as any).imdbId || (media as any).imdb_id;
+        if (mediaImdbId) altQs.set('imdbId', String(mediaImdbId));
+        fetch(`/api/media/alt-servers?${altQs.toString()}`, { signal: abortController.signal })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((altData) => {
+            if (!isMounted || serversEpochRef.current !== epoch) return;
+            const incoming: StreamServer[] = Array.isArray(altData?.servers) ? altData.servers : [];
+            if (incoming.length === 0) return;
+            altServersResolvedList = incoming;
+            const hasSpanishAlt = incoming.some((s) => /latino|castellano/i.test(String(s.language || '')));
+            if (hasSpanishAlt) setNoSpanishAudio(false);
+
+            setResolvedServers((prev) => {
+              if (serversEpochRef.current !== epoch) return prev;
+              return mergePreservingMovieMaster(incoming, prev || []);
+            });
+
+            if (mmMintFailed && !mmMintedPlayableUrl) {
+              const preferredAlt =
+                incoming.find((s) => /latino/i.test(String(s.language || ''))) ||
+                incoming.find((s) => /castellano/i.test(String(s.language || ''))) ||
+                incoming[0];
+              if (preferredAlt?.url) {
+                console.log(`[AltServers] MovieMaster no disponible -> reproduciendo "${preferredAlt.name}"`);
+                setSelectedServerName(preferredAlt.name);
+                setIsResolving(false);
+                setIsPlaying(true);
+                setForceShowServerSelector(false);
+              }
+            }
+          })
+          .catch(() => { });
+      }
+
       const mmDeadlineController = new AbortController();
       let deadlineExpired = false;
       const deadlineTimer = setTimeout(() => {
@@ -2019,6 +2087,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               } as any);
             }
 
+            mmMintedPlayableUrl = true;
             const mintedSrv = mmServers.find((s) => Boolean(s.url)) || mmServers[0];
             const traditionalFallbacks = generateServersForMedia({
               tmdbId: tmdbIdToUse,
@@ -2028,7 +2097,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               episode: selectedEpisode,
             }).filter((s) => s.id !== 'direct-hls' && (s as any).providerId !== 'moviemaster');
 
-            const ranked = applyProviderRanking([...mmServers, ...traditionalFallbacks]);
+            const ranked = applyProviderRanking([...mmServers, ...altServersResolvedList, ...traditionalFallbacks]);
             if (mmData.lang === 'subtitulado') {
               setAllowSubtitled(true);
               setNoSpanishAudio(false);
@@ -2767,7 +2836,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
     window.addEventListener('click', handleCaptureClick, true);
     const onEmbedMessage = (ev: MessageEvent) => {
-      if (ev?.data?.type !== 'cinecast-embed-dead') return;
+      const msgType = ev?.data?.type;
+      if (msgType === 'cinecast-embed-ended') {
+        const isMarathonOn = Boolean(
+          marathonMode ||
+          playbackSettings.autoPlayNext ||
+          (typeof window !== 'undefined' && localStorage.getItem('cinecast_marathon_mode') === 'true')
+        );
+        const epGuard = `${mediaRef.current?.id || ''}:${selectedSeasonRef.current}:${selectedEpisodeRef.current}`;
+        if (isMarathonOn && isEpisodic && embedAutoAdvanceEpisodeKeyRef.current !== epGuard) {
+          embedAutoAdvanceEpisodeKeyRef.current = epGuard;
+          console.log(`[VideoPlayer] [Embed Marathon] Fin detectado en iframe (${ev.data.host || 'embed'}) -> avanzando`);
+          tryAutoAdvanceEpisodeRef.current?.();
+        }
+        return;
+      }
+      if (msgType !== 'cinecast-embed-dead') return;
       const curUrl = activeServerRef.current?.url || '';
       if (!curUrl || deadEmbedUrlHandledRef.current === curUrl) return;
       if (activeServerRef.current?.type !== 'iframe' && !curUrl.includes('embed')) return;
@@ -2780,7 +2864,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         serverName: activeServerRef.current?.name,
         serverUrl: curUrl,
       });
-      triggerSignalToastRef.current('Servidor no disponible, probando alternativa...');
+      const srvName = activeServerRef.current?.name || 'este servidor';
+      triggerSignalToastRef.current(`Contenido caído en ${srvName}, saltando a otro servidor...`);
       advanceToNextServerRef.current(`embed caído/bloqueado (${ev.data.host || 'iframe'})`);
     };
     window.addEventListener('message', onEmbedMessage);
@@ -4784,16 +4869,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             console.log('[DUR] capítulo corto', Math.round(realState.duration), media.id);
           }
         }
-        if (realState.duration > minRealDuration && realState.currentTime > 0) {
+        if (realState.duration > minRealDuration && ((realState as any).ended || realState.currentTime > 0)) {
           const timeToEnd = realState.duration - realState.currentTime;
           const isNearEnd = timeToEnd <= 2.5 || (realState.currentTime >= realState.duration - 1);
-          if (isNearEnd && isPlaying) {
+          const reachedEnd = Boolean((realState as any).ended) || (isNearEnd && isPlaying);
+          if (reachedEnd) {
             const isMarathonOn = Boolean(
               marathonMode ||
               playbackSettings.autoPlayNext ||
               (typeof window !== 'undefined' && localStorage.getItem('cinecast_marathon_mode') === 'true')
             );
-            if (isMarathonOn && isEpisodic) {
+            const epGuard = `${media?.id || ''}:${selectedSeason}:${selectedEpisode}`;
+            if (isMarathonOn && isEpisodic && embedAutoAdvanceEpisodeKeyRef.current !== epGuard) {
+              embedAutoAdvanceEpisodeKeyRef.current = epGuard;
+              console.log(`[VideoPlayer] [Electron Embed Marathon] Fin de episodio (${Math.round(realState.currentTime)}/${Math.round(realState.duration)}s) -> avanzando`);
               tryAutoAdvanceEpisodeRef.current?.();
             }
           }
@@ -4847,7 +4936,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
     }, 1000);
     return () => clearInterval(interval);
-  }, [isIframeMode, isPlaying, media, episode, selectedSeason, selectedEpisode, broadcastImmediate, duration]);
+  }, [isIframeMode, isPlaying, media, episode, selectedSeason, selectedEpisode, broadcastImmediate, duration, marathonMode, playbackSettings.autoPlayNext, isEpisodic]);
 
   // Único responsable de reanudar en modo embebido (ResumeController)
   useEffect(() => {
@@ -4912,7 +5001,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setSeekUnsupported(false);
     setResumeState(null);
     normalAdvanceStreakRef.current = 0;
-  }, [selectedSeason, selectedEpisode, media?.id]);
+    embedAutoAdvanceEpisodeKeyRef.current = null;
+    deadEmbedUrlHandledRef.current = '';
+  }, [selectedSeason, selectedEpisode, media?.id, activeServer?.name]);
 
   useEffect(() => {
     latestProgressMetaRef.current = {

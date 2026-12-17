@@ -15,6 +15,8 @@ import java.net.URI;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -237,6 +239,37 @@ public class CineCastPlayerPlugin extends Plugin {
         }
     }
 
+    private static boolean probeMmPlaylist(String playlistUrl) {
+        if (playlistUrl == null || playlistUrl.isEmpty()) return false;
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(playlistUrl).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(4000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", MM_UA);
+            conn.setRequestProperty("Referer", MM_ORIGIN + "/");
+            conn.setRequestProperty("Origin", MM_ORIGIN);
+            conn.setRequestProperty("Accept", "application/vnd.apple.mpegurl, application/x-mpegURL, */*");
+            int status = conn.getResponseCode();
+            if (status != 200) return false;
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                char[] buf = new char[256];
+                int n = reader.read(buf);
+                if (n <= 0) return false;
+                String head = new String(buf, 0, n).trim();
+                return head.startsWith("#EXTM3U");
+            }
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
     @PluginMethod
     public void resolveMovieMaster(PluginCall call) {
         final Integer tmdbObj = call.getInt("tmdb");
@@ -286,7 +319,7 @@ public class CineCastPlayerPlugin extends Plugin {
 
                 JSONObject json = new JSONObject(resp.body);
                 JSONArray rawServers = json.optJSONArray("servers");
-                JSArray outServers = new JSArray();
+                List<JSObject> parsedList = new ArrayList<>();
                 if (rawServers != null) {
                     for (int i = 0; i < rawServers.length(); i++) {
                         JSONObject item = rawServers.optJSONObject(i);
@@ -301,8 +334,32 @@ public class CineCastPlayerPlugin extends Plugin {
                         srv.put("rawLang", rawLang);
                         srv.put("site", item.optString("site", ""));
                         srv.put("video", videoUrl);
-                        outServers.put(srv);
+                        parsedList.add(srv);
                     }
+                }
+                List<JSObject> verifiedLat = new ArrayList<>();
+                List<JSObject> others = new ArrayList<>();
+                List<JSObject> deadLat = new ArrayList<>();
+                int probedLatCount = 0;
+                for (JSObject srv : parsedList) {
+                    String langVal = srv.optString("lang", "");
+                    if ("latino".equals(langVal) && probedLatCount < 3) {
+                        probedLatCount++;
+                        if (probeMmPlaylist(srv.optString("video", ""))) {
+                            srv.put("verifiedLive", true);
+                            verifiedLat.add(srv);
+                        } else {
+                            deadLat.add(srv);
+                        }
+                    } else {
+                        others.add(srv);
+                    }
+                }
+                JSArray outServers = new JSArray();
+                for (JSObject srv : verifiedLat) outServers.put(srv);
+                for (JSObject srv : others) outServers.put(srv);
+                if (verifiedLat.isEmpty() && others.isEmpty()) {
+                    for (JSObject srv : deadLat) outServers.put(srv);
                 }
                 ret.put("ok", true);
                 ret.put("servers", outServers);

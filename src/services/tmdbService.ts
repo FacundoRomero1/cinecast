@@ -138,7 +138,7 @@ export const tmdbService = {
     }
     try {
       // 1. Probar endpoint /api/catalog del servidor Express (una sola fuente de verdad para PC y móvil)
-      const res = await fetch('/api/catalog?limit=12000');
+      const res = await fetch('/api/catalog?limit=20000');
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.items) && data.items.length > 0) {

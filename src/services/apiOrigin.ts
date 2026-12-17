@@ -358,8 +358,12 @@ export function installApiFetchInterceptor(): void {
     if (!base) return originalFetch(relPath, init);
     try {
       return await originalFetch(`${base}${relPath}`, init);
-    } catch (err) {
-      // Si falló LAN (PC apagada o fuera de casa) y hay servidor en la nube, conmutar automáticamente y reintentar
+    } catch (err: any) {
+      // Si fue un abort explícito o la PC en LAN sigue viva, no cambiar el transporte WS a Nube
+      if (err?.name === 'AbortError') throw err;
+      const lanStillAlive = await probeServer(base, 1500);
+      if (lanStillAlive) throw err;
+      // Si realmente cayó LAN (PC apagada o fuera de casa) y hay servidor en la nube, conmutar y reintentar
       if (cloud && base !== cloud) {
         currentState = {
           ...currentState,

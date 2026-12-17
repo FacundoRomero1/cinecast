@@ -273,6 +273,13 @@ const AD_HOSTS = [
   'shein.com',
   'wps.com',
   'quickcore.fun',
+  'franecki.net',
+  'franeski.net',
+  'latgw.fun',
+  'adskeeper.com',
+  'pushnotifications.click',
+  'clickadilla.com',
+  'popcdn.net',
   'sapphirebet.com',
   'sapphirebet.org',
   'sapphirebet.net',
@@ -534,16 +541,42 @@ const GAMBLING_SHIELD = `(function(){
     } catch(_){ return false; }
   }
 
-  var DEAD_RE = /unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted/i;
+  var DEAD_RE = /unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted|contenido no disponible|no est[a\u00e1] disponible|a[u\u00fa]n no est[a\u00e1] disponible|ninguna opci[o\u00f3]n responde|a[u\u00fa]n no hay opciones|video no encontrado|archivo eliminado|archivo no encontrado|404 not found|file not found|media could not be loaded|error loading media|cannot load m3u8|source not found|this file does not exist|temporarily unavailable|video unavailable|el video ha sido eliminado|no se pudo reproducir/i;
+
+  function bindEndMonitor(v) {
+    try {
+      if (!v || v.__cineEndHook) return;
+      v.__cineEndHook = true;
+      var notifyEnd = function() {
+        if (window.__cineEndedSent) return;
+        if (!(v.duration > 60)) return;
+        window.__cineEndedSent = true;
+        try { window.top.postMessage({ type: 'cinecast-embed-ended', host: location.hostname || '', url: location.href, currentTime: v.currentTime || 0, duration: v.duration || 0 }, '*'); } catch(_){}
+      };
+      v.addEventListener('ended', notifyEnd);
+      v.addEventListener('timeupdate', function() {
+        try { if (v.duration > 60 && v.currentTime > 0 && (v.duration - v.currentTime) <= 1.5) notifyEnd(); } catch(_){}
+      });
+    } catch(_){}
+  }
 
   function sweep(){
     try {
       var h = location.hostname || '';
       if (!h || h === 'localhost' || h === '127.0.0.1') return;
       var vw = window.innerWidth, vh = window.innerHeight;
-      var hasVideo = Boolean(document.querySelector('video'));
+      var vids = Array.from(document.querySelectorAll('video'));
+      vids.forEach(bindEndMonitor);
+      var hasVideo = vids.some(function(v){ return v.readyState >= 2 || v.currentTime > 0.5 || v.videoWidth > 0; });
+      for (var vi = 0; vi < vids.length; vi++) {
+        var vv = vids[vi];
+        if (vv.duration > 60 && (vv.ended || (vv.currentTime > 0 && (vv.duration - vv.currentTime) <= 1.5)) && !window.__cineEndedSent) {
+          window.__cineEndedSent = true;
+          try { window.top.postMessage({ type: 'cinecast-embed-ended', host: h, url: location.href, currentTime: vv.currentTime || 0, duration: vv.duration || 0 }, '*'); } catch(_){}
+        }
+      }
       if (!hasVideo && !window.__cineDeadSent) {
-        var btxt = (document.body ? document.body.innerText : '').slice(0, 600);
+        var btxt = (document.body ? document.body.innerText : '').slice(0, 800);
         if (btxt && DEAD_RE.test(btxt)) {
           window.__cineDeadSent = true;
           try { window.top.postMessage({ type: 'cinecast-embed-dead', host: h, reason: 'embed-error-page' }, '*'); } catch(_){}
@@ -2664,7 +2697,15 @@ ipcMain.handle('get-embed-status', async () => {
           lower.includes('not available yet') ||
           lower.includes('404 not found') ||
           lower.includes('error 404') ||
-          lower.includes('404 error')
+          lower.includes('404 error') ||
+          lower.includes('unable to load player') ||
+          lower.includes('access blocked on this domain') ||
+          lower.includes('system is under maintenance') ||
+          lower.includes('file is no longer available') ||
+          lower.includes('video unavailable') ||
+          lower.includes('media could not be loaded') ||
+          lower.includes('error loading media') ||
+          lower.includes('el video ha sido eliminado')
         ) {
           contentUnavailable = true;
         }

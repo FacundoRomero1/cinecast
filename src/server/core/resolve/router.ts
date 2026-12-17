@@ -7,7 +7,9 @@ import {
   resolveAnimeServers,
 } from '../anime/orchestrator.js';
 import { getServers as getLatanimeServers } from '../anime/latanime.js';
+import { resolveEmbed69 } from '../extractors/embed69.js';
 import { getFuegoCineMapping, resolveFuegoCine } from '../extractors/fuegocine.js';
+import { resolvePoseidonHd } from '../extractors/poseidonhd.js';
 import { getVidLinkProVideo } from '../extractors/vidlink.js';
 import { getTmdbKey, TMDB_URL } from '../tmdb.js';
 import { broadcastWsEvent } from '../ws.js';
@@ -746,6 +748,91 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
   router.get('/report-anime-success', handleAnimeSuccess);
   router.post('/anime/report-success', handleAnimeSuccess);
   router.get('/anime/report-success', handleAnimeSuccess);
+
+  // GET /api/media/alt-servers?tmdbId=...&imdbId=...&title=...&type=movie|tv&season=1&episode=1&includeSub=0
+  // Agregador paralelo multi-proveedor (PoseidonHD2 + Embed69 + FuegoCine) para películas y series en Latino/Castellano.
+  router.get('/media/alt-servers', async (req: Request, res: Response) => {
+    const tmdbId = String(req.query.tmdbId || req.query.id || '').trim();
+    const imdbId = String(req.query.imdbId || '').trim();
+    const title = String(req.query.title || '').trim();
+    const rawType = String(req.query.type || 'movie').trim().toLowerCase();
+    const mediaType: 'movie' | 'tv' = rawType === 'tv' || rawType === 'series' ? 'tv' : 'movie';
+    const season = Math.max(1, Number(req.query.season) || 1);
+    const episode = Math.max(1, Number(req.query.episode) || 1);
+    const includeSub = String(req.query.includeSub || '').toLowerCase() === '1' || String(req.query.includeSub || '').toLowerCase() === 'true';
+
+    if (!tmdbId && !imdbId && !title) {
+      res.status(400).json({ success: false, error: 'tmdbId, imdbId o title requerido', servers: [] });
+      return;
+    }
+
+    const withDeadline = <T,>(promise: Promise<T>, fallback: T, ms = 6500): Promise<T> =>
+      Promise.race([
+        promise.catch(() => fallback),
+        new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+      ]);
+
+    const fetchFuegoCineBranch = async () => {
+      try {
+        const mapping = await getFuegoCineMapping(tmdbId, title, mediaType);
+        if (!mapping) return [];
+        const extracted = await resolveFuegoCine(
+          mapping.slug,
+          mapping.id,
+          mapping.type === 'movie' ? 'movie' : 'tv',
+          season,
+          episode
+        );
+        return extracted.map((s, idx) => ({
+          id: `fc-${tmdbId || mapping.id}-${season}-${episode}-${idx + 1}`,
+          providerId: 'fuegocine-extracted',
+          name: s.name.replace(/^FuegoCine\s*/i, 'FuegoCine · '),
+          url: s.url,
+          type: 'iframe' as const,
+          playable: 'iframe' as const,
+          language: s.language || 'Latino',
+          audioLangs: s.language?.toLowerCase().includes('latino') ? ['latino'] : s.audioLangs,
+          validated: true,
+        }));
+      } catch {
+        return [];
+      }
+    };
+
+    try {
+      const [poseidonList, embed69List, fuegoList] = await Promise.all([
+        withDeadline(resolvePoseidonHd(tmdbId, mediaType, season, episode), [], 6500),
+        withDeadline(resolveEmbed69(tmdbId, mediaType, season, episode, imdbId || undefined), [], 6500),
+        withDeadline(fetchFuegoCineBranch(), [], 6500),
+      ]);
+
+      const combined = [...poseidonList, ...embed69List, ...fuegoList];
+      const langRank = (lang: string) => {
+        const l = String(lang || '').toLowerCase();
+        if (l.includes('latino')) return 0;
+        if (l.includes('castellano')) return 1;
+        return 2;
+      };
+
+      const seenUrls = new Set<string>();
+      const deduped = combined
+        .filter((srv) => {
+          if (!srv?.url || seenUrls.has(srv.url)) return false;
+          if (!includeSub && langRank(srv.language) === 2) return false;
+          seenUrls.add(srv.url);
+          return true;
+        })
+        .sort((a, b) => langRank(a.language) - langRank(b.language));
+
+      res.json({
+        success: true,
+        servers: deduped,
+      });
+    } catch (err: any) {
+      console.warn('[media/alt-servers] Error resolviendo servidores:', err?.message);
+      res.json({ success: false, servers: [] });
+    }
+  });
 
   // GET /api/fuegocine/servers?tmdbId=...&title=...&type=movie|tv&season=1&episode=1
   // Extrae únicamente reproductores embebidos limpios (abyssplayer/unlimplay/videro), nunca la web de fuegocine.com.

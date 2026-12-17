@@ -67,7 +67,9 @@ public class MainActivity extends BridgeActivity {
         "trafficfactory", "ero-advertising", "plugrush", "exdynsrv.com",
         "betteradsystem", "notifpush", "puhtml.com", "profitablecpmrate",
         "effectivegatecpm", "pemsrv.com", "liveadexchanger", "creative.aprtn",
-        "cloudfront.net/ad", "jsdelivr.net/gh/aclib", "disable-devtool"
+        "cloudfront.net/ad", "jsdelivr.net/gh/aclib", "disable-devtool",
+        "franecki.net", "franeski.net", "latgw.fun", "adskeeper",
+        "pushnotifications", "clickadilla", "popcdn"
     );
 
     private static final String EMBED_AD_SHIELD_JS =
@@ -100,14 +102,24 @@ public class MainActivity extends BridgeActivity {
         "var btn=document.getElementById('go')||Array.from(document.querySelectorAll('button,[role=button]')).find(function(b){var t=(b.innerText||'').trim().toLowerCase();return (t==='reproducir'||t.startsWith('reproducir'))&&!b.disabled&&b.offsetParent!==null;});" +
         "if(btn){window.__cineMmClicked=true;try{btn.click();}catch(_){}}" +
         "}" +
-        "var DEAD_RE=/unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted/i;" +
-        "var DEAD_RE_WAIT=null;" +
+        "var DEAD_RE=/unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted|contenido no disponible|no est[a\\u00e1] disponible|a[u\\u00fa]n no est[a\\u00e1] disponible|ninguna opci[o\\u00f3]n responde|a[u\\u00fa]n no hay opciones|video no encontrado|archivo eliminado|archivo no encontrado|404 not found|file not found|media could not be loaded|error loading media|cannot load m3u8|source not found|this file does not exist|temporarily unavailable|video unavailable|el video ha sido eliminado|no se pudo reproducir/i;" +
+        "function bindEndMonitor(v){" +
+        "try{if(!v||v.__cineEndHook)return;v.__cineEndHook=true;" +
+        "var notifyEnd=function(){if(window.__cineEndedSent)return;if(!(v.duration>60))return;window.__cineEndedSent=true;try{window.top.postMessage({type:'cinecast-embed-ended',host:h,url:location.href,currentTime:v.currentTime||0,duration:v.duration||0},'*');}catch(_){}};" +
+        "v.addEventListener('ended',notifyEnd);" +
+        "v.addEventListener('timeupdate',function(){try{if(v.duration>60&&v.currentTime>0&&(v.duration-v.currentTime)<=1.5)notifyEnd();}catch(_){}});" +
+        "}catch(_){}" +
+        "}" +
         "function sweep(){" +
         "try{" +
         "tryAutoPlayMM();" +
-        "var vw=window.innerWidth,vh=window.innerHeight,hasVid=Boolean(document.querySelector('video'));" +
+        "var vids=Array.from(document.querySelectorAll('video'));" +
+        "vids.forEach(bindEndMonitor);" +
+        "var vw=window.innerWidth,vh=window.innerHeight;" +
+        "var hasVid=vids.some(function(v){return v.readyState>=2||v.currentTime>0.5||v.videoWidth>0;});" +
+        "for(var vi=0;vi<vids.length;vi++){var vv=vids[vi];if(vv.duration>60&&(vv.ended||(vv.currentTime>0&&(vv.duration-vv.currentTime)<=1.5))&&!window.__cineEndedSent){window.__cineEndedSent=true;try{window.top.postMessage({type:'cinecast-embed-ended',host:h,url:location.href,currentTime:vv.currentTime||0,duration:vv.duration||0},'*');}catch(_){}}}" +
         "if(!hasVid&&!window.__cineDeadSent){" +
-        "var bodyTxt=(document.body?document.body.innerText:'').slice(0,600);" +
+        "var bodyTxt=(document.body?document.body.innerText:'').slice(0,800);" +
         "if(bodyTxt&&DEAD_RE.test(bodyTxt)){window.__cineDeadSent=true;try{window.top.postMessage({type:'cinecast-embed-dead',host:h,reason:'embed-error-page'},'*');}catch(_){}}" +
         "}" +
         "var nodes=document.querySelectorAll('div,section,aside,iframe,a,button');" +
@@ -303,6 +315,13 @@ public class MainActivity extends BridgeActivity {
                             && (lower.contains("/video") || lower.contains("/s/") || lower.contains(".m3u8") || lower.contains(".ts"));
                         if ((lower.startsWith("http://") || lower.startsWith("https://"))
                                 && (isUqloadStream || isZillaStream || isVidcacheStream || isMovieMasterStream)) {
+                            if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
+                                Map<String, String> optHeaders = new HashMap<>();
+                                optHeaders.put("Access-Control-Allow-Origin", "*");
+                                optHeaders.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+                                optHeaders.put("Access-Control-Allow-Headers", "*");
+                                return new WebResourceResponse("text/plain", "utf-8", 204, "No Content", optHeaders, new ByteArrayInputStream(new byte[0]));
+                            }
                             try {
                                 HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
                                 conn.setInstanceFollowRedirects(true);
@@ -355,8 +374,20 @@ public class MainActivity extends BridgeActivity {
                                     InputStream is = conn.getInputStream();
                                     String reason = code == 206 ? "Partial Content" : "OK";
                                     return new WebResourceResponse(mime, "utf-8", code, reason, respHeaders, is);
+                                } else if (isMovieMasterStream) {
+                                    Map<String, String> errHeaders = new HashMap<>();
+                                    errHeaders.put("Access-Control-Allow-Origin", "*");
+                                    errHeaders.put("Access-Control-Allow-Headers", "*");
+                                    conn.disconnect();
+                                    return new WebResourceResponse("text/plain", "utf-8", code >= 400 ? code : 502, "Upstream Error", errHeaders, new ByteArrayInputStream(new byte[0]));
                                 }
                             } catch (Exception ignored) {
+                                if (isMovieMasterStream) {
+                                    Map<String, String> errHeaders = new HashMap<>();
+                                    errHeaders.put("Access-Control-Allow-Origin", "*");
+                                    errHeaders.put("Access-Control-Allow-Headers", "*");
+                                    return new WebResourceResponse("text/plain", "utf-8", 502, "Upstream Error", errHeaders, new ByteArrayInputStream(new byte[0]));
+                                }
                             }
                         }
                     }

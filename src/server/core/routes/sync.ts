@@ -133,14 +133,21 @@ export function createSyncRouter(): Router {
       }
     }
     const room = getOrCreateRoom(roomId);
-    const client: ConnectedClient = {
-      ws: existing?.ws,
-      roomId,
-      deviceId,
-      deviceName: deviceName || existing?.deviceName || 'Dispositivo',
-      deviceType: deviceType || existing?.deviceType || 'hybrid',
-      lastSeen: now,
-    };
+    const client: ConnectedClient = existing
+      ? Object.assign(existing, {
+          roomId,
+          deviceName: deviceName || existing.deviceName || 'Dispositivo',
+          deviceType: deviceType || existing.deviceType || 'hybrid',
+          lastSeen: now,
+        })
+      : {
+          ws: undefined,
+          roomId,
+          deviceId,
+          deviceName: deviceName || 'Dispositivo',
+          deviceType: deviceType || 'hybrid',
+          lastSeen: now,
+        };
     room.set(deviceId, client);
     globalDevices.set(deviceId, client);
     debugSyncLog('http_join', {

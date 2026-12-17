@@ -211,9 +211,25 @@ export class DeviceSyncService {
               }
             }
           } catch (_) {}
+          if (
+            this.ws &&
+            (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) &&
+            this.roomId === lanRoom &&
+            this.ws.url === targetWs
+          ) {
+            return;
+          }
           this.connect(lanRoom);
         })();
-      } else if (this.ws && this.ws.url !== targetWs) {
+      } else if (
+        this.ws &&
+        this.ws.url !== targetWs &&
+        !(
+          (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) &&
+          this.roomId === (this.roomId || 'cine-home-1') &&
+          this.ws.url === targetWs
+        )
+      ) {
         this.connect();
       }
     });
@@ -664,17 +680,9 @@ export class DeviceSyncService {
     const checkConnectionOrReconnect = (triggerReason: string) => {
       if (this.isOtherTabActive) return;
       const now = Date.now();
-      const hiddenGap = this.frozenOrHiddenAt ? now - this.frozenOrHiddenAt : 0;
-      // En celular Android, si estuvo bloqueado/oculto >= 3 s, ir directo a recuperación nativa
-      // (re-sondeo LAN + socket fresco) en lugar de confiar en un socket TCP semi-abierto.
-      if (isCapacitorNative() && hiddenGap >= 3000) {
-        triggerImmediateReconnect(triggerReason);
-        return;
-      }
       const isWsOpen = Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
-      const recentPong = (now - this.lastPongReceivedAt) < 15000;
 
-      if (isWsOpen && recentPong) {
+      if (isWsOpen) {
         if (this.isCheckingConnection) return;
         this.isCheckingConnection = true;
         const pingTime = now;
@@ -694,7 +702,7 @@ export class DeviceSyncService {
           } else {
             triggerImmediateReconnect(`${triggerReason}-no-pong`);
           }
-        }, 1500);
+        }, 3500);
         return;
       }
 
@@ -1227,9 +1235,35 @@ export class DeviceSyncService {
       const now = Date.now();
       const gap = this.lastHeartbeatTickAt > 0 ? now - this.lastHeartbeatTickAt : 0;
       this.lastHeartbeatTickAt = now;
-      if (gap > 5000 && !this.isOtherTabActive) {
-        if (this.lastConnectAttemptAt > 0 && now - this.lastConnectAttemptAt < 2000) {
+      if (gap > 25000 && !this.isOtherTabActive) {
+        if (this.lastConnectAttemptAt > 0 && now - this.lastConnectAttemptAt < 3000) {
           return;
+        }
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          const pingTs = now;
+          this.lastPingSentAt = pingTs;
+          try {
+            this.ws.send(JSON.stringify({ type: 'ping', timestamp: pingTs, lastSeq: this.lastSeq }));
+            setTimeout(() => {
+              if (this.lastPongReceivedAt >= pingTs && this.ws && this.ws.readyState === WebSocket.OPEN) {
+                return;
+              }
+              const stale = this.ws;
+              this.ws = null;
+              try {
+                if (stale) {
+                  stale.onclose = null;
+                  stale.onerror = null;
+                  stale.close();
+                }
+              } catch (_) {}
+              this.isConnected = false;
+              this.reconnectDelay = 500;
+              this.recordConnectionEvent('reconnecting', 'none', 'timer-freeze-resume');
+              this.scheduleReconnect(true);
+            }, 3500);
+            return;
+          } catch (_) {}
         }
         if (this.ws) {
           const prev = this.ws;
@@ -1477,18 +1511,18 @@ export class DeviceSyncService {
     if (typeof window === 'undefined') return;
     if (this.stateWatchdogTimer) clearInterval(this.stateWatchdogTimer);
     this.stateWatchdogTimer = setInterval(() => {
-      if (this.deviceType === 'remote' && this.isConnected) {
+      if (
+        this.deviceType === 'remote' &&
+        this.isConnected &&
+        this.ws &&
+        this.ws.readyState === WebSocket.OPEN
+      ) {
         const elapsed = Date.now() - this.lastStateReceivedTime;
-        if (elapsed > 3000 && this.hasReceivedState) {
-          this.notifyConnectionStatus(this.isConnected ? 'connected' : 'reconnecting');
-          // Forzar resincronización de estado
+        if (elapsed > 12000 && this.hasReceivedState) {
           this.requestState();
-          if (this.httpPollTimer) {
-            this.sendHttpJoin();
-          }
         }
       }
-    }, 1500);
+    }, 5000);
   }
 
   private startTelemetryReporting() {

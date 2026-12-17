@@ -2126,8 +2126,12 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
         </div>
       </>)}
 
-      {/* Modo del dispositivo (Independiente / Control Remoto / TV) y Servidor Híbrido */}
-      <BackendServerSettings deviceRole={deviceRole} setDeviceRole={setDeviceRole} showServerConfig={isAdmin} />
+      {/* Modo del dispositivo (Ver / Control Remoto) y Servidor Híbrido */}
+      <BackendServerSettings
+        deviceRole={deviceRole}
+        setDeviceRole={setDeviceRole}
+        showServerConfig={isAdmin}
+      />
 
       {/* Herramientas solo para el administrador */}
       {isAdmin && (<>
@@ -2792,6 +2796,7 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
               onSelectLocalPlay={() => applyPlayTarget(true)}
               onSelectCastPlay={() => applyPlayTarget(false)}
               onOpenGuestQr={() => setIsGuestModalOpen(true)}
+              deviceRole={deviceRole}
               bottomSlot={
                 deviceRole === 'remote' && hasConnectedScreen && !preferLocalPlay ? (
                   <>

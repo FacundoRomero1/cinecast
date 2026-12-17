@@ -20,7 +20,6 @@ import {
   SkipBack,
   SkipForward,
   Sliders,
-  Subtitles,
   Trophy,
   Tv,
   Volume2,
@@ -586,7 +585,6 @@ export const RemotePanel: React.FC<RemotePanelProps> = ({
   };
 
   const isMuted = playbackState?.audioSettings?.isMuted ?? false;
-  const subsEnabled = playbackState?.subtitlesEnabled ?? false;
 
   const serversList = playbackState?.servers || currentMedia?.servers || [];
   const activeServerIdx = playbackState?.activeServerIndex ?? 0;
@@ -1580,21 +1578,9 @@ export const RemotePanel: React.FC<RemotePanelProps> = ({
                 <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800">
                   <button
                     type="button"
-                    onClick={() => onSendCommand({ action: 'toggleSubtitles' })}
-                    className={`min-h-[44px] flex-1 px-3 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${subsEnabled
-                      ? 'bg-red-600 text-white shadow'
-                      : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300'
-                      }`}
-                  >
-                    <Subtitles className="w-4 h-4" />
-                    <span>Subtítulos {subsEnabled ? 'ON' : 'OFF'}</span>
-                  </button>
-
-                  <button
-                    type="button"
                     aria-label="Pantalla completa"
                     onClick={() => onSendCommand({ action: 'toggleFullscreen' })}
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-bold transition flex items-center justify-center gap-1.5"
+                    className="min-h-[44px] flex-1 px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-bold transition flex items-center justify-center gap-1.5"
                   >
                     <Maximize2 className="w-4 h-4" />
                     <span>Completa</span>

@@ -56,14 +56,16 @@ function startServerHeartbeat(): void {
     globalDevices.forEach((client, id) => {
       if (!client.ws) return;
       if (client.ws.readyState === WebSocket.OPEN) {
-        if (client.isAlive === false && now - (client.lastPingSent || 0) >= 25000) {
-          // No hubo pong en 25 s -> marcar desconectado y cerrar
-          try {
-            client.ws.terminate();
-          } catch (_) { }
-          client.disconnectedAt = now;
-          client.connected = false;
-          broadcastRoomDevices(client.roomId);
+        if (client.isAlive === false) {
+          if (client.lastPingSent && now - client.lastPingSent >= 35000) {
+            // No hubo pong en 35 s -> marcar desconectado y cerrar
+            try {
+              client.ws.terminate();
+            } catch (_) { }
+            client.disconnectedAt = now;
+            client.connected = false;
+            broadcastRoomDevices(client.roomId);
+          }
           return;
         }
         client.isAlive = false;
@@ -84,7 +86,7 @@ function startServerHeartbeat(): void {
         }
       }
     });
-  }, 10000);
+  }, 15000);
 
   if (typeof serverHeartbeatTimer.unref === 'function') {
     serverHeartbeatTimer.unref();
