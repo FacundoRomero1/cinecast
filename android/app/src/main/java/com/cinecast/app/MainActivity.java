@@ -104,7 +104,8 @@ public class MainActivity extends BridgeActivity {
         "var z=parseInt(cs.zIndex,10)||0;if(z<50)continue;" +
         "var txt=(el.innerText||'').slice(0,400);" +
         "if(txt&&RE.test(txt)){quarantine(el);continue;}" +
-        "if(hasVid&&z>=9999){var r=el.getBoundingClientRect();if(r.width>=vw*0.65&&r.height>=vh*0.65&&!txt.trim()&&!el.querySelector('button,input,select')){quarantine(el);}}" +
+        "if(hasVid&&z>=9999){var r=el.getBoundingClientRect();if(r.width>=vw*0.65&&r.height>=vh*0.65&&!txt.trim()&&!el.querySelector('button,input,select')){quarantine(el);continue;}}" +
+        "if(hasVid&&z>=20){var rc=el.getBoundingClientRect();if(rc.width>=150&&rc.height>=120&&rc.width<vw*0.92&&rc.top<vh*0.78){var hasClose=Boolean(el.querySelector('button,[role=button],.close,[class*=close]'));var hasAdEl=Boolean(el.querySelector('img,a[target=_blank],iframe'));var clsId=((el.className||'')+' '+(el.id||'')).toLowerCase();if(hasAdEl&&(hasClose||/ad|promo|popup|modal|banner|vast|overlay/.test(clsId))){quarantine(el);}}}" +
         "}" +
         "}catch(_){}" +
         "}" +
@@ -253,9 +254,14 @@ public class MainActivity extends BridgeActivity {
                             );
                         }
                         String lower = urlStr.toLowerCase();
+                        boolean isUqloadStream =
+                            lower.contains("uqload.")
+                            && (lower.contains(".m3u8") || lower.contains(".ts") || lower.contains("/hls") || lower.contains(".mp4"));
+                        boolean isZillaStream =
+                            lower.contains("zilla-networks.com")
+                            && (lower.contains("/m3u8/") || lower.contains("/segs/") || lower.contains(".m3u8") || lower.contains(".ts") || lower.contains(".html"));
                         if ((lower.startsWith("http://") || lower.startsWith("https://"))
-                                && lower.contains("uqload.")
-                                && (lower.contains(".m3u8") || lower.contains(".ts") || lower.contains("/hls") || lower.contains(".mp4"))) {
+                                && (isUqloadStream || isZillaStream)) {
                             try {
                                 HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
                                 conn.setInstanceFollowRedirects(true);
@@ -264,8 +270,10 @@ public class MainActivity extends BridgeActivity {
                                 Map<String, String> reqHeaders = request.getRequestHeaders();
                                 String ua = reqHeaders != null ? reqHeaders.get("User-Agent") : null;
                                 conn.setRequestProperty("User-Agent", ua != null ? ua : "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36");
-                                conn.setRequestProperty("Referer", "https://uqload.vc/");
-                                conn.setRequestProperty("Origin", "https://uqload.vc");
+                                String refBase = isZillaStream ? "https://player.zilla-networks.com/" : "https://uqload.vc/";
+                                String origBase = isZillaStream ? "https://player.zilla-networks.com" : "https://uqload.vc";
+                                conn.setRequestProperty("Referer", refBase);
+                                conn.setRequestProperty("Origin", origBase);
                                 String range = reqHeaders != null ? reqHeaders.get("Range") : null;
                                 if (range != null && !range.isEmpty()) {
                                     conn.setRequestProperty("Range", range);
@@ -273,9 +281,9 @@ public class MainActivity extends BridgeActivity {
                                 int code = conn.getResponseCode();
                                 if (code == 200 || code == 206) {
                                     String ct = conn.getContentType();
-                                    String mime = lower.contains(".m3u8")
+                                    String mime = (lower.contains(".m3u8") || lower.contains("/m3u8/"))
                                         ? "application/vnd.apple.mpegurl"
-                                        : lower.contains(".ts")
+                                        : (lower.contains(".ts") || lower.contains("/segs/"))
                                             ? "video/mp2t"
                                             : lower.contains(".mp4")
                                                 ? "video/mp4"

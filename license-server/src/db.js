@@ -129,6 +129,34 @@ CREATE TABLE IF NOT EXISTS tv_login_codes (
 );
 CREATE INDEX IF NOT EXISTS tv_login_codes_poll_idx ON tv_login_codes (poll_token);
 CREATE INDEX IF NOT EXISTS tv_login_codes_expires_idx ON tv_login_codes (expires_at);
+
+CREATE TABLE IF NOT EXISTS client_reports (
+  id            SERIAL PRIMARY KEY,
+  account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  username      TEXT NOT NULL DEFAULT '',
+  profile_id    INTEGER REFERENCES profiles(id) ON DELETE SET NULL,
+  profile_name  TEXT NOT NULL DEFAULT '',
+  kind          TEXT NOT NULL DEFAULT 'error' CHECK (kind IN ('error', 'broken')),
+  category      TEXT NOT NULL DEFAULT 'runtime',
+  message       TEXT NOT NULL,
+  detail        TEXT NOT NULL DEFAULT '',
+  platform      TEXT NOT NULL DEFAULT '',
+  build_id      TEXT NOT NULL DEFAULT '',
+  title         TEXT NOT NULL DEFAULT '',
+  tmdb_id       TEXT NOT NULL DEFAULT '',
+  season        INTEGER,
+  episode       INTEGER,
+  server_name   TEXT NOT NULL DEFAULT '',
+  server_url    TEXT NOT NULL DEFAULT '',
+  dedupe_key    TEXT NOT NULL,
+  count         INTEGER NOT NULL DEFAULT 1,
+  status        TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+  first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (account_id, dedupe_key)
+);
+CREATE INDEX IF NOT EXISTS client_reports_account_idx ON client_reports (account_id, last_seen_at DESC);
+CREATE INDEX IF NOT EXISTS client_reports_status_idx ON client_reports (status, last_seen_at DESC);
 `;
 
 export async function initDb() {

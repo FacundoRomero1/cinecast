@@ -175,6 +175,7 @@ const EMBED_HOSTS = [
   'smashystream.com',
   'vidcore.org',
   'vidsrc.cc',
+  'zilla-networks.com',
   'vidsrc.me',
   'vidsrc.xyz',
   'vidsrc.to',
@@ -567,6 +568,16 @@ const GAMBLING_SHIELD = `(function(){
         if (hasVideo && z >= 9999 && r.width >= vw * 0.65 && r.height >= vh * 0.65) {
           var cleanTxt = (el.innerText || '').trim();
           if (!cleanTxt && !el.querySelector('button, input, select')) {
+            quarantineNode(el);
+            continue;
+          }
+        }
+        // Tarjeta modal flotante de publicidad sobre <video> (p. ej. tarjetas con imagen + X en mp4upload)
+        if (hasVideo && z >= 20 && r.width >= 150 && r.height >= 120 && r.width < vw * 0.92 && r.top < vh * 0.78) {
+          var hasCloseBtn = Boolean(el.querySelector('button, [role="button"], .close, [class*="close"]'));
+          var hasPromoMedia = Boolean(el.querySelector('img, a[target="_blank"], iframe'));
+          var clsAndId = ((el.className || '') + ' ' + (el.id || '')).toLowerCase();
+          if (hasPromoMedia && (hasCloseBtn || /ad|promo|popup|modal|banner|vast|overlay/.test(clsAndId))) {
             quarantineNode(el);
           }
         }

@@ -253,7 +253,7 @@ function afterChange(data, msg) {
   loadAccounts();
 }
 
-function renderDetail({ account: a, devices, profiles, payments, referredBy, invited = [] }) {
+function renderDetail({ account: a, openReportsCount = 0, devices, profiles, payments, referredBy, invited = [] }) {
   const dlg = $('#detail');
   const blocked = a.status === 'suspended';
 
@@ -605,6 +605,56 @@ function renderDetail({ account: a, devices, profiles, payments, referredBy, inv
     )
   );
 
+  // --- Reportes y errores de esta cuenta
+  const reportsSec = h(
+    'section',
+    {},
+    h('h3', {}, 'Reportes y errores'),
+    h(
+      'div',
+      { class: 'access-row' },
+      h(
+        'p',
+        {},
+        openReportsCount > 0
+          ? `${openReportsCount} reporte${openReportsCount === 1 ? '' : 's'} abierto${openReportsCount === 1 ? '' : 's'} en esta cuenta.`
+          : 'Sin reportes abiertos en esta cuenta.'
+      ),
+      h(
+        'div',
+        { class: 'invite-actions' },
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn small',
+            onclick: async () => {
+              const exp = await run(() => api(`/reports/export?accountId=${a.id}&status=all`));
+              if (!exp?.markdown) return;
+              try {
+                await navigator.clipboard.writeText(exp.markdown);
+                toast(`Reportes de @${a.username} copiados (${exp.count})`);
+              } catch {
+                downloadTextFile(exp.filename || `reportes-${a.username}.md`, exp.markdown);
+                toast('Descargado en .md');
+              }
+            },
+          },
+          '📋 Copiar .md'
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn small primary',
+            onclick: () => openReportsModal(String(a.id)),
+          },
+          'Ver reportes'
+        )
+      )
+    )
+  );
+
   // --- Borrar
   const dangerSec = h(
     'section',
@@ -627,7 +677,18 @@ function renderDetail({ account: a, devices, profiles, payments, referredBy, inv
     )
   );
 
-  dlg.replaceChildren(head, access, roleSec, payment, referralSec, devicesSec, profilesSec, dataSec, dangerSec);
+  dlg.replaceChildren(
+    head,
+    access,
+    roleSec,
+    reportsSec,
+    payment,
+    referralSec,
+    devicesSec,
+    profilesSec,
+    dataSec,
+    dangerSec
+  );
 }
 
 // ---------------------------------------------------------------- Nueva cuenta
@@ -863,6 +924,235 @@ function renderInvitesModal(data) {
   dlg.replaceChildren(h('div', { class: 'invites-wrap' }, head, relPills, form, listSection));
 }
 
+// ---------------------------------------------------------------- Reportes por cuenta y perfil
+
+function downloadTextFile(filename, text) {
+  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+const reportsState = { accountId: '', kind: 'all', status: 'open' };
+
+async function loadAndRenderReports() {
+  const dlg = $('#reports-dialog');
+  const qs = new URLSearchParams({
+    ...(reportsState.accountId ? { accountId: reportsState.accountId } : {}),
+    kind: reportsState.kind,
+    status: reportsState.status,
+  });
+  const data = await run(() => api(`/reports?${qs.toString()}`));
+  if (!data) {
+    dlg.close();
+    return;
+  }
+  renderReportsModal(data);
+}
+
+async function openReportsModal(preselectedAccountId = '') {
+  reportsState.accountId = preselectedAccountId || '';
+  reportsState.kind = 'all';
+  reportsState.status = 'open';
+  const dlg = $('#reports-dialog');
+  if (!dlg.open) dlg.showModal();
+  dlg.replaceChildren(h('div', { class: 'invites-wrap' }, h('p', { class: 'sub' }, 'Cargando reportes…')));
+  await loadAndRenderReports();
+}
+
+function renderReportsModal(data) {
+  const dlg = $('#reports-dialog');
+  const head = h(
+    'div',
+    { class: 'invites-head' },
+    h(
+      'div',
+      {},
+      h('h2', {}, 'Reportes y errores de usuarios'),
+      h(
+        'p',
+        { class: 'sub' },
+        `${data.openCount || 0} abiertos de ${data.totalCount || 0} totales. Filtrá por cuenta y copiá o descargá para el agente.`
+      )
+    ),
+    h('button', { type: 'button', class: 'btn ghost small', onclick: () => dlg.close() }, 'Cerrar')
+  );
+
+  const accOptions = [h('option', { value: '' }, 'Todas las cuentas')];
+  const seenAcc = new Set();
+  for (const a of accounts) {
+    seenAcc.add(String(a.id));
+    accOptions.push(
+      h('option', { value: String(a.id), selected: reportsState.accountId === String(a.id) }, `@${a.username}`)
+    );
+  }
+  for (const s of data.accountsSummary || []) {
+    if (!seenAcc.has(String(s.id))) {
+      accOptions.push(
+        h('option', { value: String(s.id), selected: reportsState.accountId === String(s.id) }, `@${s.username}`)
+      );
+    }
+  }
+
+  const accSel = h(
+    'select',
+    {
+      onchange: (e) => {
+        reportsState.accountId = e.target.value;
+        loadAndRenderReports();
+      },
+    },
+    ...accOptions
+  );
+  const kindSel = h(
+    'select',
+    {
+      onchange: (e) => {
+        reportsState.kind = e.target.value;
+        loadAndRenderReports();
+      },
+    },
+    h('option', { value: 'all', selected: reportsState.kind === 'all' }, 'Todos'),
+    h('option', { value: 'broken', selected: reportsState.kind === 'broken' }, 'Contenido caído'),
+    h('option', { value: 'error', selected: reportsState.kind === 'error' }, 'Errores automáticos')
+  );
+  const statusSel = h(
+    'select',
+    {
+      onchange: (e) => {
+        reportsState.status = e.target.value;
+        loadAndRenderReports();
+      },
+    },
+    h('option', { value: 'open', selected: reportsState.status === 'open' }, 'Abiertos'),
+    h('option', { value: 'all', selected: reportsState.status === 'all' }, 'Todos (incl. resueltos)')
+  );
+
+  const exportQuery = () =>
+    new URLSearchParams({
+      ...(reportsState.accountId ? { accountId: reportsState.accountId } : {}),
+      kind: reportsState.kind,
+      status: reportsState.status,
+    }).toString();
+
+  const toolbar = h(
+    'div',
+    { class: 'reports-toolbar' },
+    h('label', {}, 'Cuenta', accSel),
+    h('label', {}, 'Tipo', kindSel),
+    h('label', {}, 'Estado', statusSel),
+    h(
+      'div',
+      { class: 'invite-actions' },
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn small primary',
+          onclick: async () => {
+            const exp = await run(() => api(`/reports/export?${exportQuery()}`));
+            if (!exp?.markdown) return;
+            try {
+              await navigator.clipboard.writeText(exp.markdown);
+              toast(`Copiado para agente (${exp.count} reportes)`);
+            } catch {
+              toast('No se pudo copiar; usá Descargar .md', true);
+            }
+          },
+        },
+        '📋 Copiar para agente'
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn small',
+          onclick: async () => {
+            const exp = await run(() => api(`/reports/export?${exportQuery()}`));
+            if (!exp?.markdown) return;
+            downloadTextFile(exp.filename || 'cinecast-reportes.md', exp.markdown);
+            toast(`Descargado ${exp.filename}`);
+          },
+        },
+        '⬇️ Descargar .md'
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn small danger',
+          onclick: async () => {
+            const q = new URLSearchParams({ scope: 'resolved' });
+            if (reportsState.accountId) q.set('accountId', reportsState.accountId);
+            const ok = await run(() => api(`/reports?${q.toString()}`, { method: 'DELETE' }), 'Resueltos limpiados');
+            if (ok) loadAndRenderReports();
+          },
+        },
+        'Limpiar resueltos'
+      )
+    )
+  );
+
+  const listNode = !data.reports?.length
+    ? h('p', { class: 'sub' }, 'No hay reportes con este filtro.')
+    : h(
+        'ul',
+        { class: 'reports-list' },
+        data.reports.map((r) => {
+          const isBroken = r.kind === 'broken';
+          const ep = r.season != null ? ` T${r.season}E${r.episode ?? 1}` : '';
+          const who = `@${r.username || '?'}${r.profileName ? ` · ${r.profileName}` : ''}`;
+          return h(
+            'li',
+            { class: `report-item${r.status === 'resolved' ? ' resolved' : ''}` },
+            h(
+              'div',
+              { class: 'report-main' },
+              h(
+                'div',
+                { class: 'report-head' },
+                h('span', { class: `report-tag ${isBroken ? 'broken' : 'error'}` }, isBroken ? 'CAÍDO' : r.category || 'ERROR'),
+                h('strong', {}, who),
+                h('span', { class: 'meta' }, `x${r.count} · ${r.platform || 'web'} · ${fmtRelative(r.lastSeenAt)}`)
+              ),
+              h('div', { class: 'report-msg' }, r.title ? `${r.title}${ep} — ${r.message}` : r.message),
+              r.serverName || r.detail
+                ? h(
+                    'div',
+                    { class: 'report-meta' },
+                    [r.serverName ? `srv: ${r.serverName}` : '', r.detail ? String(r.detail).slice(0, 140) : '']
+                      .filter(Boolean)
+                      .join(' · ')
+                  )
+                : null
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn small ghost',
+                onclick: async () => {
+                  const ok = await run(() => api(`/reports/${r.id}/toggle`, { method: 'POST' }));
+                  if (ok) {
+                    loadAndRenderReports();
+                    if (currentId) openDetail(currentId);
+                  }
+                },
+              },
+              r.status === 'resolved' ? 'Reabrir' : 'Resolver ✓'
+            )
+          );
+        })
+      );
+
+  dlg.replaceChildren(h('div', { class: 'invites-wrap' }, head, toolbar, listNode));
+}
+
 // ---------------------------------------------------------------- Arranque
 
 $('#login-form').addEventListener('submit', async (e) => {
@@ -883,6 +1173,7 @@ $('#btn-logout').addEventListener('click', async () => {
 });
 $('#btn-new').addEventListener('click', openCreate);
 $('#btn-invites').addEventListener('click', openInvitesModal);
+$('#btn-reports').addEventListener('click', () => openReportsModal());
 
 let searchTimer;
 $('#search').addEventListener('input', () => {

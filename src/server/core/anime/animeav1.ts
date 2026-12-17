@@ -1,5 +1,19 @@
 import { getEpisode, searchAnime } from 'animeav1-api';
+import { extractMp4UploadDirect } from './latanime.js';
 import type { AnimeServer } from './types.js';
+
+function normalizeAnimeAv1Url(rawUrl: string): string {
+  const m = String(rawUrl || '').trim().match(/^https?:\/\/player\.zilla-networks\.com\/play\/([a-f0-9]{32})\/?$/i);
+  if (m && m[1]) {
+    return `https://player.zilla-networks.com/m3u8/${m[1]}`;
+  }
+  return String(rawUrl || '').trim();
+}
+
+function isAnimeAv1Hls(url: string, serverName?: string): boolean {
+  const lower = url.toLowerCase();
+  return lower.includes('.m3u8') || lower.includes('/m3u8/') || (serverName || '').toLowerCase() === 'hls';
+}
 
 export async function getServers(title: string, episode: number): Promise<AnimeServer[]> {
   const cleanTitle = (title || '').trim();
@@ -28,17 +42,36 @@ export async function getServers(title: string, episode: number): Promise<AnimeS
         const variants: Array<'SUB' | 'DUB'> = ['SUB', 'DUB'];
         for (const variant of variants) {
           const mirrors = epData.embeds[variant] || [];
-          for (const m of mirrors) {
-            if (m.url && typeof m.url === 'string') {
-              const isHls = m.url.includes('.m3u8');
-              results.push({
+          const resolved = await Promise.all(
+            mirrors.map(async (m): Promise<AnimeServer | null> => {
+              if (!m.url || typeof m.url !== 'string') return null;
+              const finalUrl = normalizeAnimeAv1Url(m.url);
+              const lowerUrl = finalUrl.toLowerCase();
+              const isHls = isAnimeAv1Hls(finalUrl, m.server);
+              if (!isHls && lowerUrl.includes('mp4upload.com/embed-')) {
+                const ext = await extractMp4UploadDirect(finalUrl, 'https://animeav1.com/');
+                if (ext.deleted) return null;
+                if (ext.mp4Url) {
+                  return {
+                    provider: 'animeav1',
+                    name: 'AnimeAV1 (MP4Upload HD)',
+                    url: ext.mp4Url,
+                    type: 'mp4',
+                    language: variant === 'DUB' ? 'latino' : 'sub',
+                  };
+                }
+              }
+              return {
                 provider: 'animeav1',
                 name: `AnimeAV1 (${m.server || 'Mirror'})`,
-                url: m.url,
+                url: finalUrl,
                 type: isHls ? 'hls' : 'iframe',
                 language: variant === 'DUB' ? 'latino' : 'sub',
-              });
-            }
+              };
+            })
+          );
+          for (const srv of resolved) {
+            if (srv) results.push(srv);
           }
         }
       }
@@ -91,12 +124,8 @@ export async function getServers(title: string, episode: number): Promise<AnimeS
                     const links = embeds[variant] || [];
                     for (const link of links) {
                       if (link.url) {
-                        let finalUrl = link.url;
-                        const zillaMatch = finalUrl.match(/^https?:\/\/player\.zilla-networks\.com\/play\/([a-f0-9]{32})\/?$/i);
-                        if (zillaMatch && zillaMatch[1]) {
-                          finalUrl = `https://player.zilla-networks.com/m3u8/${zillaMatch[1]}`;
-                        }
-                        const isHls = finalUrl.includes('.m3u8') || (link.server || '').toLowerCase() === 'hls';
+                        const finalUrl = normalizeAnimeAv1Url(link.url);
+                        const isHls = isAnimeAv1Hls(finalUrl, link.server);
                         results.push({
                           provider: 'animeav1',
                           name: `AnimeAV1 (${link.server || 'Player'})`,

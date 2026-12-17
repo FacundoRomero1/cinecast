@@ -18,6 +18,7 @@ const USERNAME_RE = /^[a-z0-9._-]{3,32}$/;
 const loginLimiter = createRateLimiter({ max: 20, windowMs: 15 * 60_000 });
 const registerLimiter = createRateLimiter({ max: 5, windowMs: 60 * 60_000 });
 const tvStartLimiter = createRateLimiter({ max: 30, windowMs: 15 * 60_000 });
+const reportLimiter = createRateLimiter({ max: 60, windowMs: 15 * 60_000 });
 const TV_CODE_TTL_SEC = 10 * 60;
 
 const normalizeTvCode = (v) =>
@@ -884,6 +885,100 @@ export function createClientRouter() {
         myListUpdatedAt: saved.my_list_updated_at,
         updatedAt: saved.updated_at,
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Reportes de contenido caído y errores automáticos por cuenta y perfil (visibles en /admin/).
+  router.post('/reports', requireDevice, async (req, res, next) => {
+    try {
+      if (reportLimiter(`${req.account.id}:${req.ip}`)) {
+        return res.status(429).json({ ok: false, reason: 'TOO_MANY_REQUESTS' });
+      }
+      const b = req.body && typeof req.body === 'object' ? req.body : {};
+      const kind = b.kind === 'broken' ? 'broken' : 'error';
+      const message = str(b.message, 400);
+      if (!message) {
+        return res.status(400).json({ ok: false, error: 'message requerido' });
+      }
+      const category = str(b.category, 40) || (kind === 'broken' ? 'broken_media' : 'runtime');
+      const detail = str(b.detail, 800);
+      const platform = str(b.platform, 40);
+      const buildId = str(b.buildId, 60);
+      const title = str(b.title, 160);
+      const tmdbId = b.tmdbId != null ? String(b.tmdbId).trim().slice(0, 40) : '';
+      const season = Number.isInteger(Number(b.season)) && Number(b.season) >= 0 ? Number(b.season) : null;
+      const episode = Number.isInteger(Number(b.episode)) && Number(b.episode) >= 0 ? Number(b.episode) : null;
+      const serverName = str(b.serverName, 120);
+      const serverUrl = str(b.serverUrl, 300);
+
+      let profileId = null;
+      let profileName = str(b.profileName, 60);
+      const rawPid = Number(b.profileId);
+      if (Number.isInteger(rawPid) && rawPid > 0) {
+        const prof = await one('SELECT id, name FROM profiles WHERE id = $1 AND account_id = $2', [
+          rawPid,
+          req.account.id,
+        ]);
+        if (prof) {
+          profileId = prof.id;
+          if (!profileName) profileName = prof.name;
+        }
+      }
+
+      const dedupeRaw = [
+        kind,
+        category,
+        profileId ?? '',
+        title,
+        season ?? '',
+        episode ?? '',
+        serverName,
+        message,
+      ].join('|');
+      const dedupeKey = crypto.createHash('sha256').update(dedupeRaw).digest('hex').slice(0, 32);
+
+      const saved = await one(
+        `INSERT INTO client_reports (
+           account_id, username, profile_id, profile_name, kind, category,
+           message, detail, platform, build_id, title, tmdb_id, season, episode,
+           server_name, server_url, dedupe_key
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+         ON CONFLICT (account_id, dedupe_key)
+         DO UPDATE SET
+           username = EXCLUDED.username,
+           profile_name = CASE WHEN EXCLUDED.profile_name <> '' THEN EXCLUDED.profile_name ELSE client_reports.profile_name END,
+           detail = CASE WHEN EXCLUDED.detail <> '' THEN EXCLUDED.detail ELSE client_reports.detail END,
+           platform = CASE WHEN EXCLUDED.platform <> '' THEN EXCLUDED.platform ELSE client_reports.platform END,
+           build_id = CASE WHEN EXCLUDED.build_id <> '' THEN EXCLUDED.build_id ELSE client_reports.build_id END,
+           server_url = CASE WHEN EXCLUDED.server_url <> '' THEN EXCLUDED.server_url ELSE client_reports.server_url END,
+           count = client_reports.count + 1,
+           status = 'open',
+           last_seen_at = now()
+         RETURNING id, count`,
+        [
+          req.account.id,
+          req.account.username,
+          profileId,
+          profileName,
+          kind,
+          category,
+          message,
+          detail,
+          platform,
+          buildId,
+          title,
+          tmdbId,
+          season,
+          episode,
+          serverName,
+          serverUrl,
+          dedupeKey,
+        ]
+      );
+      res.json({ ok: true, id: saved.id, count: saved.count });
     } catch (err) {
       next(err);
     }

@@ -420,3 +420,80 @@ test('perfiles: evita nombres duplicados y sincroniza historial + Mi lista por p
   assert.equal(del.status, 200);
   assert.equal(del.data.items.length, 0);
 });
+
+test('reportes de errores y contenido caído por cuenta y perfil se ven y exportan en /admin', async () => {
+  const anaLogin = await call('/api/client/login', {
+    method: 'POST',
+    body: { username: 'ana', password: 'clave12', deviceId: 'dev-ana-rep' },
+  });
+  assert.equal(anaLogin.status, 200);
+  const tok = anaLogin.data.token;
+  const prof = anaLogin.data.profiles[0];
+
+  const sendBroken = () =>
+    call('/api/client/reports', {
+      method: 'POST',
+      token: tok,
+      body: {
+        kind: 'broken',
+        category: 'broken_media',
+        message: 'Contenido reportado como caído',
+        profileId: prof.id,
+        platform: 'android',
+        buildId: 'v1.2.9',
+        title: 'The 100',
+        tmdbId: 48866,
+        season: 2,
+        episode: 4,
+        serverName: 'MovieMaster (Latino)',
+        serverUrl: 'https://api.moviemaster.lat/e/tv/48866/2/4',
+      },
+    });
+
+  const r1 = await sendBroken();
+  assert.equal(r1.status, 200);
+  assert.equal(r1.data.ok, true);
+  assert.equal(r1.data.count, 1);
+
+  const r2 = await sendBroken();
+  assert.equal(r2.status, 200);
+  assert.equal(r2.data.count, 2, 'deduplica e incrementa el contador');
+
+  const rErr = await call('/api/client/reports', {
+    method: 'POST',
+    token: tok,
+    body: {
+      kind: 'error',
+      category: 'playback',
+      message: 'HLS fatal: otherError',
+      profileId: prof.id,
+      platform: 'android',
+      title: 'Baki-Dou',
+    },
+  });
+  assert.equal(rErr.status, 200);
+
+  const anaRow = (await admin('/accounts?q=ana')).data.accounts.find((a) => a.username === 'ana');
+  const detail = await admin(`/accounts/${anaRow.id}`);
+  assert.equal(detail.data.openReportsCount, 2);
+
+  const list = await admin(`/reports?accountId=${anaRow.id}`);
+  assert.equal(list.status, 200);
+  assert.equal(list.data.reports.length, 2);
+
+  const exp = await admin(`/reports/export?accountId=${anaRow.id}`);
+  assert.equal(exp.status, 200);
+  assert.match(exp.data.markdown, /@ana/);
+  assert.match(exp.data.markdown, /The 100 T2E4/);
+  assert.match(exp.data.markdown, /HLS fatal: otherError/);
+
+  const tog = await admin(`/reports/${r1.data.id}/toggle`, { method: 'POST' });
+  assert.equal(tog.status, 200);
+  assert.equal(tog.data.report.status, 'resolved');
+
+  const delRes = await admin(`/reports?accountId=${anaRow.id}&scope=resolved`, { method: 'DELETE' });
+  assert.equal(delRes.status, 200);
+
+  const afterDel = await admin(`/reports?accountId=${anaRow.id}&status=all`);
+  assert.equal(afterDel.data.reports.length, 1);
+});

@@ -1,4 +1,4 @@
-import { getCachedStatus, getDeviceInfo, getSession } from '../license/licenseClient';
+import { getCachedStatus, getDeviceInfo, getSession, submitLicenseClientReport } from '../license/licenseClient';
 import { getBackendState } from './apiOrigin';
 
 export type ErrorLogCategory = 'playback' | 'server' | 'network' | 'sync' | 'runtime' | 'ui';
@@ -149,6 +149,21 @@ export function logAppError(
       keepalive: true,
     }).catch(() => {});
   } catch (_) {}
+
+  void submitLicenseClientReport({
+    kind: 'error',
+    category,
+    message: cleanMsg,
+    detail: entry.detail,
+    platform: entry.platform,
+    buildId: entry.buildId,
+    title: entry.title,
+    tmdbId: entry.tmdbId,
+    season: entry.season,
+    episode: entry.episode,
+    serverName: entry.serverName,
+    serverUrl: entry.serverUrl,
+  });
 }
 
 export function installGlobalErrorLogger(): void {

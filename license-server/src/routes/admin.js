@@ -103,7 +103,7 @@ function readAccountFields(body, { creating }) {
 async function accountDetail(id) {
   const a = await one('SELECT * FROM accounts WHERE id = $1', [id]);
   if (!a) throw new HttpError(404, 'La cuenta no existe.');
-  const [devices, profiles, payments, referrer, invited] = await Promise.all([
+  const [devices, profiles, payments, referrer, invited, repCount] = await Promise.all([
     query(
       'SELECT id, name, platform, created_at, last_seen_at FROM devices WHERE account_id = $1 ORDER BY last_seen_at DESC',
       [id]
@@ -118,9 +118,11 @@ async function accountDetail(id) {
       'SELECT id, username, display_name, status, paid_until, referral_rewarded FROM accounts WHERE referred_by = $1 ORDER BY id',
       [id]
     ),
+    one("SELECT count(*)::int AS open_count FROM client_reports WHERE account_id = $1 AND status = 'open'", [id]),
   ]);
   return {
     account: serializeAccount(a),
+    openReportsCount: repCount?.open_count ?? 0,
     devices: devices.rows.map((d) => ({
       id: d.id,
       name: d.name,
@@ -465,6 +467,208 @@ export function createAdminRouter({ adminPassword, secureCookies }) {
       await query('UPDATE invite_links SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1', [
         Number(req.params.id),
       ]);
+      res.json({ ok: true });
+    })
+  );
+
+  // ---------- Reportes de errores y fallos por cuenta / perfil ----------
+
+  function serializeReport(r) {
+    return {
+      id: r.id,
+      accountId: r.account_id,
+      username: r.username,
+      profileId: r.profile_id,
+      profileName: r.profile_name,
+      kind: r.kind,
+      category: r.category,
+      message: r.message,
+      detail: r.detail,
+      platform: r.platform,
+      buildId: r.build_id,
+      title: r.title,
+      tmdbId: r.tmdb_id,
+      season: r.season,
+      episode: r.episode,
+      serverName: r.server_name,
+      serverUrl: r.server_url,
+      count: Number(r.count || 1),
+      status: r.status,
+      firstSeenAt: r.first_seen_at,
+      lastSeenAt: r.last_seen_at,
+    };
+  }
+
+  function buildReportsFilterSql(q) {
+    const conds = [];
+    const params = [];
+    const accId = Number(q?.accountId);
+    if (Number.isInteger(accId) && accId > 0) {
+      params.push(accId);
+      conds.push(`r.account_id = $${params.length}`);
+    }
+    if (q?.kind === 'broken' || q?.kind === 'error') {
+      params.push(q.kind);
+      conds.push(`r.kind = $${params.length}`);
+    }
+    if (q?.status !== 'all') {
+      const st = q?.status === 'resolved' ? 'resolved' : 'open';
+      params.push(st);
+      conds.push(`r.status = $${params.length}`);
+    }
+    return { where: conds.length ? `WHERE ${conds.join(' AND ')}` : '', params };
+  }
+
+  function formatReportsMarkdown(rows, scopeLabel) {
+    const nowIso = new Date().toISOString();
+    const broken = rows.filter((r) => r.kind === 'broken');
+    const errors = rows.filter((r) => r.kind !== 'broken');
+    const lines = [
+      `# CineCast — Reportes y Errores (${scopeLabel})`,
+      `- Generado: ${nowIso}`,
+      `- Contenido reportado como caído: ${broken.length}`,
+      `- Errores capturados: ${errors.length}`,
+      ``,
+      `## 1. Contenido reportado como caído`,
+    ];
+    if (!broken.length) {
+      lines.push('(Sin reportes de contenido)');
+    } else {
+      for (const r of broken) {
+        const ep = r.season != null ? ` T${r.season}E${r.episode ?? 1}` : '';
+        const who = `@${r.username || '?'}${r.profile_name ? ` (Perfil: ${r.profile_name})` : ''}`;
+        const plat = r.platform ? ` · ${r.platform}` : '';
+        const bld = r.build_id ? ` · build=${r.build_id}` : '';
+        lines.push(
+          `- [${r.status === 'resolved' ? 'RESUELTO' : 'ABIERTO'}] ${r.title || r.message}${ep} (tmdb=${r.tmdb_id || 'null'}, x${r.count}) | ${who}${plat}${bld} | srv: ${r.server_name || '-'} | url: ${r.server_url || '-'}`
+        );
+      }
+    }
+    lines.push('', '## 2. Errores automáticos capturados');
+    if (!errors.length) {
+      lines.push('(Sin errores registrados)');
+    } else {
+      for (const r of errors) {
+        const ts = r.last_seen_at instanceof Date ? r.last_seen_at.toISOString() : String(r.last_seen_at || '');
+        const ep = r.season != null ? ` T${r.season}E${r.episode ?? 1}` : '';
+        const who = `@${r.username || '?'}${r.profile_name ? ` · perfil:${r.profile_name}` : ''}`;
+        const mediaPart = r.title ? ` | media: ${r.title}${ep} (tmdb=${r.tmdb_id || '-'})` : '';
+        const srvPart = r.server_name || r.server_url ? ` | srv: ${r.server_name || '-'} (${r.server_url || '-'})` : '';
+        lines.push(
+          `- [${ts}] [${String(r.category || 'runtime').toUpperCase()}] (${who} · ${r.platform || 'web'}${r.build_id ? ` · ${r.build_id}` : ''} · x${r.count}) ${r.message}${mediaPart}${srvPart}`
+        );
+        if (r.detail) {
+          lines.push(`  > ${String(r.detail).replace(/\s+/g, ' ').slice(0, 260)}`);
+        }
+      }
+    }
+    return lines.join('\n');
+  }
+
+  router.get(
+    '/reports',
+    wrap(async (req, res) => {
+      const { where, params } = buildReportsFilterSql(req.query);
+      const [rowsRes, countsRes, accountsRes] = await Promise.all([
+        query(
+          `SELECT r.* FROM client_reports r
+           ${where}
+           ORDER BY r.last_seen_at DESC
+           LIMIT 250`,
+          params
+        ),
+        one(
+          `SELECT count(*)::int AS total_count,
+                  count(*) FILTER (WHERE status = 'open')::int AS open_count
+             FROM client_reports`
+        ),
+        query(
+          `SELECT a.id, a.username, a.display_name,
+                  count(*) FILTER (WHERE r.status = 'open')::int AS open_count
+             FROM accounts a
+             JOIN client_reports r ON r.account_id = a.id
+            GROUP BY a.id
+            ORDER BY open_count DESC, a.username`
+        ),
+      ]);
+      res.json({
+        reports: rowsRes.rows.map(serializeReport),
+        openCount: countsRes?.open_count ?? 0,
+        totalCount: countsRes?.total_count ?? 0,
+        accountsSummary: accountsRes.rows.map((a) => ({
+          id: a.id,
+          username: a.username,
+          displayName: a.display_name,
+          openCount: a.open_count,
+        })),
+      });
+    })
+  );
+
+  router.get(
+    '/reports/export',
+    wrap(async (req, res) => {
+      const { where, params } = buildReportsFilterSql(req.query);
+      const { rows } = await query(
+        `SELECT r.* FROM client_reports r
+         ${where}
+         ORDER BY r.last_seen_at DESC
+         LIMIT 300`,
+        params
+      );
+      const accId = Number(req.query?.accountId);
+      let scopeLabel = 'Todas las cuentas';
+      let slug = 'todas';
+      if (Number.isInteger(accId) && accId > 0) {
+        const acc = await one('SELECT username FROM accounts WHERE id = $1', [accId]);
+        if (acc?.username) {
+          scopeLabel = `@${acc.username}`;
+          slug = acc.username.replace(/[^a-z0-9_-]/gi, '');
+        }
+      }
+      const markdown = formatReportsMarkdown(rows, scopeLabel);
+      const dateStr = todayLocal();
+      res.json({
+        ok: true,
+        generatedAt: new Date().toISOString(),
+        count: rows.length,
+        filename: `cinecast-reportes-${slug}-${dateStr}.md`,
+        markdown,
+      });
+    })
+  );
+
+  router.post(
+    '/reports/:id/toggle',
+    wrap(async (req, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'ID inválido.');
+      const row = await one(
+        `UPDATE client_reports
+            SET status = CASE WHEN status = 'open' THEN 'resolved' ELSE 'open' END
+          WHERE id = $1
+          RETURNING *`,
+        [id]
+      );
+      if (!row) throw new HttpError(404, 'Reporte no encontrado.');
+      res.json({ ok: true, report: serializeReport(row) });
+    })
+  );
+
+  router.delete(
+    '/reports',
+    wrap(async (req, res) => {
+      const scope = req.query?.scope === 'all' ? 'all' : 'resolved';
+      const accId = Number(req.query?.accountId);
+      const conds = [];
+      const params = [];
+      if (scope !== 'all') conds.push("status = 'resolved'");
+      if (Number.isInteger(accId) && accId > 0) {
+        params.push(accId);
+        conds.push(`account_id = $${params.length}`);
+      }
+      const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+      await query(`DELETE FROM client_reports ${where}`, params);
       res.json({ ok: true });
     })
   );

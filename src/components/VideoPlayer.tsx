@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ResumeController, type ResumeState } from '../app/resumeController';
-import { getCachedStatus, getDeviceInfo, getSession, isAdminUser, subscribeLicenseStatus } from '../license/licenseClient';
+import { getCachedStatus, getDeviceInfo, getSession, isAdminUser, submitLicenseClientReport, subscribeLicenseStatus } from '../license/licenseClient';
 import { isAndroidTvDevice, isCapacitorNative, isMobilePhoneDevice } from '../services/apiOrigin';
 import { globalAudioEngine } from '../services/audioEngine';
 import { audioPrefs, normalizeVolume01 } from '../services/audioPrefs';
@@ -3097,7 +3097,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return;
     }
 
-    const isHls = activeServer.type === 'hls' || Boolean(videoSrc && videoSrc.includes('.m3u8'));
+    const isHls = activeServer.type === 'hls' || Boolean(videoSrc && (videoSrc.includes('.m3u8') || videoSrc.includes('/m3u8/')));
 
     // TAREA A & C: En modo HLS nativo, si ocurre un error, verificar si el video avanza
     if (isHls) {
@@ -3282,7 +3282,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
 
       const curSrv = activeServerRef.current;
-      if (videoSrc && (videoSrc.includes('.m3u8') || videoSrc.includes('/api/mm/manifest/') || curSrv?.type === 'hls' || (curSrv as any)?.playable === 'hls')) {
+      const isHlsVideo =
+        Boolean(videoSrc) &&
+        (videoSrc.includes('.m3u8') ||
+          videoSrc.includes('/m3u8/') ||
+          videoSrc.includes('/api/mm/manifest/') ||
+          curSrv?.type === 'hls' ||
+          (curSrv as any)?.playable === 'hls');
+      if (isHlsVideo) {
         if (Hls.isSupported()) {
           let fragErrorCount = 0;
           let isHlsSettled = false;
@@ -3474,10 +3481,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             if (videoRef.current && !isCancelled) {
               setTvSignalDown(false);
               if (pendingMmReseekTimeRef.current > 0) {
-                try {
-                  videoRef.current.currentTime = pendingMmReseekTimeRef.current;
-                } catch (_) { }
+                const reseekTarget = pendingMmReseekTimeRef.current;
                 pendingMmReseekTimeRef.current = 0;
+                if (Math.abs((videoRef.current.currentTime || 0) - reseekTarget) > 3) {
+                  try {
+                    videoRef.current.currentTime = reseekTarget;
+                  } catch (_) { }
+                }
               }
               videoRef.current.muted = true;
               videoRef.current.play().then(() => {
@@ -3543,6 +3553,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   type: isSeriesOrAnime ? 'tv' : 'movie',
                   season: selectedSeasonRef.current,
                   episode: selectedEpisodeRef.current,
+                  serverName: (activeServerRef.current as any)?.mmServerName || undefined,
                   forceRefresh: true,
                   onlyLangs:
                     isAnimeContent ||
@@ -3698,8 +3709,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             advanceToNextServerRef.current(`error fatal de hls.js (${data.details})`);
           });
         } else if (videoRef.current.canPlayType('application/vnd.apple.mpegurl')) {
-          videoRef.current.src = videoSrc;
-          videoRef.current.play().catch(() => { });
+          const nativeEl = videoRef.current;
+          nativeEl.src = videoSrc;
+          applyVolumeToElement(nativeEl);
+          nativeEl.play().catch(() => { });
         }
       } else {
         const directEl = videoRef.current;
@@ -4812,6 +4825,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (isIframeMode || !videoRef.current || !videoSrc) return;
     const isHlsSource =
       videoSrc.includes('.m3u8') ||
+      videoSrc.includes('/m3u8/') ||
       videoSrc.includes('/api/mm/manifest/') ||
       activeServer?.type === 'hls' ||
       (activeServer as any)?.playable === 'hls';
@@ -5199,7 +5213,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setIsRecapActive(time >= recapStart && time <= recapEnd);
     }
     const minDirectDuration = isTestDirect ? 10 : 300;
-    if (isEpisodic && hasNextEpisode && dur > minDirectDuration && dur - time <= 12 && (playbackSettings.autoPlayNext || marathonMode) && countdownToNext === null) {
+    const minWatchedForNext = isTestDirect ? 5 : 240;
+    if (
+      isEpisodic &&
+      hasNextEpisode &&
+      Number.isFinite(dur) &&
+      dur > minDirectDuration &&
+      time >= minWatchedForNext &&
+      dur - time <= 12 &&
+      !videoRef.current.paused &&
+      videoRef.current.readyState >= 2 &&
+      (playbackSettings.autoPlayNext || marathonMode) &&
+      countdownToNext === null
+    ) {
       startNextEpisodeCountdown();
     }
     broadcastImmediate();
@@ -5418,9 +5444,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         <video
           ref={videoRef}
           key={`${corsMode ? 'cors' : 'nocors'}:${selectedSeason}:${selectedEpisode}`}
-          src={(!videoSrc || videoSrc.includes('.m3u8') || videoSrc.includes('/api/mm/manifest/') || activeServer?.type === 'hls' || (activeServer as any)?.playable === 'hls') ? undefined : videoSrc}
+          src={(!videoSrc || videoSrc.includes('.m3u8') || videoSrc.includes('/m3u8/') || videoSrc.includes('/api/mm/manifest/') || activeServer?.type === 'hls' || (activeServer as any)?.playable === 'hls') ? undefined : videoSrc}
           className="relative z-[1] w-full h-full object-contain bg-black"
-          crossOrigin={corsMode && !/(mp4upload\.com|sendvid\.com)/i.test(videoSrc || '') ? 'anonymous' : undefined}
+          crossOrigin={corsMode && !/(mp4upload\.com|sendvid\.com|zilla-networks\.com)/i.test(videoSrc || '') ? 'anonymous' : undefined}
           muted={false}
           playsInline
           preload="auto"
@@ -5507,15 +5533,52 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             handleVideoError();
           }}
           onEnded={() => {
-            if (isEpisodic && hasNextEpisode && (playbackSettings.autoPlayNext || marathonMode)) tryAutoAdvanceEpisode();
-            else setIsPlaying(false);
+            const v = videoRef.current;
+            const dur = v?.duration || 0;
+            const cur = v?.currentTime || 0;
+            const isTestDirectEnd = Boolean(
+              (typeof window !== 'undefined' && (window as any).__CINECAST_TEST) ||
+              (videoSrc && videoSrc.includes('/__test/'))
+            );
+            const reachedRealEnd =
+              isTestDirectEnd ||
+              (Number.isFinite(dur) &&
+                dur >= 300 &&
+                cur >= Math.max(240, dur - 35)) ||
+              (Number.isFinite(dur) && dur >= 60 && dur < 300 && cur >= dur - 10);
+
+            if (!isTestDirectEnd && Number.isFinite(dur) && dur >= 300 && cur < dur - 35) {
+              // Evitar salto falso al capítulo siguiente si un segmento HLS cayó en mitad del episodio
+              logAppError('playback', `Fin prematuro detectado (${Math.round(cur)}s / ${Math.round(dur)}s) — bloqueado salto de capítulo`, {
+                title: media.title,
+                tmdbId: tmdbIdToUse || null,
+                season: selectedSeasonRef.current,
+                episode: selectedEpisodeRef.current,
+                serverName: activeServerRef.current?.name,
+                serverUrl: videoSrc,
+              });
+              setIsPlaying(false);
+              if (lastRealTimeRef.current > 2 && v) {
+                try {
+                  v.currentTime = lastRealTimeRef.current;
+                  void v.play().catch(() => { });
+                } catch (_) { }
+              }
+              return;
+            }
+
+            if (isEpisodic && hasNextEpisode && reachedRealEnd && (playbackSettings.autoPlayNext || marathonMode)) {
+              tryAutoAdvanceEpisode();
+            } else {
+              setIsPlaying(false);
+            }
           }}
           onClick={(e) => {
             const isMobileTouch = !isTvDevice && (isMobilePhone || isCapacitorNative() || (typeof window !== 'undefined' && window.innerWidth < 768));
             if (isMobileTouch) {
               const rect = e.currentTarget.getBoundingClientRect();
               const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
-              const side: 'left' | 'right' | 'center' = relX < 0.35 ? 'left' : relX > 0.65 ? 'right' : 'center';
+              const side: 'left' | 'right' | 'center' = relX < 0.25 ? 'left' : relX > 0.75 ? 'right' : 'center';
               const now = Date.now();
               if (side !== 'center' && lastVideoTapRef.current.side === side && now - lastVideoTapRef.current.ts < 320) {
                 if (singleTapTimerRef.current) {
@@ -6309,24 +6372,46 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   const repSession = getSession();
                   const repCached = getCachedStatus();
                   const repDevice = getDeviceInfo();
-                  fetch('/api/report-broken', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      tmdbId: tmdbIdToUse || null,
+                  const reportPayload = {
+                    tmdbId: tmdbIdToUse || null,
+                    title: media.title,
+                    type: resolveType,
+                    season: isSeriesOrAnime ? selectedSeasonRef.current : undefined,
+                    episode: isSeriesOrAnime ? selectedEpisodeRef.current : undefined,
+                    serverName: srv?.name || '',
+                    serverUrl: srv?.url || videoSrc || '',
+                    buildMarker: (window as any).__cinecastBuild || undefined,
+                    username: repCached?.username || repSession?.username || undefined,
+                    platform: repDevice.platform || repDevice.name || undefined,
+                  };
+                  Promise.all([
+                    fetch('/api/report-broken', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify(reportPayload),
+                    })
+                      .then((r) => r.ok)
+                      .catch(() => false),
+                    submitLicenseClientReport({
+                      kind: 'broken',
+                      category: 'broken_media',
+                      message: `Contenido reportado como caído (${srv?.name || 'sin servidor'})`,
                       title: media.title,
-                      type: resolveType,
+                      tmdbId: tmdbIdToUse || null,
                       season: isSeriesOrAnime ? selectedSeasonRef.current : undefined,
                       episode: isSeriesOrAnime ? selectedEpisodeRef.current : undefined,
                       serverName: srv?.name || '',
                       serverUrl: srv?.url || videoSrc || '',
-                      buildMarker: (window as any).__cinecastBuild || undefined,
-                      username: repCached?.username || repSession?.username || undefined,
+                      buildId: (window as any).__cinecastBuild || undefined,
                       platform: repDevice.platform || repDevice.name || undefined,
                     }),
-                  })
-                    .then((r) => (r.ok ? triggerSignalToast('🚩 Reporte guardado en Configuración') : triggerSignalToast('No se pudo guardar el reporte')))
-                    .catch(() => triggerSignalToast('No se pudo guardar el reporte'));
+                  ]).then(([okLocal, okPanel]) => {
+                    if (okLocal || okPanel) {
+                      triggerSignalToast('🚩 Reporte guardado (y enviado al panel)');
+                    } else {
+                      triggerSignalToast('No se pudo guardar el reporte');
+                    }
+                  });
                   setShowSettingsMenu(false);
                 }}
                 className="w-full px-3 py-2 rounded-xl bg-zinc-900 hover:bg-red-950/70 text-zinc-300 hover:text-red-300 border border-zinc-800 hover:border-red-500/40 text-xs font-bold flex items-center gap-2 transition"

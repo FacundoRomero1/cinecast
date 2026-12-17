@@ -167,3 +167,17 @@ dialog::backdrop { background: rgba(0, 0, 0, .6); }
 .invite-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
 .invite-row label { flex: 1 1 140px; }
 .invite-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* ---------- Reportes y errores por cuenta ---------- */
+.reports-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; padding: 12px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--border); }
+.reports-toolbar label { flex: 1 1 130px; }
+.reports-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow-y: auto; }
+.report-item { padding: 11px 12px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--border); display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.report-item.resolved { opacity: .6; }
+.report-main { min-width: 0; flex: 1; }
+.report-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 12px; }
+.report-tag { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; padding: 2px 7px; border-radius: 999px; border: 1px solid; }
+.report-tag.broken { color: #fbbf24; border-color: #5a3d0a; background: #21180a; }
+.report-tag.error { color: #fca5a5; border-color: #5a1d1d; background: #220f0f; }
+.report-msg { font-size: 13px; color: var(--text); word-break: break-word; }
+.report-meta { font-size: 11px; color: var(--muted); margin-top: 3px; word-break: break-all; }

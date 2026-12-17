@@ -505,6 +505,59 @@ export async function pushCloudMyList(
   }
 }
 
+export interface LicenseReportInput {
+  kind: 'error' | 'broken';
+  category?: string;
+  message: string;
+  detail?: string;
+  platform?: string;
+  buildId?: string;
+  title?: string;
+  tmdbId?: number | string | null;
+  season?: number;
+  episode?: number;
+  serverName?: string;
+  serverUrl?: string;
+}
+
+export async function submitLicenseClientReport(payload: LicenseReportInput): Promise<boolean> {
+  const session = getSession();
+  if (LICENSE_DISABLED || !session?.token || !payload?.message) return false;
+  try {
+    const profileId = getEffectiveProfileId();
+    const profiles = getCachedStatus()?.profiles || [];
+    const profileName = profiles.find((p) => p.id === profileId)?.name || '';
+    const dev = getDeviceInfo();
+    const res = await fetch(`${LICENSE_SERVER_URL}/api/client/reports`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify({
+        kind: payload.kind,
+        category: payload.category,
+        message: payload.message,
+        detail: payload.detail,
+        profileId: profileId ?? undefined,
+        profileName: profileName || undefined,
+        platform: payload.platform || dev.platform || dev.name || 'web',
+        buildId: payload.buildId,
+        title: payload.title,
+        tmdbId: payload.tmdbId,
+        season: payload.season,
+        episode: payload.episode,
+        serverName: payload.serverName,
+        serverUrl: payload.serverUrl,
+      }),
+      keepalive: true,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * ¿Mostrar las opciones avanzadas (diagnóstico, servidores, TMDB, reportes…)?
  * Sí para cuentas admin y cuando el control de cuentas está desactivado (desarrollo).
