@@ -47,6 +47,8 @@ export async function getServers(title: string, episode: number): Promise<AnimeS
               if (!m.url || typeof m.url !== 'string') return null;
               const finalUrl = normalizeAnimeAv1Url(m.url);
               const lowerUrl = finalUrl.toLowerCase();
+              // UPNShare (animeav1.uns.bio) siempre devuelve "access blocked on this domain" fuera de animeav1.com
+              if (lowerUrl.includes('animeav1.uns.bio') || lowerUrl.includes('uns.bio/')) return null;
               const isHls = isAnimeAv1Hls(finalUrl, m.server);
               if (!isHls && lowerUrl.includes('mp4upload.com/embed-')) {
                 const ext = await extractMp4UploadDirect(finalUrl, 'https://animeav1.com/');
@@ -125,6 +127,8 @@ export async function getServers(title: string, episode: number): Promise<AnimeS
                     for (const link of links) {
                       if (link.url) {
                         const finalUrl = normalizeAnimeAv1Url(link.url);
+                        const lowerUrl = finalUrl.toLowerCase();
+                        if (lowerUrl.includes('animeav1.uns.bio') || lowerUrl.includes('uns.bio/')) continue;
                         const isHls = isAnimeAv1Hls(finalUrl, link.server);
                         results.push({
                           provider: 'animeav1',

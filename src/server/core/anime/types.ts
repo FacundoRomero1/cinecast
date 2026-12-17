@@ -5,6 +5,7 @@ export interface AnimeServer {
   url: string;
   type: 'hls' | 'mp4' | 'iframe';
   language: 'latino' | 'sub' | 'es';
+  referrer?: string;
   audioLangs?: string[];
   qualityScore?: number;
 }

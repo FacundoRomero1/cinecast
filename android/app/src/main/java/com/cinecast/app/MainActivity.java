@@ -83,10 +83,16 @@ public class MainActivity extends BridgeActivity {
         "var btn=document.getElementById('go')||Array.from(document.querySelectorAll('button,[role=button]')).find(function(b){var t=(b.innerText||'').trim().toLowerCase();return (t==='reproducir'||t.startsWith('reproducir'))&&!b.disabled&&b.offsetParent!==null;});" +
         "if(btn){window.__cineMmClicked=true;try{btn.click();}catch(_){}}" +
         "}" +
+        "var DEAD_RE=/unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted/i;" +
+        "var DEAD_RE_WAIT=null;" +
         "function sweep(){" +
         "try{" +
         "tryAutoPlayMM();" +
         "var vw=window.innerWidth,vh=window.innerHeight,hasVid=Boolean(document.querySelector('video'));" +
+        "if(!hasVid&&!window.__cineDeadSent){" +
+        "var bodyTxt=(document.body?document.body.innerText:'').slice(0,600);" +
+        "if(bodyTxt&&DEAD_RE.test(bodyTxt)){window.__cineDeadSent=true;try{window.top.postMessage({type:'cinecast-embed-dead',host:h,reason:'embed-error-page'},'*');}catch(_){}}" +
+        "}" +
         "var nodes=document.querySelectorAll('div,section,aside,iframe,a,button');" +
         "for(var i=0;i<nodes.length;i++){" +
         "var el=nodes[i];if(!el||el.id==='__cine_ad_quarantine'||(el.closest&&el.closest('#__cine_ad_quarantine')))continue;" +
@@ -101,7 +107,7 @@ public class MainActivity extends BridgeActivity {
         "if(el.id==='adbd'){quarantine(el);continue;}" +
         "var cs=window.getComputedStyle(el);" +
         "if(cs.position!=='fixed'&&cs.position!=='absolute')continue;" +
-        "var z=parseInt(cs.zIndex,10)||0;if(z<50)continue;" +
+        "var z=parseInt(cs.zIndex,10)||0;if(z<20)continue;" +
         "var txt=(el.innerText||'').slice(0,400);" +
         "if(txt&&RE.test(txt)){quarantine(el);continue;}" +
         "if(hasVid&&z>=9999){var r=el.getBoundingClientRect();if(r.width>=vw*0.65&&r.height>=vh*0.65&&!txt.trim()&&!el.querySelector('button,input,select')){quarantine(el);continue;}}" +
@@ -260,8 +266,11 @@ public class MainActivity extends BridgeActivity {
                         boolean isZillaStream =
                             lower.contains("zilla-networks.com")
                             && (lower.contains("/m3u8/") || lower.contains("/segs/") || lower.contains(".m3u8") || lower.contains(".ts") || lower.contains(".html"));
+                        boolean isVidcacheStream =
+                            lower.contains("vidcache.net")
+                            && lower.contains(".mp4");
                         if ((lower.startsWith("http://") || lower.startsWith("https://"))
-                                && (isUqloadStream || isZillaStream)) {
+                                && (isUqloadStream || isZillaStream || isVidcacheStream)) {
                             try {
                                 HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
                                 conn.setInstanceFollowRedirects(true);
@@ -270,10 +279,20 @@ public class MainActivity extends BridgeActivity {
                                 Map<String, String> reqHeaders = request.getRequestHeaders();
                                 String ua = reqHeaders != null ? reqHeaders.get("User-Agent") : null;
                                 conn.setRequestProperty("User-Agent", ua != null ? ua : "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36");
-                                String refBase = isZillaStream ? "https://player.zilla-networks.com/" : "https://uqload.vc/";
-                                String origBase = isZillaStream ? "https://player.zilla-networks.com" : "https://uqload.vc";
+                                String refBase = isZillaStream
+                                    ? "https://player.zilla-networks.com/"
+                                    : (isVidcacheStream ? "https://www.yourupload.com/" : "https://uqload.vc/");
+                                String origBase = isZillaStream
+                                    ? "https://player.zilla-networks.com"
+                                    : (isVidcacheStream ? "https://www.yourupload.com" : "https://uqload.vc");
                                 conn.setRequestProperty("Referer", refBase);
                                 conn.setRequestProperty("Origin", origBase);
+                                conn.setRequestProperty("Accept", "*/*");
+                                if (isZillaStream) {
+                                    conn.setRequestProperty("Sec-Fetch-Dest", "empty");
+                                    conn.setRequestProperty("Sec-Fetch-Mode", "cors");
+                                    conn.setRequestProperty("Sec-Fetch-Site", "same-origin");
+                                }
                                 String range = reqHeaders != null ? reqHeaders.get("Range") : null;
                                 if (range != null && !range.isEmpty()) {
                                     conn.setRequestProperty("Range", range);
@@ -283,11 +302,13 @@ public class MainActivity extends BridgeActivity {
                                     String ct = conn.getContentType();
                                     String mime = (lower.contains(".m3u8") || lower.contains("/m3u8/"))
                                         ? "application/vnd.apple.mpegurl"
-                                        : (lower.contains(".ts") || lower.contains("/segs/"))
+                                        : lower.contains(".ts")
                                             ? "video/mp2t"
                                             : lower.contains(".mp4")
                                                 ? "video/mp4"
-                                                : (ct != null ? ct.split(";")[0].trim() : "application/octet-stream");
+                                                : lower.contains("/segs/")
+                                                    ? "application/octet-stream"
+                                                    : (ct != null ? ct.split(";")[0].trim() : "application/octet-stream");
                                     Map<String, String> respHeaders = new HashMap<>();
                                     respHeaders.put("Access-Control-Allow-Origin", "*");
                                     respHeaders.put("Access-Control-Allow-Headers", "*");

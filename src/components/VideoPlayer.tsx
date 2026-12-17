@@ -1095,20 +1095,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [isEpisodic, tmdbIdToUse, media.seasonsCount, media.seasons]);
 
   // 2. Cargar listado real de episodios para la temporada seleccionada y clampear si supera el máximo
+  const deadEmbedUrlHandledRef = useRef<string>('');
   useEffect(() => {
     if (!isEpisodic || tmdbIdToUse <= 0) return;
-    const cacheKey = `tv_${tmdbIdToUse}_s_${selectedSeason}`;
-    if (tvDataMemoryCache.current.has(cacheKey)) {
-      const cached = tvDataMemoryCache.current.get(cacheKey);
-      const eps = cached.episodes || [];
+
+    const applySeasonEpisodes = (eps: RealEpisodeInfo[]) => {
       setRealEpisodes(eps);
-      const maxAllowed = Math.max(eps.length, (episode?.seasonNumber === selectedSeason && episode?.episodeNumber) ? episode.episodeNumber : 0);
-      if (eps.length > 0 && selectedEpisode > maxAllowed) {
-        setSelectedEpisode(1);
-        setEpisodeNotExistsWarning(`El episodio ${selectedEpisode} no existe en la Temporada ${selectedSeason}. Se volvió al episodio 1.`);
+      if (eps.length === 0) {
+        setEpisodeNotExistsWarning(null);
+        return;
+      }
+      const maxRealEp = eps.reduce(
+        (mx, e) => Math.max(mx, Number(e.episode || (e as any).episodeNumber || 0)),
+        eps.length
+      );
+      if (selectedEpisode > maxRealEp) {
+        setSelectedEpisode(maxRealEp);
+        onRequestEpisodeChange?.(selectedSeason, maxRealEp);
+        setEpisodeNotExistsWarning(
+          `La Temporada ${selectedSeason} tiene hasta el episodio ${maxRealEp}. Ajustado a E${maxRealEp}.`
+        );
+        triggerSignalToast(`Temporada ${selectedSeason}: último episodio disponible E${maxRealEp}`);
       } else {
         setEpisodeNotExistsWarning(null);
       }
+    };
+
+    const cacheKey = `tv_${tmdbIdToUse}_s_${selectedSeason}`;
+    if (tvDataMemoryCache.current.has(cacheKey)) {
+      const cached = tvDataMemoryCache.current.get(cacheKey);
+      applySeasonEpisodes(cached.episodes || []);
       return;
     }
 
@@ -1119,15 +1135,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         if (!isMounted || !d) return;
         const eps = Array.isArray(d.episodes) && d.episodes.length > 0 ? d.episodes : [];
         tvDataMemoryCache.current.set(cacheKey, { episodes: eps });
-        setRealEpisodes(eps);
-
-        const maxAllowed = Math.max(eps.length, (episode?.seasonNumber === selectedSeason && episode?.episodeNumber) ? episode.episodeNumber : 0);
-        if (eps.length > 0 && selectedEpisode > maxAllowed) {
-          setSelectedEpisode(1);
-          setEpisodeNotExistsWarning(`El episodio ${selectedEpisode} no existe en la Temporada ${selectedSeason}. Se volvió al episodio 1.`);
-        } else {
-          setEpisodeNotExistsWarning(null);
-        }
+        applySeasonEpisodes(eps);
       })
       .catch(() => {
         if (!isMounted) return;
@@ -2646,11 +2654,30 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (document.activeElement?.tagName === 'IFRAME') setTimeout(() => window.focus(), 50);
     };
     window.addEventListener('click', handleCaptureClick, true);
+    const onEmbedMessage = (ev: MessageEvent) => {
+      if (ev?.data?.type !== 'cinecast-embed-dead') return;
+      const curUrl = activeServerRef.current?.url || '';
+      if (!curUrl || deadEmbedUrlHandledRef.current === curUrl) return;
+      if (activeServerRef.current?.type !== 'iframe' && !curUrl.includes('embed')) return;
+      deadEmbedUrlHandledRef.current = curUrl;
+      logAppError('playback', `Iframe bloqueado/caído (${ev.data.host || activeServerRef.current?.name || 'embed'})`, {
+        title: mediaRef.current?.title,
+        tmdbId: tmdbIdToUse || null,
+        season: isSeriesOrAnime ? selectedSeasonRef.current : undefined,
+        episode: isSeriesOrAnime ? selectedEpisodeRef.current : undefined,
+        serverName: activeServerRef.current?.name,
+        serverUrl: curUrl,
+      });
+      triggerSignalToastRef.current('Servidor no disponible, probando alternativa...');
+      advanceToNextServerRef.current(`embed caído/bloqueado (${ev.data.host || 'iframe'})`);
+    };
+    window.addEventListener('message', onEmbedMessage);
     return () => {
       window.removeEventListener('click', handleCaptureClick, true);
+      window.removeEventListener('message', onEmbedMessage);
       window.open = originalWindowOpen;
     };
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Error de vídeo: reintento sin CORS y luego fallback visible ──────────
   const handleSelectServer = useCallback((index: number, opts?: { auto?: boolean }) => {
@@ -5446,7 +5473,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           key={`${corsMode ? 'cors' : 'nocors'}:${selectedSeason}:${selectedEpisode}`}
           src={(!videoSrc || videoSrc.includes('.m3u8') || videoSrc.includes('/m3u8/') || videoSrc.includes('/api/mm/manifest/') || activeServer?.type === 'hls' || (activeServer as any)?.playable === 'hls') ? undefined : videoSrc}
           className="relative z-[1] w-full h-full object-contain bg-black"
-          crossOrigin={corsMode && !/(mp4upload\.com|sendvid\.com|zilla-networks\.com)/i.test(videoSrc || '') ? 'anonymous' : undefined}
+          crossOrigin={corsMode && !/(mp4upload\.com|sendvid\.com|zilla-networks\.com|vidcache\.net)/i.test(videoSrc || '') ? 'anonymous' : undefined}
           muted={false}
           playsInline
           preload="auto"
@@ -6105,9 +6132,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     className="bg-zinc-800 text-white rounded-md px-1.5 py-0.5 text-[11px] font-bold border border-zinc-600 outline-none hover:bg-zinc-700 cursor-pointer"
                   >
                     {(realEpisodes.length > 0
-                      ? (realEpisodes.some((e) => e.episode === selectedEpisode)
-                        ? realEpisodes
-                        : [...realEpisodes, { season: selectedSeason, episode: selectedEpisode, title: `Episodio ${selectedEpisode}` }].sort((a, b) => a.episode - b.episode))
+                      ? [...realEpisodes].sort((a, b) => a.episode - b.episode)
                       : Array.from({ length: Math.max(selectedEpisode, realSeasons.find((s) => s.seasonNumber === selectedSeason)?.episodeCount || 8) }, (_, i) => ({
                         season: selectedSeason,
                         episode: i + 1,

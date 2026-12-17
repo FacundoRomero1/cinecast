@@ -534,10 +534,21 @@ const GAMBLING_SHIELD = `(function(){
     } catch(_){ return false; }
   }
 
+  var DEAD_RE = /unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted/i;
+
   function sweep(){
     try {
+      var h = location.hostname || '';
+      if (!h || h === 'localhost' || h === '127.0.0.1') return;
       var vw = window.innerWidth, vh = window.innerHeight;
       var hasVideo = Boolean(document.querySelector('video'));
+      if (!hasVideo && !window.__cineDeadSent) {
+        var btxt = (document.body ? document.body.innerText : '').slice(0, 600);
+        if (btxt && DEAD_RE.test(btxt)) {
+          window.__cineDeadSent = true;
+          try { window.top.postMessage({ type: 'cinecast-embed-dead', host: h, reason: 'embed-error-page' }, '*'); } catch(_){}
+        }
+      }
       var nodes = document.querySelectorAll('a[href], iframe[src], div, section, aside, button');
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i];
@@ -558,7 +569,7 @@ const GAMBLING_SHIELD = `(function(){
         var cs = window.getComputedStyle(el);
         if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
         var z = parseInt(cs.zIndex, 10) || 0;
-        if (z < 50) continue;
+        if (z < 20) continue;
         var r = el.getBoundingClientRect();
         if (isAdOrScareNode(el)) {
           quarantineNode(el);
@@ -1151,6 +1162,16 @@ function createWindow() {
       if (details.url && details.url.includes('cloudwindow-route.com')) {
         headers['Referer'] = 'https://vidlink.pro/';
         headers['Origin'] = 'https://vidlink.pro';
+      } else if (details.url && details.url.includes('zilla-networks.com')) {
+        headers['Referer'] = 'https://player.zilla-networks.com/';
+        headers['Origin'] = 'https://player.zilla-networks.com';
+        headers['Accept'] = '*/*';
+        headers['Sec-Fetch-Dest'] = 'empty';
+        headers['Sec-Fetch-Mode'] = 'cors';
+        headers['Sec-Fetch-Site'] = 'same-origin';
+      } else if (details.url && details.url.includes('vidcache.net')) {
+        headers['Referer'] = 'https://www.yourupload.com/';
+        headers['Origin'] = 'https://www.yourupload.com';
       } else if (isEmbedHost) {
         // Asignar el propio host como Referer y Origin para pasar verificaciones anti-hotlinking
         headers['Referer'] = `${urlObj.protocol}//${urlObj.hostname}/`;

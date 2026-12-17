@@ -9,6 +9,7 @@ import { createCatalogRouter, type CatalogItem, type CatalogRouterOptions } from
 import { createClientLogRouter, isLoopbackIp } from './routes/clientlog.js';
 import { clearMovieMasterCaches, createMovieMasterRouter } from './moviemaster.js';
 import { clearLatanimeCaches } from './anime/latanime.js';
+import { clearTioAnimeCaches } from './anime/tioanime.js';
 import { clearSportsCoreCaches } from './sports.js';
 import { clearHomeCurationCache } from './homeCuration.js';
 import { createDiagnosticsRouter, type DiagnosticsOptions } from './routes/diagnostics.js';
@@ -160,7 +161,7 @@ export function createApp(options: CreateAppOptions): Express {
   // Admin: recargar el servidor (limpia cachés en memoria, breakers y penalizaciones sin afectar sesiones/usuarios)
   app.post('/api/admin/reload-server', (_req, res) => {
     const mmCount = clearMovieMasterCaches();
-    const latCount = clearLatanimeCaches();
+    const latCount = clearLatanimeCaches() + clearTioAnimeCaches();
     clearSportsCoreCaches();
     const sportsCount = clearSportsRoutesCaches();
     const homeCount = clearHomeCurationCache();

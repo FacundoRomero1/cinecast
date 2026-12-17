@@ -5,6 +5,7 @@ import { getServers as getAnimeFLVServers } from './animeflv.js';
 import { getServers as getJKAnimeServers } from './jkanime.js';
 import { getServers as getAnimeLatinoServers } from './animelatinohd.js';
 import { getServers as getLatanimeServers } from './latanime.js';
+import { getServers as getTioAnimeServers } from './tioanime.js';
 import type { AnimeServer, QualityScoreRecord } from './types.js';
 import { validateStreamDuration } from './validator.js';
 
@@ -91,23 +92,31 @@ export async function resolveAnimeServers(
 ): Promise<AnimeServer[]> {
   console.log(`[AnimeOrchestrator] Consultando fuentes de anime para "${title}" (tmdbId=${tmdbId}, ep=${episode}, T${season}E${localEpisode ?? episode}, runtime=${expectedRuntimeMinutes}m)...`);
 
-  // Consultar en paralelo a JKAnime, AnimeAV1, AnimeFLV (deadline duro 3.5 s), AnimeLatinoHD y Latanime
+  // Consultar en paralelo a JKAnime, AnimeAV1, AnimeFLV (3.5s), AnimeLatinoHD, Latanime y TioAnime (6s)
   const animeFlvWithDeadline = Promise.race<AnimeServer[]>([
     getAnimeFLVServers(title, episode),
     new Promise<AnimeServer[]>((resolve) => setTimeout(() => resolve([]), 3500)),
   ]);
-  const [jkSettled, av1Settled, flvSettled, latinoSettled, latanimeSettled] = await Promise.allSettled([
+  const tioAnimeWithDeadline = Promise.race<AnimeServer[]>([
+    getTioAnimeServers(title, episode),
+    new Promise<AnimeServer[]>((resolve) => setTimeout(() => resolve([]), 6000)),
+  ]);
+  const [jkSettled, av1Settled, flvSettled, latinoSettled, latanimeSettled, tioSettled] = await Promise.allSettled([
     getJKAnimeServers(title, episode),
     getAnimeAV1Servers(title, episode),
     animeFlvWithDeadline,
     getAnimeLatinoServers(title, episode, tmdbId),
     getLatanimeServers(title, episode, tmdbId, season, localEpisode),
+    tioAnimeWithDeadline,
   ]);
 
   const rawServers: AnimeServer[] = [];
 
   if (av1Settled.status === 'fulfilled' && Array.isArray(av1Settled.value)) {
     rawServers.push(...av1Settled.value);
+  }
+  if (tioSettled.status === 'fulfilled' && Array.isArray(tioSettled.value)) {
+    rawServers.push(...tioSettled.value);
   }
   if (jkSettled.status === 'fulfilled' && Array.isArray(jkSettled.value)) {
     rawServers.push(...jkSettled.value);
@@ -122,12 +131,16 @@ export async function resolveAnimeServers(
     rawServers.push(...latanimeSettled.value);
   }
 
+  // Excluir espejos que siempre muestran bloqueo de dominio o captchas intrusivos (UPNShare, Netu)
+  const BLOCKED_ANIME_HOST_RE = /animeav1\.uns\.bio|uns\.bio\/|hqq\.tv/i;
+  const LOW_TRUST_IFRAME_RE = /filemoon\.|doodstream\.|dood\./i;
+
   // Recopilar todos los servidores encontrados y aplicar QualityScore
   const scoredServers: AnimeServer[] = [];
   const seenUrls = new Set<string>();
 
   for (const srv of rawServers) {
-    if (!srv.url || seenUrls.has(srv.url)) continue;
+    if (!srv.url || seenUrls.has(srv.url) || BLOCKED_ANIME_HOST_RE.test(srv.url)) continue;
     seenUrls.add(srv.url);
 
     const score = getQualityScore(srv.provider, tmdbId, episode);
@@ -198,6 +211,12 @@ export async function resolveAnimeServers(
     const priorityB = b.type === 'hls' ? 0 : b.type === 'mp4' ? 1 : 2;
     if (priorityA !== priorityB) {
       return priorityA - priorityB;
+    }
+
+    const lowTrustA = LOW_TRUST_IFRAME_RE.test(`${a.name} ${a.url}`) ? 1 : 0;
+    const lowTrustB = LOW_TRUST_IFRAME_RE.test(`${b.name} ${b.url}`) ? 1 : 0;
+    if (lowTrustA !== lowTrustB) {
+      return lowTrustA - lowTrustB;
     }
 
     const scoreDiff = (b.qualityScore ?? 1.0) - (a.qualityScore ?? 1.0);
