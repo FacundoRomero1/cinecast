@@ -279,17 +279,25 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   // B6: playbackSettings.volume (0..1) como única fuente de verdad persistida en audioPrefs
   const [playbackSettings, setPlaybackSettings] = useState<PlaybackSettings>(() => {
     let vol01 = 1;
+    let saved: Partial<PlaybackSettings> = {};
     try {
+      const rawSettings = typeof window !== 'undefined' ? localStorage.getItem('cinecast_playback_settings_v1') : null;
+      if (rawSettings) {
+        const parsed = JSON.parse(rawSettings);
+        if (parsed && typeof parsed === 'object') saved = parsed;
+      }
       const raw = typeof window !== 'undefined' ? localStorage.getItem('cinecast_volume_v1') : null;
       if (raw !== null && raw !== '') {
         const n = Number(raw);
         if (Number.isFinite(n)) vol01 = n > 1 ? Math.max(0, Math.min(1, n / 100)) : Math.max(0, Math.min(1, n));
+      } else if (typeof saved.volume === 'number' && Number.isFinite(saved.volume)) {
+        vol01 = saved.volume > 1 ? Math.max(0, Math.min(1, saved.volume / 100)) : Math.max(0, Math.min(1, saved.volume));
       }
     } catch (_) { }
     return {
-      autoPlayNext: true,
-      autoSkipIntro: true,
-      nextEpisodeDelay: 5,
+      autoPlayNext: typeof saved.autoPlayNext === 'boolean' ? saved.autoPlayNext : true,
+      autoSkipIntro: typeof saved.autoSkipIntro === 'boolean' ? saved.autoSkipIntro : true,
+      nextEpisodeDelay: typeof saved.nextEpisodeDelay === 'number' && Number.isFinite(saved.nextEpisodeDelay) ? saved.nextEpisodeDelay : 5,
       volume: vol01,
     };
   });
@@ -297,25 +305,47 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => {
     let vol01 = 1;
     let muted = false;
+    let saved: Partial<AudioSettings> = {};
     try {
+      const rawSettings = typeof window !== 'undefined' ? localStorage.getItem('cinecast_audio_settings_v1') : null;
+      if (rawSettings) {
+        const parsed = JSON.parse(rawSettings);
+        if (parsed && typeof parsed === 'object') saved = parsed;
+      }
       const raw = typeof window !== 'undefined' ? localStorage.getItem('cinecast_volume_v1') : null;
       if (raw !== null && raw !== '') {
         const n = Number(raw);
         if (Number.isFinite(n)) vol01 = n > 1 ? Math.max(0, Math.min(1, n / 100)) : Math.max(0, Math.min(1, n));
+      } else if (typeof saved.volume === 'number' && Number.isFinite(saved.volume)) {
+        vol01 = saved.volume > 1 ? Math.max(0, Math.min(1, saved.volume / 100)) : Math.max(0, Math.min(1, saved.volume));
       }
-      muted = typeof window !== 'undefined' && localStorage.getItem('cinecast_muted_v1') === 'true';
+      const rawMuted = typeof window !== 'undefined' ? localStorage.getItem('cinecast_muted_v1') : null;
+      muted = rawMuted !== null ? rawMuted === 'true' : Boolean(saved.isMuted);
     } catch (_) { }
     return {
       volume: Math.round(vol01 * 100),
       isMuted: muted,
-      preset: 'standard',
-      bassGain: 0,
-      midGain: 0,
-      trebleGain: 0,
-      compressorEnabled: false,
-      dialogueBoost: false,
+      preset: saved.preset || 'standard',
+      bassGain: typeof saved.bassGain === 'number' && Number.isFinite(saved.bassGain) ? saved.bassGain : 0,
+      midGain: typeof saved.midGain === 'number' && Number.isFinite(saved.midGain) ? saved.midGain : 0,
+      trebleGain: typeof saved.trebleGain === 'number' && Number.isFinite(saved.trebleGain) ? saved.trebleGain : 0,
+      compressorEnabled: Boolean(saved.compressorEnabled),
+      dialogueBoost: Boolean(saved.dialogueBoost),
     };
   });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cinecast_audio_settings_v1', JSON.stringify(audioSettings));
+      localStorage.setItem('cinecast_muted_v1', String(Boolean(audioSettings.isMuted)));
+    } catch (_) { }
+  }, [audioSettings]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cinecast_playback_settings_v1', JSON.stringify(playbackSettings));
+    } catch (_) { }
+  }, [playbackSettings]);
 
   const playbackSettingsRef = useRef<PlaybackSettings>(playbackSettings);
   playbackSettingsRef.current = playbackSettings;

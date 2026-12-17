@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import {
   getClientBuildId,
   fetchServerHealth,
@@ -12,12 +12,14 @@ import {
 } from '../app/syncDiagnostic';
 import { deviceSync, type ConnectionEventEntry } from '../services/deviceSync';
 import { useAppRuntime } from '../app/AppRuntime';
+import { isAdminUser, subscribeLicenseStatus } from '../license/licenseClient';
 import { computeSyncAuditReport, type SyncSample, type SyncAuditReport } from '../app/syncAuditor';
 import { extractCleanRouteAndEp } from '../services/embedService';
-import { Server, RefreshCw, CheckCircle2, XCircle, AlertTriangle, Cpu, Activity } from 'lucide-react';
+import { Server, RefreshCw, CheckCircle2, XCircle, AlertTriangle, Cpu, Activity, RotateCcw } from 'lucide-react';
 
 export const ConnectionDiagnosticSection: React.FC = () => {
   const { deviceRole, roomId, devices } = useAppRuntime();
+  const isAdmin = useSyncExternalStore(subscribeLicenseStatus, isAdminUser);
 
   const [clientBuildId, setClientBuildId] = useState<string>('');
   const [serverBuildId, setServerBuildId] = useState<string>('cargando...');
@@ -26,6 +28,8 @@ export const ConnectionDiagnosticSection: React.FC = () => {
   const [isTesting, setIsTesting] = useState<boolean>(false);
   const [testSteps, setTestSteps] = useState<ConnectionTestStep[] | null>(null);
   const [isClearing, setIsClearing] = useState<boolean>(false);
+  const [isReloadingServer, setIsReloadingServer] = useState<boolean>(false);
+  const [reloadServerMessage, setReloadServerMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [isRecordingPerf, setIsRecordingPerf] = useState<boolean>(false);
   const [perfElapsedSec, setPerfElapsedSec] = useState<number>(0);
   const [perfReportText, setPerfReportText] = useState<string>('');
@@ -231,6 +235,34 @@ export const ConnectionDiagnosticSection: React.FC = () => {
   const handleClearCache = async () => {
     setIsClearing(true);
     await clearCacheAndReload();
+  };
+
+  const handleReloadServer = async () => {
+    setIsReloadingServer(true);
+    setReloadServerMessage(null);
+    try {
+      const res = await fetch('/api/admin/reload-server', { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setReloadServerMessage({
+          ok: false,
+          text: data?.error || `Error HTTP ${res.status} al recargar cachés del servidor`,
+        });
+      } else {
+        const cl = data.cleared || {};
+        setReloadServerMessage({
+          ok: true,
+          text: `Servidor recargado (RSS: ${data.rssMb ?? '-'} MB). Cachés limpiadas: MM=${cl.moviemaster ?? 0}, Latanime=${cl.latanime ?? 0}, Deportes=${cl.sportsHls ?? 0}, Inicio=${cl.homeCuration ?? 0}.`,
+        });
+      }
+    } catch (err: any) {
+      setReloadServerMessage({
+        ok: false,
+        text: err?.message || 'Error de red al recargar el servidor',
+      });
+    } finally {
+      setIsReloadingServer(false);
+    }
   };
 
   // PARTE 3 (Paso 7): Grabación de rendimiento cada 5 s durante 2 min (o con CINECAST_DEBUG_PERF=1)
@@ -695,7 +727,37 @@ export const ConnectionDiagnosticSection: React.FC = () => {
           <RefreshCw className="w-4 h-4" />
           <span>{isClearing ? 'Limpiando...' : 'Limpiar caché y recargar'}</span>
         </button>
+
+        {isAdmin && (
+          <button
+            type="button"
+            data-testid="btn-admin-reload-server"
+            onClick={handleReloadServer}
+            disabled={isReloadingServer}
+            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-600 text-white font-bold text-xs flex items-center justify-center gap-2 border border-rose-500/40 transition disabled:opacity-50"
+          >
+            <RotateCcw className={`w-4 h-4 ${isReloadingServer ? 'animate-spin' : ''}`} />
+            <span>{isReloadingServer ? 'Recargando servidor...' : 'Recargar servidor (limpiar cachés)'}</span>
+          </button>
+        )}
       </div>
+
+      {reloadServerMessage && (
+        <div
+          className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+            reloadServerMessage.ok
+              ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
+              : 'bg-red-950/40 border-red-500/40 text-red-200'
+          }`}
+        >
+          {reloadServerMessage.ok ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+          ) : (
+            <XCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+          )}
+          <span>{reloadServerMessage.text}</span>
+        </div>
+      )}
 
       {perfReportText && (
         <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">

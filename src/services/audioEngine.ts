@@ -11,6 +11,7 @@ export class AudioEngine {
   private currentElement: HTMLMediaElement | null = null;
   private isAttached: boolean = false;
   private lastSettings: AudioSettings | null = null;
+  private elementSourceCache = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -67,7 +68,18 @@ export class AudioEngine {
     this.currentElement = null;
   }
 
+  public isGraphActive(): boolean {
+    return Boolean(this.audioCtx && this.audioCtx.state === 'running' && this.isAttached);
+  }
+
   public init(mediaElement: HTMLMediaElement) {
+    if (this.currentElement === mediaElement && this.isAttached) {
+      this.audioCtx?.resume().catch(() => {});
+      if (this.lastSettings) {
+        this.applySettings(this.lastSettings);
+      }
+      return;
+    }
     if (this.currentElement && this.currentElement !== mediaElement) {
       this.reset();
     }
@@ -87,7 +99,9 @@ export class AudioEngine {
         this.lastSettings.preset === 'standard' &&
         !this.lastSettings.compressorEnabled &&
         !this.lastSettings.dialogueBoost &&
-        this.lastSettings.bassGain === 0
+        this.lastSettings.bassGain === 0 &&
+        this.lastSettings.midGain === 0 &&
+        this.lastSettings.trebleGain === 0
       );
 
       // Si es estándar, no conectamos createMediaElementSource para permitir que canales IPTV arranquen directo
@@ -104,7 +118,14 @@ export class AudioEngine {
     // Sin crossOrigin, un MediaElementSource de origen remoto emite silencio: no enganchar el grafo.
     if (mediaElement.crossOrigin === null) return;
     try {
-      this.sourceNode = this.audioCtx.createMediaElementSource(mediaElement);
+      let cachedSrc = this.elementSourceCache.get(mediaElement);
+      if (!cachedSrc) {
+        cachedSrc = this.audioCtx.createMediaElementSource(mediaElement);
+        this.elementSourceCache.set(mediaElement, cachedSrc);
+      } else {
+        try { cachedSrc.disconnect(); } catch (_) {}
+      }
+      this.sourceNode = cachedSrc;
 
       this.bassNode = this.audioCtx.createBiquadFilter();
       this.bassNode.type = 'lowshelf';
@@ -152,7 +173,9 @@ export class AudioEngine {
     const isStandard = settings.preset === 'standard' &&
       !settings.compressorEnabled &&
       !settings.dialogueBoost &&
-      settings.bassGain === 0;
+      settings.bassGain === 0 &&
+      settings.midGain === 0 &&
+      settings.trebleGain === 0;
 
     if (!isStandard && this.audioCtx && this.audioCtx.state === 'running' && this.currentElement && !this.isAttached) {
       this.attachWebAudioGraph(this.currentElement);

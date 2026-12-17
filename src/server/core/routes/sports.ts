@@ -84,6 +84,21 @@ export interface SportsMatchesPayload {
   matches: SportMatchItem[];
 }
 
+const activeSportsRouteResetters = new Set<() => number>();
+
+/**
+ * Limpia las cachés en memoria del proxy HLS deportivo y partidos ESPN (admin reload-server).
+ */
+export function clearSportsRoutesCaches(): number {
+  let cleared = 0;
+  for (const resetFn of activeSportsRouteResetters) {
+    try {
+      cleared += resetFn();
+    } catch (_) {}
+  }
+  return cleared;
+}
+
 export function createSportsRouter(options: SportsOptions = {}): Router {
   const router = Router();
   const baseDir = options.baseDir || process.cwd();
@@ -161,6 +176,16 @@ export function createSportsRouter(options: SportsOptions = {}): Router {
       hlsProxyCacheBytes += entry.size;
     }
   }
+
+  activeSportsRouteResetters.add(() => {
+    const entries = hlsProxyCache.size + (sportsMatchesCache ? 1 : 0);
+    hlsProxyCache.clear();
+    hlsProxyCacheBytes = 0;
+    hlsProxyInFlight.clear();
+    sportsMatchesCache = null;
+    sportsMatchesCacheTime = 0;
+    return entries;
+  });
 
   async function fetchUpstreamWithRetry(
     targetUrl: string,

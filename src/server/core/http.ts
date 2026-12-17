@@ -7,17 +7,23 @@ import { createArchiveRouter } from './routes/archive.js';
 import { createAuthRouter, type AuthRouterOptions } from './routes/auth.js';
 import { createCatalogRouter, type CatalogItem, type CatalogRouterOptions } from './routes/catalog.js';
 import { createClientLogRouter, isLoopbackIp } from './routes/clientlog.js';
-import { createMovieMasterRouter } from './moviemaster.js';
+import { clearMovieMasterCaches, createMovieMasterRouter } from './moviemaster.js';
+import { clearLatanimeCaches } from './anime/latanime.js';
+import { clearSportsCoreCaches } from './sports.js';
+import { clearHomeCurationCache } from './homeCuration.js';
 import { createDiagnosticsRouter, type DiagnosticsOptions } from './routes/diagnostics.js';
 import { createDownloadsRouter, type DownloadsOptions } from './routes/downloads.js';
 import { createHistoryRouter, type HistoryOptions } from './routes/history.js';
 import { createHistoryRepairRouter } from './routes/historyRepair.js';
 import { createSearchRouter, type SearchOptions } from './routes/search.js';
-import { createSportsRouter, type SportsOptions } from './routes/sports.js';
+import { clearSportsRoutesCaches, createSportsRouter, type SportsOptions } from './routes/sports.js';
 import { createSyncRouter } from './routes/sync.js';
 import { createTmdbDetailRouter, type TmdbDetailOptions } from './routes/tmdb-detail.js';
 import { createYouTubeRouter } from './routes/youtube.js';
 import { createResolveRouter } from './resolve/router.js';
+import { clearResolveCache } from './resolve/cache.js';
+import { clearPenalties } from './resolve/penalties.js';
+import { resetBreaker } from './resolve/breaker.js';
 import { LICENSE_HEADER, createLicenseGuard } from './licenseGuard.js';
 import { getSavedTmdbKey, saveTmdbKeyToConfig, setTmdbConfigDir } from './tmdb.js';
 
@@ -150,6 +156,39 @@ export function createApp(options: CreateAppOptions): Express {
   app.use('/api', createClientLogRouter());
   app.use('/api', createMovieMasterRouter());
   app.use('/api', createResolveRouter({ baseDir: options.baseDir }));
+
+  // Admin: recargar el servidor (limpia cachés en memoria, breakers y penalizaciones sin afectar sesiones/usuarios)
+  app.post('/api/admin/reload-server', (_req, res) => {
+    const mmCount = clearMovieMasterCaches();
+    const latCount = clearLatanimeCaches();
+    clearSportsCoreCaches();
+    const sportsCount = clearSportsRoutesCaches();
+    const homeCount = clearHomeCurationCache();
+    clearResolveCache();
+    clearPenalties();
+    resetBreaker();
+    sharedCatalogCache = null;
+
+    const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+    const uptimeSec = Math.round(process.uptime());
+    console.log(
+      `[AdminReload] Cachés del servidor reiniciadas (mm=${mmCount}, latanime=${latCount}, sports=${sportsCount}, home=${homeCount}, rss=${rssMb}MB)`
+    );
+    res.json({
+      ok: true,
+      reloadedAt: new Date().toISOString(),
+      uptimeSec,
+      rssMb,
+      cleared: {
+        moviemaster: mmCount,
+        latanime: latCount,
+        sportsHls: sportsCount,
+        homeCuration: homeCount,
+        resolveAndBreakers: true,
+        catalogCache: true,
+      },
+    });
+  });
 
   // PARTE 4 (Paso 10): Clave de TMDB configurable en userData/cinecast-config.json (POST solo desde 127.0.0.1)
   const maskTmdbKey = (k: string | null): string => {

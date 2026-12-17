@@ -2582,7 +2582,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (!isIframeMode) {
       globalAudioEngine.applySettings(effectiveSettings);
     }
-    if (v) {
+    if (v && (isIframeMode || !globalAudioEngine.isGraphActive())) {
       try {
         v.muted = muted;
         v.volume = muted ? 0 : vol01;
@@ -2598,22 +2598,35 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     } catch (_) { }
   }, [isIframeMode]);
 
-  // ── Motor de audio: reset + init (obligatorio en cada cambio de elemento) ─
+  // ── Motor de audio: init sin destruir grafo en mismo <video> ────────────
   useEffect(() => {
     if (isIframeMode) return;
     const v = videoRef.current;
     if (!v) return;
-    globalAudioEngine.reset();
     globalAudioEngine.init(v);
     applyVolumeToElement(v);
-  }, [videoSrc, isIframeMode, corsMode, applyVolumeToElement]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [videoSrc, isIframeMode, corsMode, selectedSeason, selectedEpisode, applyVolumeToElement]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => () => globalAudioEngine.reset(), []);
 
-  // ── B6: Aplicar volumen en cada cambio de videoSrc, capítulo o configuración ───────
+  // ── B6: Aplicar volumen/EQ en cada cambio de videoSrc, capítulo o configuración ──
   useEffect(() => {
     applyVolumeToElement();
-  }, [effectiveVolume01, audioSettings.isMuted, audioSettings.preset, isIframeMode, videoSrc, selectedSeason, selectedEpisode, applyVolumeToElement]);
+  }, [
+    effectiveVolume01,
+    audioSettings.isMuted,
+    audioSettings.preset,
+    audioSettings.dialogueBoost,
+    audioSettings.compressorEnabled,
+    audioSettings.bassGain,
+    audioSettings.midGain,
+    audioSettings.trebleGain,
+    isIframeMode,
+    videoSrc,
+    selectedSeason,
+    selectedEpisode,
+    applyVolumeToElement,
+  ]);
 
   // ── Anti pop-ups del iframe (Tarea D: Permite popups si Modo Diagnóstico está ON) ─
   useEffect(() => {
@@ -3712,8 +3725,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       vEl.removeEventListener('canplay', onCanPlay);
       hlsSuccessCallbackRef.current = null;
       hlsInstance?.destroy();
+      try {
+        vEl.pause();
+        vEl.removeAttribute('src');
+      } catch (_) { }
     };
-  }, [videoSrc, isIframeMode, corsMode, isResolving]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [videoSrc, isIframeMode, corsMode, isResolving, selectedSeason, selectedEpisode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // P9.4: "Ver igual (subtitulado)" — acuña el servidor SUB de MovieMaster a pedido del usuario.
   const handleWatchSubtitled = useCallback(async () => {
@@ -4197,10 +4214,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       volume: Math.round(vol01 * 100),
       isMuted: muted,
     });
-    try {
-      videoEl.muted = muted;
-      videoEl.volume = muted ? 0 : vol01;
-    } catch (_) { }
+    if (!globalAudioEngine.isGraphActive()) {
+      try {
+        videoEl.muted = muted;
+        videoEl.volume = muted ? 0 : vol01;
+      } catch (_) { }
+    }
     const p = videoEl.play();
     if (p !== undefined) {
       p.then(() => { setIsPlaying(true); broadcastImmediate(true); })
@@ -4788,9 +4807,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Autoplay al cambiar fuente ───────────────────────────────────────────
+  // ── Autoplay al cambiar fuente (solo MP4 directo; HLS inicia en MANIFEST_PARSED) ─
   useEffect(() => {
-    if (isIframeMode || !videoRef.current) return;
+    if (isIframeMode || !videoRef.current || !videoSrc) return;
+    const isHlsSource =
+      videoSrc.includes('.m3u8') ||
+      videoSrc.includes('/api/mm/manifest/') ||
+      activeServer?.type === 'hls' ||
+      (activeServer as any)?.playable === 'hls';
+    if (isHlsSource) return;
     const targetTime =
       pendingMmReseekTimeRef.current > 0
         ? pendingMmReseekTimeRef.current
@@ -5392,7 +5417,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       ) : (
         <video
           ref={videoRef}
-          key={corsMode ? 'cors' : 'nocors'}
+          key={`${corsMode ? 'cors' : 'nocors'}:${selectedSeason}:${selectedEpisode}`}
           src={(!videoSrc || videoSrc.includes('.m3u8') || videoSrc.includes('/api/mm/manifest/') || activeServer?.type === 'hls' || (activeServer as any)?.playable === 'hls') ? undefined : videoSrc}
           className="relative z-[1] w-full h-full object-contain bg-black"
           crossOrigin={corsMode && !/(mp4upload\.com|sendvid\.com)/i.test(videoSrc || '') ? 'anonymous' : undefined}

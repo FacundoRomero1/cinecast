@@ -2087,3 +2087,21 @@ export function createMovieMasterRouter(): Router {
 
   return router;
 }
+
+/**
+ * Limpia todas las cachés en memoria de MovieMaster (admin reload-server).
+ */
+export function clearMovieMasterCaches(): number {
+  const count =
+    uiCache.size +
+    serversCache.size +
+    negativeServersCache.size +
+    deadlineCooldownCache.size +
+    snapshotCache.size;
+  uiCache.clear();
+  serversCache.clear();
+  negativeServersCache.clear();
+  deadlineCooldownCache.clear();
+  snapshotCache.clear();
+  return count;
+}

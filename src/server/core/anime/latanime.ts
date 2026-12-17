@@ -564,3 +564,13 @@ export async function getServers(
 
   return [];
 }
+
+/**
+ * Limpia las cachés en memoria de búsquedas y episodios de Latanime (admin reload-server).
+ */
+export function clearLatanimeCaches(): number {
+  const count = searchCache.size + episodeServerCache.size;
+  searchCache.clear();
+  episodeServerCache.clear();
+  return count;
+}

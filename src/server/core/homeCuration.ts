@@ -517,3 +517,12 @@ export async function buildCuratedHome(params: BuildHomeParams): Promise<HomeRow
 
   return rows;
 }
+
+/**
+ * Limpia la caché en memoria de curaduría TMDB del Inicio (admin reload-server).
+ */
+export function clearHomeCurationCache(): number {
+  const count = memoryCache.size;
+  memoryCache.clear();
+  return count;
+}

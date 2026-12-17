@@ -2321,6 +2321,37 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
 
   const lastBackPressRef = useRef<number>(0);
 
+  const restorePhonePortraitOrientation = useCallback(() => {
+    if (!isMobilePhoneDevice()) return;
+    try {
+      const capPlugin = (window as any).Capacitor?.Plugins?.CineCastPlayer;
+      if (capPlugin && typeof capPlugin.exitFullscreen === 'function') {
+        void capPlugin.exitFullscreen();
+      }
+    } catch (_) {}
+    try {
+      const bridge = (window as any).CineCastAndroid;
+      if (bridge && typeof bridge.exitPlayerFullscreen === 'function') {
+        bridge.exitPlayerFullscreen();
+      }
+    } catch (_) {}
+    try {
+      if (document.fullscreenElement) {
+        void document.exitFullscreen?.().catch?.(() => {});
+      }
+    } catch (_) {}
+    try {
+      (screen.orientation as any)?.unlock?.();
+      (screen.orientation as any)?.lock?.('portrait')?.catch?.(() => {});
+    } catch (_) {}
+  }, []);
+
+  useEffect(() => {
+    if (!isLocalPlayerVisible) {
+      restorePhonePortraitOrientation();
+    }
+  }, [isLocalPlayerVisible, restorePhonePortraitOrientation]);
+
   const applyPlayTarget = useCallback(
     (local: boolean) => {
       setPreferLocalPlay(local);
@@ -2399,6 +2430,7 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
         setIsScreenInStandby(false);
         setActiveMedia(null);
         setActiveEpisode(null);
+        restorePhonePortraitOrientation();
         refreshContinueWatching();
         return true;
       }
@@ -2436,6 +2468,7 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
     setIsScreenInStandby,
     setActiveMedia,
     setActiveEpisode,
+    restorePhonePortraitOrientation,
     refreshContinueWatching,
     setIsAudioModalOpen,
     setIsGuestModalOpen,
@@ -2636,12 +2669,7 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
                   onClose={() => {
                     // Restaurar pantalla completa / orientación SOLO cuando el usuario cierra el reproductor
                     // (nunca al pasar de un capítulo al siguiente).
-                    try {
-                      const bridge = (window as any).CineCastAndroid;
-                      if (bridge && typeof bridge.exitPlayerFullscreen === 'function') {
-                        bridge.exitPlayerFullscreen();
-                      }
-                    } catch (_) {}
+                    restorePhonePortraitOrientation();
                     if (window.electronAPI?.toggleFullscreen) {
                       window.electronAPI.toggleFullscreen(false).catch(() => { });
                     }
@@ -2735,6 +2763,7 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
                       connectedScreenName={connectedScreenName}
                       allCatalog={MEDIA_CATALOG}
                       onSelectSimilar={(similar) => {
+                        restorePhonePortraitOrientation();
                         setPlayerDetailMedia(null);
                         setIsPlayingLocally(false);
                         setIsScreenInStandby(false);

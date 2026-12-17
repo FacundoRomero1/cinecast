@@ -1364,3 +1364,18 @@ export async function fetchTudeporteReplays(cacheDir?: string, forceRefresh = fa
   }
 }
 
+/**
+ * Limpia las cachés en memoria de canales, streamtp, agenda y replays deportivos (admin reload-server).
+ */
+export function clearSportsCoreCaches(): void {
+  inMemoryChannelsCache = null;
+  lastCacheTime = 0;
+  inMemoryValidatedCache = null;
+  lastValidatedTime = 0;
+  streamTpResolveCache.clear();
+  inMemoryTudeporteAgendaCache = null;
+  lastTudeporteAgendaTime = 0;
+  inMemoryTudeporteReplaysCache = null;
+  lastTudeporteReplaysTime = 0;
+}
+
