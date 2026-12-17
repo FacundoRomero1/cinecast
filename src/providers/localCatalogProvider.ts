@@ -39,7 +39,7 @@ export class CatalogProviderError extends Error {
   }
 }
 
-const DEFAULT_TIMEOUT_MS = 10000;
+const DEFAULT_TIMEOUT_MS = 18000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -164,59 +164,76 @@ async function fetchJsonWithTimeout(
   if (externalSignal?.aborted) {
     throw new CatalogProviderError(`Solicitud abortada en ${pathAndQuery}`, 'ABORTED', pathAndQuery);
   }
-  const base = deviceSync.getApiBase();
-  const url = `${base}${pathAndQuery.startsWith('/') ? pathAndQuery : `/${pathAndQuery}`}`;
-  const controller = new AbortController();
-  let abortedExternally = false;
-  const onExtAbort = () => {
-    abortedExternally = true;
-    controller.abort();
-  };
-  externalSignal?.addEventListener('abort', onExtAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const base = deviceSync.getApiBase();
+    const url = `${base}${pathAndQuery.startsWith('/') ? pathAndQuery : `/${pathAndQuery}`}`;
+    const controller = new AbortController();
+    let abortedExternally = false;
+    const onExtAbort = () => {
+      abortedExternally = true;
+      controller.abort();
+    };
+    externalSignal?.addEventListener('abort', onExtAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      throw new CatalogProviderError(
-        `Error HTTP ${res.status} en ${pathAndQuery}`,
-        'HTTP_ERROR',
-        pathAndQuery,
-        res.status
-      );
-    }
-    return await res.json();
-  } catch (err: unknown) {
-    if (err instanceof CatalogProviderError) {
-      throw err;
-    }
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      if (abortedExternally) {
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
+        }
+        throw new CatalogProviderError(
+          `Error HTTP ${res.status} en ${pathAndQuery}`,
+          'HTTP_ERROR',
+          pathAndQuery,
+          res.status
+        );
+      }
+      return await res.json();
+    } catch (err: unknown) {
+      if (abortedExternally || externalSignal?.aborted) {
         throw new CatalogProviderError(
           `Solicitud abortada en ${pathAndQuery}`,
           'ABORTED',
           pathAndQuery
         );
       }
+      const isHttpNonTransient = err instanceof CatalogProviderError && err.code === 'HTTP_ERROR';
+      if (!isHttpNonTransient && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      if (err instanceof CatalogProviderError) {
+        throw err;
+      }
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new CatalogProviderError(
+          `El servidor de CineCast tardó demasiado en responder. Tocá Reintentar para volver a conectar.`,
+          'TIMEOUT',
+          pathAndQuery
+        );
+      }
       throw new CatalogProviderError(
-        `No se pudo conectar con el servidor de CineCast. Abrí CineCast TV en tu PC o configurá un servidor en la nube en Ajustes.`,
-        'TIMEOUT',
+        `No se pudo conectar con CineCast. Verificá tu conexión a internet e intentá de nuevo.`,
+        'NETWORK_ERROR',
         pathAndQuery
       );
+    } finally {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExtAbort);
     }
-    throw new CatalogProviderError(
-      `Sin conexión con el servidor de CineCast (${base || 'red local'}). Verificá que la app de PC esté abierta o configurá un servidor en la nube en Ajustes.`,
-      'NETWORK_ERROR',
-      pathAndQuery
-    );
-  } finally {
-    clearTimeout(timer);
-    externalSignal?.removeEventListener('abort', onExtAbort);
   }
+  throw new CatalogProviderError(
+    `No se pudo conectar con CineCast. Verificá tu conexión a internet e intentá de nuevo.`,
+    'NETWORK_ERROR',
+    pathAndQuery
+  );
 }
 
 const MAX_QUERY_CACHE_PAGES = 6;

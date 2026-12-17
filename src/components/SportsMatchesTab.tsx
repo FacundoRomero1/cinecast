@@ -1,4 +1,4 @@
-import { AlertCircle, Clock, Film, Play, Radio, RefreshCw, Sparkles, Trophy, Tv } from 'lucide-react';
+import { AlertCircle, ChevronDown, ChevronUp, Clock, Film, Play, Radio, RefreshCw, Trophy, Tv } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { MediaItem } from '../types';
 
@@ -211,6 +211,88 @@ function getStatusRank(status?: string): number {
   return 2;
 }
 
+const SPORT_ACCENTS: Record<SportFilter, { bar: string; badge: string; emoji: string }> = {
+  futbol: {
+    bar: 'from-emerald-500 via-teal-400 to-emerald-600',
+    badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+    emoji: '⚽',
+  },
+  nba: {
+    bar: 'from-orange-500 via-amber-400 to-orange-600',
+    badge: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
+    emoji: '🏀',
+  },
+  nfl: {
+    bar: 'from-indigo-500 via-sky-400 to-blue-600',
+    badge: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+    emoji: '🏈',
+  },
+  tenis: {
+    bar: 'from-lime-500 via-emerald-400 to-green-600',
+    badge: 'bg-lime-500/15 text-lime-300 border-lime-500/30',
+    emoji: '🎾',
+  },
+  otros: {
+    bar: 'from-rose-500 via-red-500 to-orange-500',
+    badge: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+    emoji: '🏆',
+  },
+  all: {
+    bar: 'from-red-600 via-rose-500 to-red-700',
+    badge: 'bg-zinc-800 text-zinc-200 border-zinc-700',
+    emoji: '🏆',
+  },
+};
+
+function parseMatchTitle(rawTitle: string, competition: string): {
+  leagueLabel: string;
+  headline: string;
+  home?: string;
+  away?: string;
+} {
+  const cleanTitle = String(rawTitle || '').trim();
+  const colonIdx = cleanTitle.indexOf(':');
+  let leagueLabel = String(competition || '').trim();
+  let headline = cleanTitle;
+
+  if (colonIdx > 0 && colonIdx < 42) {
+    const prefix = cleanTitle.slice(0, colonIdx).trim();
+    const rest = cleanTitle.slice(colonIdx + 1).trim();
+    if (rest.length >= 3) {
+      headline = rest;
+      if (!leagueLabel || leagueLabel.toLowerCase().includes('fútbol & deportes')) {
+        leagueLabel = prefix;
+      }
+    }
+  }
+
+  const vsParts = headline.split(/\s+vs\.?\s+/i);
+  if (vsParts.length === 2 && vsParts[0].trim() && vsParts[1].trim()) {
+    return {
+      leagueLabel: leagueLabel || 'En Vivo',
+      headline,
+      home: vsParts[0].trim(),
+      away: vsParts[1].trim(),
+    };
+  }
+  return { leagueLabel: leagueLabel || 'Deportes', headline };
+}
+
+function teamMonogram(teamName: string): string {
+  const words = String(teamName || '')
+    .replace(/[^a-zA-Z0-9\sÁÉÍÓÚÑáéíóúñ]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length > 0 && !/^(fc|cf|sc|ac|cd|de|del|la|el)$/i.test(w));
+  if (words.length >= 2) {
+    return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  }
+  if (words.length === 1) {
+    return words[0].slice(0, 2).toUpperCase();
+  }
+  return 'VS';
+}
+
 export const SportsMatchesTab: React.FC<SportsMatchesTabProps> = ({
   onPlayChannel,
   onCastChannel,
@@ -226,6 +308,11 @@ export const SportsMatchesTab: React.FC<SportsMatchesTabProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [lastUpdated, setLastUpdated] = useState<string>('');
+  const [expandedMatchIds, setExpandedMatchIds] = useState<Record<string, boolean>>({});
+
+  const toggleExpandedMatch = (id: string) => {
+    setExpandedMatchIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const fetchLiveMatches = useCallback(async (isManual = false) => {
     if (isManual) setRefreshing(true);
@@ -531,7 +618,7 @@ export const SportsMatchesTab: React.FC<SportsMatchesTabProps> = ({
       </div>
 
       {/* Botones estrictos de Categorías Principales de Deportes */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-2 mb-4 scrollbar-none">
+      <div className="flex items-center gap-2 overflow-x-auto pb-2 mb-4 scrollbar-none [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
         {MAIN_SPORTS.map((sport) => {
           const isSelected = selectedSport === sport.id;
           return (
@@ -577,7 +664,7 @@ export const SportsMatchesTab: React.FC<SportsMatchesTabProps> = ({
         </div>
 
         {/* Píldoras de Categorías */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none">
+        <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
           {categoriesList.map((cat) => (
             <button
               key={cat.id}
@@ -611,103 +698,165 @@ export const SportsMatchesTab: React.FC<SportsMatchesTabProps> = ({
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
               {filteredLiveMatches.map((m) => {
                 const isLive = m.status === 'en_vivo';
                 const isFinished = m.status === 'finalizado';
+                const sportType = getSportType(m.category, m.title);
+                const accent = SPORT_ACCENTS[sportType] || SPORT_ACCENTS.otros;
+                const parsed = parseMatchTitle(m.title, m.competition || m.category);
+                const validChannels = m.channels.filter(
+                  (c) => c.link && (c.link.startsWith('http') || c.link.startsWith('/api/'))
+                );
+                const isExpanded = Boolean(expandedMatchIds[m.id]);
+                const visibleChannels = isExpanded ? validChannels : validChannels.slice(0, 4);
+                const hiddenCount = Math.max(0, validChannels.length - 4);
+                const primaryChannel = validChannels[0];
+                const primaryIsHls = Boolean(primaryChannel?.link?.includes('.m3u8'));
 
                 return (
                   <div
                     key={m.id}
-                    className={`p-5 rounded-2xl border transition flex flex-col justify-between shadow-xl relative overflow-hidden backdrop-blur-md ${isLive
-                      ? 'bg-gradient-to-b from-red-950/40 to-zinc-900/90 border-red-500/50 shadow-red-950/30'
-                      : 'bg-zinc-900/90 border-zinc-800/80 hover:border-zinc-700/80'
-                      }`}
+                    className="rounded-2xl bg-zinc-900/90 border border-zinc-800/80 hover:border-zinc-600/80 transition-all shadow-lg overflow-hidden flex flex-col relative"
                   >
-                    <div>
-                      {/* Cabecera de la Tarjeta */}
-                      <div className="flex items-center justify-between gap-2 mb-2">
-                        <span className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider truncate">
-                          {m.category || m.competition}
-                        </span>
-                        {isLive ? (
-                          <span className="px-2 py-0.5 rounded-full bg-red-600/90 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1 shadow-sm">
-                            <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                            EN VIVO
-                          </span>
-                        ) : isFinished ? (
-                          <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-400 text-[10px] font-bold">
-                            Finalizado
-                          </span>
-                        ) : (
-                          <div className="flex items-center gap-1.5 text-zinc-300 text-xs font-semibold bg-zinc-800/80 px-2 py-0.5 rounded-md border border-zinc-700/60">
-                            <Clock className="w-3 h-3 text-red-500" />
-                            <span>{m.timeLocal || m.time} hs</span>
-                          </div>
-                        )}
-                      </div>
+                    <div className={`h-[3px] w-full bg-gradient-to-r ${accent.bar}`} />
+                    {isLive && (
+                      <div className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-white/[0.04] to-transparent" />
+                    )}
 
-                      {/* Título del Partido */}
-                      <h3 className="text-base font-bold text-white mb-3 line-clamp-2">
-                        {m.title}
-                      </h3>
+                    {/* Cabecera de Liga y Estado */}
+                    <div className="px-4 pt-3.5 pb-2 flex items-center justify-between gap-2 relative">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-zinc-800/90 border border-zinc-700/70 text-[11px] font-bold text-zinc-300 uppercase tracking-wide truncate max-w-[65%]">
+                        <span>{accent.emoji}</span>
+                        <span className="truncate">{parsed.leagueLabel}</span>
+                      </span>
+
+                      {isLive ? (
+                        <span className="px-2.5 py-0.5 rounded-full bg-red-600/90 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm shrink-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                          EN VIVO
+                        </span>
+                      ) : isFinished ? (
+                        <span className="px-2.5 py-0.5 rounded-full bg-zinc-800 text-zinc-400 text-[10px] font-bold border border-zinc-700/60 shrink-0">
+                          Finalizado
+                        </span>
+                      ) : (
+                        <div className="flex items-center gap-1.5 text-zinc-200 text-[11px] font-bold bg-zinc-800/90 px-2.5 py-0.5 rounded-full border border-zinc-700/70 shrink-0">
+                          <Clock className="w-3 h-3 text-zinc-400" />
+                          <span>{m.timeLocal || m.time} hs</span>
+                        </div>
+                      )}
                     </div>
 
-                    {/* Footer: Canales de Transmisión Limpios */}
-                    <div className="mt-4 pt-3 border-t border-zinc-800/80">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        {m.channels.filter((c) => c.link && (c.link.startsWith('http') || c.link.startsWith('/api/'))).length === 0 ? (
-                          <div className="flex items-center gap-1.5 text-zinc-500 text-xs italic font-semibold py-1">
-                            <AlertCircle className="w-3.5 h-3.5 text-zinc-600" />
-                            <span>Sin señal disponible</span>
+                    {/* Marcador / Cruce de Equipos */}
+                    <div className="px-4 py-2.5 relative">
+                      {parsed.home && parsed.away ? (
+                        <div className="flex items-center justify-between gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <div
+                              className={`w-9 h-9 rounded-full border flex items-center justify-center text-xs font-black shrink-0 ${accent.badge}`}
+                            >
+                              {teamMonogram(parsed.home)}
+                            </div>
+                            <span className="text-sm font-extrabold text-white leading-tight line-clamp-2">
+                              {parsed.home}
+                            </span>
                           </div>
-                        ) : (
+
+                          <span className="px-2 py-0.5 rounded-md bg-zinc-800/90 border border-zinc-700/70 text-[10px] font-black text-zinc-400 shrink-0">
+                            VS
+                          </span>
+
+                          <div className="flex items-center justify-end gap-2.5 min-w-0 flex-1 text-right">
+                            <span className="text-sm font-extrabold text-white leading-tight line-clamp-2">
+                              {parsed.away}
+                            </span>
+                            <div
+                              className={`w-9 h-9 rounded-full border flex items-center justify-center text-xs font-black shrink-0 ${accent.badge}`}
+                            >
+                              {teamMonogram(parsed.away)}
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <h3 className="text-sm sm:text-base font-extrabold text-white leading-snug line-clamp-2">
+                          {parsed.headline}
+                        </h3>
+                      )}
+                    </div>
+
+                    {/* Botón Principal + Señales Compactas */}
+                    <div className="px-4 pb-4 pt-2.5 mt-1 border-t border-zinc-800/70 space-y-2.5">
+                      {validChannels.length === 0 ? (
+                        <div className="flex items-center gap-1.5 text-zinc-500 text-xs italic font-semibold py-1">
+                          <AlertCircle className="w-3.5 h-3.5 text-zinc-600" />
+                          <span>Sin señal disponible</span>
+                        </div>
+                      ) : (
+                        <>
+                          {primaryChannel && (
+                            <button
+                              type="button"
+                              onClick={() => handlePlayLiveChannel(m, primaryChannel)}
+                              className={`w-full min-h-[40px] py-2 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition active:scale-[0.99] focus:outline-none focus-visible:ring-2 focus-visible:ring-white ${isLive
+                                ? 'bg-red-600 hover:bg-red-500 text-white shadow-md shadow-red-950/50'
+                                : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700/80'
+                                }`}
+                            >
+                              <Play className="w-3.5 h-3.5 fill-current" />
+                              <span>
+                                {isLive
+                                  ? primaryIsHls
+                                    ? `Ver en vivo · ${primaryChannel.name} (HD)`
+                                    : `Ver en vivo · ${primaryChannel.name}`
+                                  : `Abrir señal · ${primaryChannel.name}`}
+                              </span>
+                            </button>
+                          )}
+
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <Tv className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                            {m.channels
-                              .filter((c) => c.link && (c.link.startsWith('http') || c.link.startsWith('/api/')))
-                              .map((ch, idx) => {
-                                const isHls = ch.link.includes('.m3u8');
-                                return (
-                                  <button
-                                    key={`${ch.link}_${idx}`}
-                                    onClick={() => handlePlayLiveChannel(m, ch)}
-                                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition flex items-center gap-1.5 shadow-sm active:scale-95 ${isHls
-                                      ? 'bg-emerald-950/60 hover:bg-emerald-900/80 text-emerald-300 border-emerald-600/60 shadow-emerald-950/40'
-                                      : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white border-zinc-700/70'
-                                      }`}
-                                    title={
-                                      isHls
-                                        ? `Reproducir señal Full HD (HLS Directo) de ${ch.name}`
-                                        : `Reproducir señal limpia de ${ch.name} (${ch.server})`
-                                    }
-                                  >
-                                    {isHls && <Sparkles className="w-2.5 h-2.5 text-emerald-400" />}
-                                    <span>{ch.name}</span>
-                                    <Play className="w-2.5 h-2.5 fill-current text-red-500" />
-                                  </button>
-                                );
-                              })}
+                            {visibleChannels.map((ch, idx) => {
+                              const isHls = ch.link.includes('.m3u8');
+                              return (
+                                <button
+                                  key={`${ch.link}_${idx}`}
+                                  type="button"
+                                  onClick={() => handlePlayLiveChannel(m, ch)}
+                                  className="px-2.5 py-1 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 border border-zinc-700/70 text-[11px] font-semibold transition flex items-center gap-1.5 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                                  title={
+                                    isHls
+                                      ? `Reproducir señal HD (${ch.name})`
+                                      : `Reproducir señal de ${ch.name} (${ch.server})`
+                                  }
+                                >
+                                  {isHls && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />}
+                                  <span>{ch.name}</span>
+                                </button>
+                              );
+                            })}
+                            {hiddenCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => toggleExpandedMatch(m.id)}
+                                className="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-800 text-[11px] font-bold transition flex items-center gap-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                              >
+                                {isExpanded ? (
+                                  <>
+                                    <ChevronUp className="w-3 h-3" />
+                                    <span>Menos</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ChevronDown className="w-3 h-3" />
+                                    <span>+{hiddenCount} señales</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
                           </div>
-                        )}
-
-                        {isLive && m.channels.filter((c) => c.link && (c.link.startsWith('http') || c.link.startsWith('/api/'))).length > 0 && (
-                          <button
-                            onClick={() => handlePlayLiveChannel(m, m.channels[0])}
-                            className={`px-3 py-1 rounded-xl text-white text-xs font-bold transition flex items-center gap-1 shadow-md ${m.channels[0].link.includes('.m3u8')
-                              ? 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-950'
-                              : 'bg-red-600 hover:bg-red-500 shadow-red-950'
-                              }`}
-                          >
-                            <Play className="w-3 h-3 fill-current" />
-                            <span>
-                              {m.channels[0].link.includes('.m3u8')
-                                ? 'Ver HLS Directo'
-                                : 'Ver Señal #1'}
-                            </span>
-                          </button>
-                        )}
-                      </div>
+                        </>
+                      )}
                     </div>
                   </div>
                 );

@@ -13,6 +13,7 @@ import {
   Tv,
   Users,
   Wifi,
+  WifiOff,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -136,6 +137,8 @@ const HomeView: React.FC<HomeViewProps> = ({
     hasFreshHomeCache ? homeRowsCache!.heroSynopsis : ''
   );
   const [loading, setLoading] = useState<boolean>(() => !hasFreshHomeCache);
+  const [slowLoading, setSlowLoading] = useState<boolean>(false);
+  const [retryNonce, setRetryNonce] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -151,7 +154,11 @@ const HomeView: React.FC<HomeViewProps> = ({
     if (!cached) {
       setLoading(true);
     }
+    setSlowLoading(false);
     setError(null);
+    const slowTimer = setTimeout(() => {
+      if (!cancelled) setSlowLoading(true);
+    }, 4500);
 
     const historyAll = watchHistoryService.getAll();
     const seenIds = Array.from(
@@ -179,13 +186,18 @@ const HomeView: React.FC<HomeViewProps> = ({
         setError(err instanceof Error ? err.message : 'Error al cargar Inicio');
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        clearTimeout(slowTimer);
+        if (!cancelled) {
+          setLoading(false);
+          setSlowLoading(false);
+        }
       });
 
     return () => {
       cancelled = true;
+      clearTimeout(slowTimer);
     };
-  }, []);
+  }, [retryNonce]);
 
   const heroItem = useMemo<CardItem | null>(() => {
     const trending = rows.find((r) => r.id === 'trending' || r.title === 'Tendencias');
@@ -221,6 +233,11 @@ const HomeView: React.FC<HomeViewProps> = ({
   if (loading) {
     return (
       <div className="p-4 sm:p-8 space-y-6">
+        {slowLoading && (
+          <div className="max-w-xl mx-auto px-4 py-3 rounded-2xl bg-zinc-900/90 border border-zinc-800 text-center text-xs sm:text-sm font-semibold text-zinc-300 shadow-lg">
+            Conectando con CineCast… despertando el servidor, aguardá unos segundos.
+          </div>
+        )}
         <HeroSkeleton />
         <GridSkeleton count={6} />
       </div>
@@ -229,8 +246,24 @@ const HomeView: React.FC<HomeViewProps> = ({
 
   if (error) {
     return (
-      <div className="p-8 text-center">
-        <p className="text-red-400 font-semibold text-sm">{error}</p>
+      <div className="min-h-[60vh] flex items-center justify-center p-6">
+        <div className="max-w-md w-full p-6 rounded-3xl bg-zinc-900/95 border border-zinc-800 text-center space-y-4 shadow-2xl">
+          <div className="w-12 h-12 rounded-2xl bg-red-600/15 border border-red-500/30 flex items-center justify-center mx-auto text-red-400">
+            <WifiOff className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-lg font-extrabold text-white">Sin conexión con el servidor</h2>
+            <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">{error}</p>
+          </div>
+          <button
+            type="button"
+            autoFocus
+            onClick={() => setRetryNonce((n) => n + 1)}
+            className="w-full min-h-[48px] px-5 py-3 rounded-2xl bg-red-600 hover:bg-red-500 text-white text-sm font-extrabold transition shadow-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          >
+            Reintentar conexión
+          </button>
+        </div>
       </div>
     );
   }

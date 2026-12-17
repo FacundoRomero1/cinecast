@@ -25,7 +25,7 @@ import {
   setActiveProfileId,
   startTvLogin,
 } from './licenseClient';
-import { isAndroidTvDevice } from '../services/apiOrigin';
+import { getSavedCloudServerUrl, isAndroidTvDevice } from '../services/apiOrigin';
 import { ProfileCreatorForm } from './ProfileCreatorForm';
 
 type View = 'checking' | 'login' | 'register' | 'welcome' | 'blocked' | 'offline' | 'profiles' | 'app';
@@ -762,6 +762,13 @@ export const LicenseGate: React.FC<{ children: React.ReactNode }> = ({ children 
 
   /** Decide qué mostrar con un estado de acceso permitido: perfiles o directo a la app. */
   const enterWith = useCallback((s: LicenseStatus | CachedStatus) => setView(pickView(s)), []);
+
+  // Pre-despertar Render en segundo plano mientras el usuario inicia sesión o escanea el QR de TV.
+  useEffect(() => {
+    const cloud = getSavedCloudServerUrl();
+    if (!cloud) return;
+    fetch(`${cloud.replace(/\/+$/, '')}/api/health`).catch(() => {});
+  }, []);
 
   const refresh = useCallback(async () => {
     if (bypass || !getSession()) return;

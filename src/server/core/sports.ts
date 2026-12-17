@@ -757,18 +757,29 @@ export function normalizeTudeporteChannelName(cleanUrl: string): { name: string;
     const serverName = u.hostname.replace(/^www\./, '').split('.')[0] || 'stream';
 
     let name = '';
+    let m: RegExpMatchArray | null = null;
     if (/^disney\d*$/i.test(param)) name = 'Disney+';
     else if (param === 'espnpremium') name = 'ESPN Premium';
     else if (param === 'espn2ar' || param === 'espnar') name = 'ESPN AR';
+    else if (param === 'espn1cl' || param === 'espncl') name = 'ESPN Chile';
+    else if (param === 'espndeportes') name = 'ESPN Deportes';
+    else if ((m = param.match(/^espnplus(\d*)$/i))) name = m[1] ? `ESPN+ ${m[1]}` : 'ESPN+';
     else if (param === 'espn2' || param === 'espn2mx') name = 'ESPN 2';
     else if (param === 'espn3' || param === 'espn3mx') name = 'ESPN 3';
-    else if (param === 'espn4') name = 'ESPN 4';
-    else if (param === 'espn7') name = 'ESPN 7';
+    else if ((m = param.match(/^espn([2-9])$/i))) name = `ESPN ${m[1]}`;
     else if (param === 'espn') name = 'ESPN';
+    else if (/^fox_?deportes(_?usa)?$/i.test(param)) name = 'Fox Deportes';
+    else if ((m = param.match(/^foxone(\d*)$/i))) name = m[1] && m[1] !== '1' ? `Fox One ${m[1]}` : 'Fox One';
+    else if (param === 'fox1ar') name = 'Fox Sports AR';
     else if (/^foxsports?premium$/i.test(param)) name = 'Fox Sports Premium';
     else if (/^foxsports?2$/i.test(param)) name = 'Fox Sports 2';
     else if (/^foxsports?3$/i.test(param)) name = 'Fox Sports 3';
     else if (/^foxsports?$/i.test(param) || param === 'foxsportsar') name = 'Fox Sports';
+    else if (/^tudn(_?mx|_?usa)?$/i.test(param)) name = 'TUDN';
+    else if (/^nba\d*$/i.test(param)) name = 'NBA TV';
+    else if (/^appletv\d*$/i.test(param)) name = 'Apple TV+';
+    else if (param === 'canal5mx') name = 'Canal 5';
+    else if (param === 'tntar') name = 'TNT Sports AR';
     else if (/^tycsports?$/i.test(param)) name = 'TyC Sports';
     else if (/^tntsports?$/i.test(param)) name = 'TNT Sports';
     else if (/^vix\d*$/i.test(param)) name = 'ViX Premium';
@@ -786,7 +797,8 @@ export function normalizeTudeporteChannelName(cleanUrl: string): { name: string;
 }
 
 /**
- * Convierte el horario original de Colombia (UTC-5) al huso horario local del usuario (UTC-3 en Argentina)
+ * Convierte el horario original de Colombia (UTC-5) al huso horario de Argentina (UTC-3 = +2 h),
+ * independiente de la zona horaria del servidor (en Render corre en UTC).
  */
 export function convertColombiaTimeToLocal(colombiaTime: string): string {
   try {
@@ -795,14 +807,9 @@ export function convertColombiaTimeToLocal(colombiaTime: string): string {
     const hCol = parseInt(match[1], 10);
     const mCol = parseInt(match[2], 10);
 
-    const now = new Date();
-    const localOffsetMinutes = -now.getTimezoneOffset();
-    const colombiaOffsetMinutes = -300; // UTC-5 = -300 min
-    const diffMinutes = localOffsetMinutes - colombiaOffsetMinutes;
-
-    let totalMinutes = hCol * 60 + mCol + diffMinutes;
+    let totalMinutes = hCol * 60 + mCol + 120; // UTC-5 -> UTC-3 = +120 min
     if (totalMinutes < 0) totalMinutes += 24 * 60;
-    else if (totalMinutes >= 24 * 60) totalMinutes %= (24 * 60);
+    else if (totalMinutes >= 24 * 60) totalMinutes %= 24 * 60;
 
     const hFinal = Math.floor(totalMinutes / 60);
     const mFinal = totalMinutes % 60;
@@ -831,7 +838,6 @@ export async function extractStreamXhdM3u8(url: string, timeoutMs = 4000): Promi
       return null;
     }
     const html = await res.text();
-    console.log('BODY RECIBIDO:', html);
 
     const arrayMatch = html.match(
       /var playbackURL="",([a-zA-Z0-9_]+)=\[\],[_a-zA-Z0-9="]+;\s*\1=\[([\s\S]*?)\];\s*\1\.sort/
@@ -1055,8 +1061,30 @@ export async function fetchTudeporteAgenda(cacheDir?: string, forceRefresh = fal
     const rawData = await res.json();
     const rawEvents: any[] = Array.isArray(rawData) ? rawData : [];
 
-    // Agrupar eventos por título y hora
+    // Agrupar eventos por equipos normalizados y hora (fusiona duplicados tipo "Conference League: Inter Escaldes vs AGF Aarhus" y "UEFA Conference League: Inter Club d'Escaldes vs AGF")
+    const normalizeSide = (s: string) =>
+      s
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/['’]/g, ' ')
+        .replace(/\b(club|fc|cf|sc|ac|ca|cd|ud|rcd|atletico|de|del|la|el|d)\b/g, ' ')
+        .replace(/[^a-z0-9]/g, '');
+
+    const parseTeamsNormalized = (rawTitle: string): [string, string] | null => {
+      const noPrefix = rawTitle.includes(':') ? rawTitle.slice(rawTitle.indexOf(':') + 1) : rawTitle;
+      const parts = noPrefix.split(/\s+vs\.?\s+/i);
+      if (parts.length !== 2) return null;
+      const a = normalizeSide(parts[0]!);
+      const b = normalizeSide(parts[1]!);
+      return a && b ? [a, b] : null;
+    };
+
+    const sidesMatch = (a: string, b: string) =>
+      a === b || (a.length >= 3 && b.length >= 3 && (a.startsWith(b) || b.startsWith(a)));
+
     const gruposMap = new Map<string, TudeporteLiveMatch>();
+    const groupTeamsMeta = new Map<string, { rawTime: string; teams: [string, string] | null }>();
 
     for (const evt of rawEvents) {
       if (!evt || !evt.title) continue;
@@ -1070,13 +1098,15 @@ export async function fetchTudeporteAgenda(cacheDir?: string, forceRefresh = fal
       const timeLocal = convertColombiaTimeToLocal(rawTime);
       const category = String(evt.category || 'Fútbol & Deportes').trim();
       let status = String(evt.status || 'pronto').trim();
-      // Derivar EN VIVO según reloj local si el evento empezó hace <= 130 min (o empieza en <= 10 min)
+      // Derivar EN VIVO según hora Argentina (UTC-3) si el evento empezó hace <= 130 min (o empieza en <= 10 min)
       const tm = timeLocal.match(/^(\d{1,2}):(\d{2})$/);
       if (tm && status.toLowerCase() !== 'finalizado') {
-        const nowD = new Date();
-        const nowMin = nowD.getHours() * 60 + nowD.getMinutes();
+        const arNow = new Date(Date.now() - 3 * 60 * 60 * 1000);
+        const nowMin = arNow.getUTCHours() * 60 + arNow.getUTCMinutes();
         const evtMin = parseInt(tm[1]!, 10) * 60 + parseInt(tm[2]!, 10);
-        const diff = nowMin - evtMin;
+        let diff = nowMin - evtMin;
+        if (diff < -720) diff += 1440;
+        if (diff > 720) diff -= 1440;
         if (diff >= -10 && diff <= 130) {
           status = 'en_vivo';
         }
@@ -1084,8 +1114,20 @@ export async function fetchTudeporteAgenda(cacheDir?: string, forceRefresh = fal
 
       const { name: chBaseName, server } = normalizeTudeporteChannelName(cleanLink);
 
-      // Clave única de agrupación (título normalizado + hora)
-      const groupKey = `${title.toLowerCase().replace(/[^a-z0-9]/g, '')}_${rawTime}`;
+      // Buscar grupo existente equivalente por equipos + hora antes de crear uno nuevo
+      const teams = parseTeamsNormalized(title);
+      let groupKey = teams
+        ? `${teams[0]}_${teams[1]}_${rawTime}`
+        : `${(title.includes(':') ? title.slice(title.indexOf(':') + 1) : title).toLowerCase().replace(/[^a-z0-9]/g, '')}_${rawTime}`;
+
+      if (!gruposMap.has(groupKey) && teams) {
+        for (const [k, meta] of groupTeamsMeta.entries()) {
+          if (meta.rawTime === rawTime && meta.teams && sidesMatch(meta.teams[0], teams[0]) && sidesMatch(meta.teams[1], teams[1])) {
+            groupKey = k;
+            break;
+          }
+        }
+      }
 
       if (!gruposMap.has(groupKey)) {
         gruposMap.set(groupKey, {
@@ -1098,9 +1140,11 @@ export async function fetchTudeporteAgenda(cacheDir?: string, forceRefresh = fal
           status,
           channels: [],
         });
+        groupTeamsMeta.set(groupKey, { rawTime, teams });
       }
 
       const match = gruposMap.get(groupKey)!;
+      if (match.channels.some((c) => c.link === cleanLink)) continue;
       const count = match.channels.filter((c) => c.name.startsWith(chBaseName)).length;
       const chName = count > 0 ? `${chBaseName} | OPC ${count + 1}` : chBaseName;
 
@@ -1155,7 +1199,9 @@ export async function fetchTudeporteAgenda(cacheDir?: string, forceRefresh = fal
       for (const ch of streamxhdChannels) {
         const directM3u8 = resolvedMap.get(ch.link);
         if (directM3u8) {
-          ch.link = directM3u8;
+          // Envolver a través del proxy HLS del servidor porque los tokens futvivosk llevan ?ip=<IP-del-servidor>
+          ch.link = `/api/sports/hls-proxy?url=${encodeURIComponent(directM3u8)}&ref=${encodeURIComponent('https://streamxhd1.com/')}&ext=.m3u8`;
+          ch.server = 'HLS Directo';
           ch.quality = 'Full HD (HLS Directo)';
         } else {
           ch.link = '';

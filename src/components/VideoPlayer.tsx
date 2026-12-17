@@ -3231,7 +3231,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setShowControls(true);
       setForceShowServerSelector(true);
       setAllServersExhausted(true);
-      triggerSignalToast('Sin servidores disponibles para este episodio');
+      triggerSignalToast(
+        mediaRef.current?.category === 'live_tv'
+          ? 'Esta señal no está disponible en este momento'
+          : 'Sin servidores disponibles para este episodio'
+      );
       return;
     }
 
@@ -3507,6 +3511,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         (videoSrc.includes('.m3u8') ||
           videoSrc.includes('/m3u8/') ||
           videoSrc.includes('/api/mm/manifest/') ||
+          videoSrc.includes('/api/sports/hls-proxy') ||
           videoSrc.includes('moviemaster.lat/video') ||
           curSrv?.type === 'hls' ||
           (curSrv as any)?.playable === 'hls');
@@ -3720,6 +3725,32 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 window.electronAPI?.simulatePlayClick?.();
                 videoRef.current?.play().catch(() => { });
               });
+            }
+          });
+          // Detectar bucle de espera ("THE TRANSMISSION WILL BEGIN SOON" / VOD corto <45s en vivo)
+          let standbyHandled = false;
+          hlsInstance.on(Hls.Events.LEVEL_LOADED, (_evt, data) => {
+            if (isCancelled || standbyHandled) return;
+            if (mediaRef.current?.category !== 'live_tv') return;
+            const details: any = (data as any)?.details;
+            if (!details || details.live !== false) return;
+            const totalDur = Number(details.totalduration || 0);
+            if (totalDur > 5 && totalDur < 45) {
+              standbyHandled = true;
+              console.warn(`[VideoPlayer] [LiveTV] Señal en espera (VOD placeholder ${totalDur.toFixed(1)}s)`);
+              const curSrvNow = availableServersRef.current[activeServerIndexRef.current];
+              if (curSrvNow) {
+                failedServersForEpisodeRef.current.add(getServerEpisodeKey(curSrvNow));
+              }
+              if (
+                availableServersRef.current.length > 1 &&
+                autoAdvanceCountRef.current < Math.min(4, availableServersRef.current.length - 1)
+              ) {
+                triggerSignalToastRef.current('Señal en espera · Probando otro canal...');
+                advanceToNextServerRef.current('Señal en espera (placeholder)');
+              } else {
+                triggerSignalToastRef.current('La transmisión comenzará pronto');
+              }
             }
           });
           // Requisito 3: Éxito en FRAG_BUFFERED o en loadedmetadata
@@ -5052,6 +5083,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       videoSrc.includes('.m3u8') ||
       videoSrc.includes('/m3u8/') ||
       videoSrc.includes('/api/mm/manifest/') ||
+      videoSrc.includes('/api/sports/hls-proxy') ||
       videoSrc.includes('moviemaster.lat/video') ||
       activeServer?.type === 'hls' ||
       (activeServer as any)?.playable === 'hls';
