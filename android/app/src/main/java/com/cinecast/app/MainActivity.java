@@ -38,19 +38,36 @@ public class MainActivity extends BridgeActivity {
     private boolean preLoadConfigured = false;
     private static final List<String> AD_HOST_KEYWORDS = Arrays.asList(
         "quickcore.fun", "sapphirebet", "doubleclick.net", "googlesyndication",
-        "imasdk.googleapis.com", "adservice.google", "adsterra", "exoclick",
-        "exosrv.com", "realsrv.com", "popads", "popcash", "propellerads",
-        "hilltopads", "monetag", "trafficjunky", "trafficstars", "tsyndicate",
-        "juicyads", "clickadu", "galaksion", "magsrv", "acscdn.com",
-        "onclickalgo", "pushame", "adsco.re", "dtscout", "vidazoo",
-        "springserve", "spotxchange", "connatix", "aniview", "shein.com",
-        "1xbet", "betwinner", "melbet", "mostbet", "stake.com", "cafecito.app",
-        "orobet", "bet365", "betano", "arkitedauber", "popunder", "adcash",
-        "admaven", "richpush", "evadav", "a-ads.com", "mgid.com", "taboola",
-        "outbrain", "revcontent", "bidvertiser", "infolinks", "chromewebstore",
-        "chaturbate", "stripchat", "bongacams", "livejasmin", "xhamster",
-        "pornhub", "xnxx", "xvideos", "bestporn", "adnxs.com", "cpmstar",
-        "histats.com", "llvpn.com", "waust.at", "aclib.js"
+        "imasdk.googleapis.com", "adservice.google", "googletagmanager.com", "google-analytics.com",
+        "adsterra", "adsterratools", "highperformanceformat", "topcreativeformat",
+        "exoclick", "exosrv.com", "realsrv.com", "syndication.realsrv",
+        "popads", "popcash", "propellerads", "propush.me", "in-page-push",
+        "hilltopads", "monetag", "montag", "trafficjunky", "trafficstars",
+        "tsyndicate", "juicyads", "clickadu", "galaksion", "magsrv",
+        "acscdn.com", "onclickalgo", "onclickads", "pushame", "pushwhy",
+        "adsco.re", "dtscout", "vidazoo", "springserve", "spotxchange",
+        "connatix", "aniview", "shein.com", "1xbet", "betwinner",
+        "melbet", "mostbet", "stake.com", "cafecito.app", "orobet",
+        "bet365", "betano", "codere", "bplay", "betsson",
+        "roobet", "bc.game", "arkitedauber", "popunder", "popmyads",
+        "adcash", "admaven", "richpush", "evadav", "a-ads.com",
+        "mgid.com", "taboola", "outbrain", "revcontent", "bidvertiser",
+        "infolinks", "chromewebstore", "chaturbate", "stripchat", "bongacams",
+        "livejasmin", "xhamster", "pornhub", "xnxx", "xvideos",
+        "bestporn", "adnxs.com", "cpmstar", "histats.com", "llvpn.com",
+        "waust.at", "aclib.js", "mcafee-renew", "norton-alert", "virus-detected",
+        "system-infected", "clean-your-pc", "protect-device", "yandex.ru/ads",
+        "rubiconproject.com", "pubmatic.com", "openx.net", "casalemedia.com",
+        "criteo.com", "scorecardresearch.com", "quantserve.com", "chartbeat.com",
+        "hotjar.com", "zedo.com", "adroll.com", "sharethrough.com",
+        "teads.tv", "smartadserver.com", "triplelift.com", "33across.com",
+        "mediavine.com", "adthrive.com", "ezoic.net", "viglink.com",
+        "skimlinks.com", "adf.ly", "shorte.st", "ouo.io", "linkvertise.com",
+        "alexametrics.com", "amung.us", "whos.amung", "bebi.com", "yllix.com",
+        "trafficfactory", "ero-advertising", "plugrush", "exdynsrv.com",
+        "betteradsystem", "notifpush", "puhtml.com", "profitablecpmrate",
+        "effectivegatecpm", "pemsrv.com", "liveadexchanger", "creative.aprtn",
+        "cloudfront.net/ad", "jsdelivr.net/gh/aclib", "disable-devtool"
     );
 
     private static final String EMBED_AD_SHIELD_JS =
@@ -115,6 +132,17 @@ public class MainActivity extends BridgeActivity {
         "}" +
         "}catch(_){}" +
         "}" +
+        "document.addEventListener('click',function(ev){" +
+        "try{" +
+        "var a=ev.target&&ev.target.closest?ev.target.closest('a[href]'):null;" +
+        "if(!a)return;" +
+        "var href=String(a.getAttribute('href')||'').trim();" +
+        "var tgt=String(a.getAttribute('target')||'').toLowerCase();" +
+        "if(tgt==='_blank'||(/^https?:\\/\\//i.test(href)&&href.indexOf(location.hostname)===-1)){" +
+        "ev.preventDefault();ev.stopPropagation();ev.stopImmediatePropagation();" +
+        "}" +
+        "}catch(_){}" +
+        "},true);" +
         "var t=null;function sched(){if(t)return;t=setTimeout(function(){t=null;sweep();},220);}" +
         "document.addEventListener('DOMContentLoaded',function(){" +
         "try{new MutationObserver(sched).observe(document.documentElement,{childList:true,subtree:true});}catch(_){}" +
@@ -130,7 +158,8 @@ public class MainActivity extends BridgeActivity {
         for (String kw : AD_HOST_KEYWORDS) {
             if (lower.contains(kw)) return true;
         }
-        if (lower.contains("/vast") || lower.contains("vast.xml") || lower.contains("vmap") || lower.contains("preroll")) {
+        if (lower.contains("/vast") || lower.contains("vast.xml") || lower.contains("vmap") || lower.contains("preroll")
+                || lower.contains("/popunder") || lower.contains("/pop.js") || lower.contains("/ads.js") || lower.contains("/ad.js")) {
             return true;
         }
         return false;
@@ -269,8 +298,11 @@ public class MainActivity extends BridgeActivity {
                         boolean isVidcacheStream =
                             lower.contains("vidcache.net")
                             && lower.contains(".mp4");
+                        boolean isMovieMasterStream =
+                            lower.contains("moviemaster.lat")
+                            && (lower.contains("/video") || lower.contains("/s/") || lower.contains(".m3u8") || lower.contains(".ts"));
                         if ((lower.startsWith("http://") || lower.startsWith("https://"))
-                                && (isUqloadStream || isZillaStream || isVidcacheStream)) {
+                                && (isUqloadStream || isZillaStream || isVidcacheStream || isMovieMasterStream)) {
                             try {
                                 HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
                                 conn.setInstanceFollowRedirects(true);
@@ -281,17 +313,21 @@ public class MainActivity extends BridgeActivity {
                                 conn.setRequestProperty("User-Agent", ua != null ? ua : "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36");
                                 String refBase = isZillaStream
                                     ? "https://player.zilla-networks.com/"
-                                    : (isVidcacheStream ? "https://www.yourupload.com/" : "https://uqload.vc/");
+                                    : (isVidcacheStream
+                                        ? "https://www.yourupload.com/"
+                                        : (isMovieMasterStream ? "https://api.moviemaster.lat/" : "https://uqload.vc/"));
                                 String origBase = isZillaStream
                                     ? "https://player.zilla-networks.com"
-                                    : (isVidcacheStream ? "https://www.yourupload.com" : "https://uqload.vc");
+                                    : (isVidcacheStream
+                                        ? "https://www.yourupload.com"
+                                        : (isMovieMasterStream ? "https://api.moviemaster.lat" : "https://uqload.vc"));
                                 conn.setRequestProperty("Referer", refBase);
                                 conn.setRequestProperty("Origin", origBase);
                                 conn.setRequestProperty("Accept", "*/*");
-                                if (isZillaStream) {
+                                if (isZillaStream || isMovieMasterStream) {
                                     conn.setRequestProperty("Sec-Fetch-Dest", "empty");
                                     conn.setRequestProperty("Sec-Fetch-Mode", "cors");
-                                    conn.setRequestProperty("Sec-Fetch-Site", "same-origin");
+                                    conn.setRequestProperty("Sec-Fetch-Site", isMovieMasterStream ? "same-site" : "same-origin");
                                 }
                                 String range = reqHeaders != null ? reqHeaders.get("Range") : null;
                                 if (range != null && !range.isEmpty()) {
@@ -300,7 +336,7 @@ public class MainActivity extends BridgeActivity {
                                 int code = conn.getResponseCode();
                                 if (code == 200 || code == 206) {
                                     String ct = conn.getContentType();
-                                    String mime = (lower.contains(".m3u8") || lower.contains("/m3u8/"))
+                                    String mime = (lower.contains(".m3u8") || lower.contains("/m3u8/") || (isMovieMasterStream && lower.contains("/video")))
                                         ? "application/vnd.apple.mpegurl"
                                         : lower.contains(".ts")
                                             ? "video/mp2t"

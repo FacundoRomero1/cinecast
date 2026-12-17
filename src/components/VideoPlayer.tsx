@@ -367,6 +367,119 @@ function normalizeServerUrl(rawUrl: string): string {
   }
 }
 
+async function resolveMovieMasterNative(opts: {
+  tmdb: number;
+  type: 'tv' | 'movie';
+  season: number;
+  episode: number;
+  lang?: 'latino' | 'castellano' | 'subtitulado';
+  onlyLangs?: string[];
+  serverName?: string;
+}): Promise<any | null> {
+  if (typeof window === 'undefined' || !isCapacitorNative()) return null;
+  const cap = (window as any).Capacitor;
+  const payload = {
+    tmdb: opts.tmdb,
+    type: opts.type,
+    season: opts.season || 1,
+    episode: opts.episode || 1,
+  };
+  let res: any = null;
+  try {
+    const plugin = cap?.Plugins?.CineCastPlayer;
+    if (plugin && typeof plugin.resolveMovieMaster === 'function') {
+      res = await plugin.resolveMovieMaster(payload);
+    } else if (cap && typeof cap.nativePromise === 'function' && cap.isNativePlatform?.()) {
+      res = await cap.nativePromise('CineCastPlayer', 'resolveMovieMaster', payload);
+    }
+  } catch (err: any) {
+    console.warn('[MM-Native] excepcion invocando plugin:', err?.message || err);
+    return null;
+  }
+  if (!res?.ok || !Array.isArray(res.servers) || res.servers.length === 0) {
+    if (res && !res.ok) {
+      console.warn(`[MM-Native] fallo tmdb=${opts.tmdb} s${opts.season}e${opts.episode}: ${res.error || 'unknown'}`);
+    }
+    return null;
+  }
+  const allServers: Array<{ id: string; name: string; lang: string; site: string; video: string }> = res.servers
+    .map((s: any, idx: number) => ({
+      id: String(s?.id || `mm-native-${opts.tmdb}-${idx + 1}`),
+      name: String(s?.name || `Servidor ${idx + 1}`),
+      lang: String(s?.lang || 'latino'),
+      site: String(s?.site || ''),
+      video: String(s?.video || ''),
+    }))
+    .filter((s: { video: string }) => Boolean(s.video));
+  if (allServers.length === 0) return null;
+
+  const onlyLangs = Array.isArray(opts.onlyLangs) && opts.onlyLangs.length > 0 ? opts.onlyLangs : null;
+  const candidates = onlyLangs ? allServers.filter((s) => onlyLangs.includes(s.lang)) : allServers;
+  if (onlyLangs && candidates.length === 0) {
+    if (allServers.some((s) => s.lang === 'subtitulado')) {
+      return { __soloSubtitulado: true, servers: allServers };
+    }
+    return null;
+  }
+
+  let chosen: (typeof allServers)[number] | undefined;
+  if (opts.serverName) {
+    const targetLower = opts.serverName.toLowerCase();
+    chosen =
+      candidates.find((s) => s.name.toLowerCase() === targetLower && (!opts.lang || s.lang === opts.lang)) ||
+      candidates.find((s) => s.name.toLowerCase() === targetLower);
+  }
+  if (!chosen) {
+    const prefOrder = opts.lang === 'subtitulado'
+      ? ['subtitulado', 'latino', 'castellano']
+      : opts.lang === 'castellano'
+        ? ['castellano', 'latino', 'subtitulado']
+        : ['latino', 'castellano', 'subtitulado'];
+    for (const pLang of prefOrder) {
+      chosen = candidates.find((s) => s.lang === pLang);
+      if (chosen) break;
+    }
+  }
+  if (!chosen) chosen = candidates[0];
+  if (!chosen?.video) return null;
+
+  console.log(`[MM-Native] IP residencial OK tmdb=${opts.tmdb} s${opts.season}e${opts.episode} srv=${chosen.name} lang=${chosen.lang} total=${allServers.length}`);
+  return {
+    manifestUrl: chosen.video,
+    serverName: chosen.name,
+    lang: chosen.lang,
+    segs: 1,
+    durationSec: 0,
+    servers: allServers,
+    __native: true,
+  };
+}
+
+async function requestMmPlay(
+  opts: {
+    tmdb: number;
+    type: 'tv' | 'movie';
+    season: number;
+    episode: number;
+    lang?: 'latino' | 'castellano' | 'subtitulado';
+    onlyLangs?: string[];
+    serverName?: string;
+    forceRefresh?: boolean;
+  },
+  ctx: string,
+  signal?: AbortSignal
+): Promise<any | null> {
+  const nativeData = await resolveMovieMasterNative(opts);
+  if (nativeData) return nativeData;
+  const r = await fetch('/api/mm/play', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(opts),
+    signal,
+  });
+  return readMmPlay(r, ctx);
+}
+
 async function readMmPlay(r: Response, ctx: string): Promise<any | null> {
   if (r.ok) return r.json();
   let body = '';
@@ -1800,20 +1913,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const onParentAbort = () => mmDeadlineController.abort();
       abortController.signal.addEventListener('abort', onParentAbort, { once: true });
 
-      fetch('/api/mm/play', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      requestMmPlay(
+        {
           tmdb: tmdbIdToUse,
           type: directType,
           season: selectedSeason,
           episode: selectedEpisode,
           lang: 'latino',
           onlyLangs: isAnimeContent ? undefined : ['latino', 'castellano'],
-        }),
-        signal: mmDeadlineController.signal,
-      })
-        .then((r) => readMmPlay(r, 'inicial'))
+        },
+        'inicial',
+        mmDeadlineController.signal
+      )
         .then(async (mmData) => {
           // B11.1 / B11.2: solo_subtitulado es informativo y NUNCA penaliza.
           // En series/películas (no anime), mantener el overlay "Sin audio Latino ni Castellano" con botón "Ver igual (subtitulado)".
@@ -1830,19 +1941,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               return;
             }
             console.log(`[MM] solo_subtitulado (anime) tmdb=${tmdbIdToUse} s${selectedSeason}e${selectedEpisode}: acuñando SUB directo sin onlyLangs`);
-            const subRes = await fetch('/api/mm/play', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
+            mmData = await requestMmPlay(
+              {
                 tmdb: tmdbIdToUse,
                 type: directType,
                 season: selectedSeason,
                 episode: selectedEpisode,
                 lang: 'subtitulado',
-              }),
-              signal: mmDeadlineController.signal,
-            });
-            mmData = await readMmPlay(subRes, 'solo_subtitulado');
+              },
+              'solo_subtitulado',
+              mmDeadlineController.signal
+            );
           }
           clearTimeout(deadlineTimer);
           abortController.signal.removeEventListener('abort', onParentAbort);
@@ -1856,7 +1965,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             const mapAudioLangs = (l: string) =>
               l === 'castellano' ? ['es'] : l === 'subtitulado' ? ['sub'] : ['latino'];
 
-            const rawListAll: Array<{ id?: string; name: string; lang: string; site?: string }> =
+            const rawListAll: Array<{ id?: string; name: string; lang: string; site?: string; video?: string }> =
               Array.isArray(mmData.servers) && mmData.servers.length > 0
                 ? mmData.servers
                 : [{ id: `mm-minted-${tmdbIdToUse}`, name: mmData.serverName || 'Servidor 1', lang: mmData.lang || 'latino' }];
@@ -1873,18 +1982,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 s.lang === mmData.lang;
               if (isMinted) mintedAssigned = true;
               const label = mapLangLabel(s.lang);
+              const resolvedUrl = isMinted ? mmData.manifestUrl : (mmData.__native ? (s.video || '') : '');
               return {
                 id: s.id || `mm-${tmdbIdToUse}-${selectedSeason}-${selectedEpisode}-${idx + 1}`,
                 providerId: 'moviemaster',
                 name: `MovieMaster ${s.name} (${label})`,
                 mmServerName: s.name,
                 mmLang: s.lang,
-                url: isMinted ? mmData.manifestUrl : '',
+                url: resolvedUrl,
                 type: 'hls',
                 playable: 'hls',
                 language: label,
                 audioLangs: mapAudioLangs(s.lang),
-                validated: isMinted,
+                validated: Boolean(resolvedUrl),
                 durationSec: isMinted ? mmData.durationSec : undefined,
               } as any;
             });
@@ -2096,8 +2206,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const isIframeMode = activeServer.type === 'iframe';
   const [videoSrc, setVideoSrc] = useState<string>(activeServer?.url || '');
   const isMovieMasterEmbed = Boolean(
-    (activeServer as any)?.providerId === 'moviemaster' ||
-    (activeServer?.url && activeServer.url.includes('moviemaster.lat'))
+    activeServer?.type === 'iframe' && (
+      (activeServer as any)?.providerId === 'moviemaster' ||
+      (activeServer?.url && activeServer.url.includes('moviemaster.lat'))
+    )
   );
 
   const activeEmbedUrl = useMemo(() => {
@@ -2731,10 +2843,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         const clickedName = srv.name;
         const clickedId = (srv as any).id;
         const needOnlySpanish = !isAnimeContent && !allowSubtitled && (srv as any).mmLang !== 'subtitulado';
-        fetch('/api/mm/play', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        requestMmPlay(
+          {
             tmdb: tmdbIdToUse,
             type: isSeriesOrAnime ? 'tv' : 'movie',
             season: selectedSeason,
@@ -2743,25 +2853,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             lang: (srv as any).mmLang || 'latino',
             onlyLangs: needOnlySpanish ? ['latino', 'castellano'] : undefined,
             forceRefresh: !(srv as any).mmServerName,
-          }),
-        })
-          .then((r) => readMmPlay(r, 'click ' + clickedName))
+          },
+          'click ' + clickedName
+        )
           .then(async (mmData) => {
             // B11.2: solo_subtitulado no penaliza -> re-acuñar sin onlyLangs
             if (mmData?.__soloSubtitulado) {
-              const subRes = await fetch('/api/mm/play', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
+              mmData = await requestMmPlay(
+                {
                   tmdb: tmdbIdToUse,
                   type: isSeriesOrAnime ? 'tv' : 'movie',
                   season: selectedSeason,
                   episode: selectedEpisode,
                   serverName: (srv as any).mmServerName || undefined,
                   lang: 'subtitulado',
-                }),
-              });
-              mmData = await readMmPlay(subRes, 'click-sub ' + clickedName);
+                },
+                'click-sub ' + clickedName
+              );
             }
             if (mmData?.manifestUrl) {
               console.log(
@@ -3314,6 +3422,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         (videoSrc.includes('.m3u8') ||
           videoSrc.includes('/m3u8/') ||
           videoSrc.includes('/api/mm/manifest/') ||
+          videoSrc.includes('moviemaster.lat/video') ||
           curSrv?.type === 'hls' ||
           (curSrv as any)?.playable === 'hls');
       if (isHlsVideo) {
@@ -3778,18 +3887,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setAllowSubtitled(true);
     setIsResolving(true);
     try {
-      const r = await fetch('/api/mm/play', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const d = await requestMmPlay(
+        {
           tmdb: tmdbIdToUse,
           type: isSeriesOrAnime ? 'tv' : 'movie',
           season: selectedSeason,
           episode: selectedEpisode,
           lang: 'subtitulado',
-        }),
-      });
-      const d = r.ok ? await r.json() : null;
+        },
+        'ver-igual-subtitulado'
+      );
       if (serversEpochRef.current !== epoch) return;
       if (d?.manifestUrl) {
         const srv = {
@@ -4854,6 +4961,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       videoSrc.includes('.m3u8') ||
       videoSrc.includes('/m3u8/') ||
       videoSrc.includes('/api/mm/manifest/') ||
+      videoSrc.includes('moviemaster.lat/video') ||
       activeServer?.type === 'hls' ||
       (activeServer as any)?.playable === 'hls';
     if (isHlsSource) return;
@@ -5473,7 +5581,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           key={`${corsMode ? 'cors' : 'nocors'}:${selectedSeason}:${selectedEpisode}`}
           src={(!videoSrc || videoSrc.includes('.m3u8') || videoSrc.includes('/m3u8/') || videoSrc.includes('/api/mm/manifest/') || activeServer?.type === 'hls' || (activeServer as any)?.playable === 'hls') ? undefined : videoSrc}
           className="relative z-[1] w-full h-full object-contain bg-black"
-          crossOrigin={corsMode && !/(mp4upload\.com|sendvid\.com|zilla-networks\.com|vidcache\.net)/i.test(videoSrc || '') ? 'anonymous' : undefined}
+          crossOrigin={corsMode && !/(mp4upload\.com|sendvid\.com|zilla-networks\.com|vidcache\.net|moviemaster\.lat)/i.test(videoSrc || '') ? 'anonymous' : undefined}
           muted={false}
           playsInline
           preload="auto"

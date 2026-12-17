@@ -595,6 +595,19 @@ const GAMBLING_SHIELD = `(function(){
       }
     } catch(_){}
   }
+  document.addEventListener('click', function(ev) {
+    try {
+      var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+      if (!a) return;
+      var href = String(a.getAttribute('href') || '').trim();
+      var tgt = String(a.getAttribute('target') || '').toLowerCase();
+      if (tgt === '_blank' || (/^https?:\/\//i.test(href) && href.indexOf(location.hostname) === -1)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
+      }
+    } catch(_){}
+  }, true);
   var timer = null;
   function schedule(){ if (timer) return; timer = setTimeout(function(){ timer = null; sweep(); }, 220); }
   try {
