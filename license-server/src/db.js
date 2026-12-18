@@ -162,7 +162,13 @@ CREATE INDEX IF NOT EXISTS client_reports_status_idx ON client_reports (status, 
 export async function initDb() {
   const url = (process.env.DATABASE_URL || '').trim();
   if (url) {
-    const pool = new pg.Pool({ connectionString: url, max: 5, idleTimeoutMillis: 30_000 });
+    const pool = new pg.Pool({
+      connectionString: url,
+      max: 5,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 15_000,
+      keepAlive: true,
+    });
     pool.on('error', (err) => console.error('[db] error en conexión inactiva:', err.message));
     impl = {
       kind: 'postgres',

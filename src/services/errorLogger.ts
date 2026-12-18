@@ -170,8 +170,14 @@ export function installGlobalErrorLogger(): void {
   if (typeof window === 'undefined' || installed) return;
   installed = true;
 
+  const isNoisyElectronIpc = (txt: string) =>
+    /reply was never sent/i.test(txt) &&
+    /(?:get-embed-status|GUEST_VIEW_MANAGER_CALL|control-active-media|set-master-volume)/i.test(txt);
+
   window.addEventListener('error', (ev) => {
     const msg = ev.message || (ev.error instanceof Error ? ev.error.message : 'Error JS no capturado');
+    // Ignorar errores opacos "Script error." cross-origin emitidos por scripts de terceros en embeds
+    if (/^script error\.?$/i.test(String(msg || '').trim()) && !ev.filename && !ev.lineno) return;
     const detail = ev.error instanceof Error
       ? ev.error.stack
       : `${ev.filename || ''}:${ev.lineno || 0}:${ev.colno || 0}`;
@@ -187,8 +193,9 @@ export function installGlobalErrorLogger(): void {
           ? reason
           : 'Promesa rechazada sin manejar';
     const detail = reason instanceof Error ? reason.stack : undefined;
-    // Ignorar AbortError normales al cambiar rápido de pantalla/episodio
+    // Ignorar AbortError normales al cambiar rápido de pantalla/episodio e IPC cancelados al desmontar webview
     if (/AbortError|aborted|The user aborted a request/i.test(msg)) return;
+    if (isNoisyElectronIpc(msg)) return;
     logAppError('runtime', msg, { detail });
   });
 
@@ -202,6 +209,7 @@ export function installGlobalErrorLogger(): void {
         .join(' ')
         .trim();
       if (!joined || joined.includes('/api/error-logs')) return;
+      if (isNoisyElectronIpc(joined)) return;
       if (/\[MM\]|\[VideoPlayer\]|\[Anime\]|\[Sports|WebSocket|HLS|Error/i.test(joined)) {
         logAppError('runtime', joined.slice(0, 350));
       }

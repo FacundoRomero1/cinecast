@@ -64,6 +64,7 @@ export async function buildApp() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.on('unhandledRejection', (err) => console.error('[unhandledRejection]', err));
   const app = await buildApp();
   app.listen(PORT, () => console.log(`Servidor de licencias CineCast en http://localhost:${PORT}/admin/`));
 }

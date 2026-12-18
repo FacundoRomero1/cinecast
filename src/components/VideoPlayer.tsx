@@ -3647,8 +3647,39 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           const reseekStart = pendingMmReseekTimeRef.current > 0 ? pendingMmReseekTimeRef.current : -1;
           const isLiveStream = mediaRef.current?.category === 'live_tv';
           setIsVideoBuffering(true);
+          const BaseHlsLoader = Hls.DefaultConfig.loader as any;
+          class PngStripFragLoader extends BaseHlsLoader {
+            load(context: any, config: any, callbacks: any) {
+              const origOnSuccess = callbacks?.onSuccess;
+              const wrappedCallbacks = origOnSuccess
+                ? {
+                    ...callbacks,
+                    onSuccess: (response: any, stats: any, ctx: any, networkDetails: any) => {
+                      try {
+                        const data = response?.data;
+                        if (data instanceof ArrayBuffer && data.byteLength > 260) {
+                          const bytes = new Uint8Array(data);
+                          if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+                            const scanLimit = Math.min(1024, bytes.length - 189);
+                            for (let i = 0; i <= scanLimit; i++) {
+                              if (bytes[i] === 0x47 && bytes[i + 188] === 0x47) {
+                                response.data = data.slice(i);
+                                break;
+                              }
+                            }
+                          }
+                        }
+                      } catch (_) { }
+                      origOnSuccess(response, stats, ctx, networkDetails);
+                    },
+                  }
+                : callbacks;
+              super.load(context, config, wrappedCallbacks);
+            }
+          }
           hlsInstance = new Hls({
-            enableWorker: true,
+            enableWorker: !isCapacitorNative(),
+            fLoader: PngStripFragLoader as any,
             lowLatencyMode: false,
             startLevel: -1,
             capLevelToPlayerSize: true,
@@ -6555,24 +6586,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             <div className="space-y-1.5 pt-1 border-t border-zinc-800/80">
               <p className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">Preferencias</p>
 
-              {/* Subtítulos */}
-              <button
-                type="button"
-                onClick={async () => {
-                  const nextSub = !subtitlesEnabled;
-                  setSubtitlesEnabled(nextSub);
-                  subtitlesEnabledRef.current = nextSub;
-                  try { localStorage.setItem('cinecast_subtitles_pref', nextSub ? '1' : '0'); } catch { }
-                  await window.electronAPI?.controlActiveMedia?.({ action: 'toggleSubtitles', value: nextSub });
-                  onBroadcastState?.({ subtitlesEnabled: nextSub });
-                }}
-                className="w-full px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold flex items-center justify-between transition"
-              >
-                <span className="flex items-center gap-2"><span>💬</span> Subtítulos</span>
-                <span className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${subtitlesEnabled ? 'bg-emerald-600 text-white' : 'bg-zinc-800 text-zinc-400'}`}>
-                  {subtitlesEnabled ? 'ON' : 'OFF'}
-                </span>
-              </button>
+              {/* Subtítulos (solo si hay pistas reales cargadas) */}
+              {directCaptions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextSub = !subtitlesEnabled;
+                    setSubtitlesEnabled(nextSub);
+                    subtitlesEnabledRef.current = nextSub;
+                    try { localStorage.setItem('cinecast_subtitles_pref', nextSub ? '1' : '0'); } catch { }
+                    await window.electronAPI?.controlActiveMedia?.({ action: 'toggleSubtitles', value: nextSub });
+                    onBroadcastState?.({ subtitlesEnabled: nextSub });
+                  }}
+                  className="w-full px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold flex items-center justify-between transition"
+                >
+                  <span className="flex items-center gap-2"><span>💬</span> Subtítulos</span>
+                  <span className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${subtitlesEnabled ? 'bg-emerald-600 text-white' : 'bg-zinc-800 text-zinc-400'}`}>
+                    {subtitlesEnabled ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              )}
 
               {/* Modo Maratón */}
               {isEpisodic && (

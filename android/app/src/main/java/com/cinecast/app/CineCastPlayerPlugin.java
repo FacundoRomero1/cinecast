@@ -298,8 +298,8 @@ public class CineCastPlayerPlugin extends Plugin {
         try {
             conn = (HttpURLConnection) new URL(segmentUrl).openConnection();
             conn.setRequestMethod("GET");
-            conn.setConnectTimeout(3500);
-            conn.setReadTimeout(3500);
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(4500);
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("User-Agent", MM_UA);
             conn.setRequestProperty("Referer", MM_ORIGIN + "/");
@@ -311,18 +311,27 @@ public class CineCastPlayerPlugin extends Plugin {
             String ct = conn.getContentType();
             if (ct != null) {
                 String lowerCt = ct.toLowerCase(Locale.ROOT);
-                if (lowerCt.contains("text/html") || lowerCt.startsWith("image/") || lowerCt.contains("application/json")) {
+                // Nota: no rechazar image/* porque CDNs como tiktokcdn sirven MPEG-TS real disfrazado con image/png
+                if (lowerCt.contains("text/html") || lowerCt.contains("application/json")) {
                     return false;
                 }
             }
             try (InputStream is = conn.getInputStream()) {
-                byte[] buf = new byte[4096];
+                byte[] buf = new byte[8192];
                 int total = 0;
                 int n;
-                while (total < 8192 && (n = is.read(buf)) > 0) {
+                while (total < 8192 && (n = is.read(buf, total, 8192 - total)) > 0) {
                     total += n;
                 }
-                return total >= 8192;
+                if (total < 8192) return false;
+                int tsLimit = Math.min(1024, total - 189);
+                for (int i = 0; i <= tsLimit; i++) {
+                    if ((buf[i] & 0xFF) == 0x47 && (buf[i + 188] & 0xFF) == 0x47) {
+                        return true;
+                    }
+                }
+                String box = new String(buf, 4, 4, StandardCharsets.US_ASCII);
+                return "ftyp".equals(box) || "styp".equals(box) || "moof".equals(box) || "mdat".equals(box);
             }
         } catch (Exception ignored) {
             return false;
@@ -362,7 +371,7 @@ public class CineCastPlayerPlugin extends Plugin {
             tasks.add(() -> probeMmPlaylist(videoUrl));
         }
         try {
-            List<Future<Boolean>> futures = MM_PROBE_EXECUTOR.invokeAll(tasks, 5500, TimeUnit.MILLISECONDS);
+            List<Future<Boolean>> futures = MM_PROBE_EXECUTOR.invokeAll(tasks, 8500, TimeUnit.MILLISECONDS);
             for (int i = 0; i < limit; i++) {
                 JSObject srv = candidates.get(i);
                 boolean ok = false;

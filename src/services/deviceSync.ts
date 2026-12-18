@@ -235,6 +235,40 @@ export class DeviceSyncService {
     });
   }
 
+  private async syncActiveLanRoomIfNeeded() {
+    if (typeof window === 'undefined' || !isCapacitorNative() || this.deviceType === 'screen') return;
+    const base = getActiveApiBase();
+    if (!base) return;
+    try {
+      const u = new URL(base);
+      const h = u.hostname.toLowerCase();
+      const isLanIp =
+        /^192\.168\./.test(h) ||
+        /^10\./.test(h) ||
+        /^172\.(?:1[6-9]|2\d|3[0-1])\./.test(h);
+      if (!isLanIp) return;
+      const res = await fetch(`${u.origin}/api/health`, {
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const lanRoom = typeof data?.activeScreenRoomId === 'string' ? data.activeScreenRoomId.trim() : '';
+      if (lanRoom && lanRoom !== this.roomId) {
+        this.roomId = lanRoom;
+        try { localStorage.setItem('cinecast_room_id', lanRoom); } catch (_) {}
+        this.knownDevices.clear();
+        this.notifyDevicesListeners();
+        this.initBroadcastChannel();
+        this.roomChangeListeners.forEach((fn) => {
+          try { fn(lanRoom); } catch (_) {}
+        });
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.sendJoin();
+        }
+      }
+    } catch (_) {}
+  }
+
   private initSenderEpoch() {
     if (typeof window === 'undefined') return;
     try {
@@ -990,6 +1024,7 @@ export class DeviceSyncService {
         }
         this.stopHttpPolling(); // Apagar polling HTTP apenas vuelve el WebSocket
         this.sendJoin();
+        void this.syncActiveLanRoomIfNeeded();
         this.startHeartbeat();
         this.flushOfflineCommandQueue(); // Reenviar cola offline
         this.notifyConnectionStatus('connected', 'ws');

@@ -102,9 +102,8 @@ public class MainActivity extends BridgeActivity {
         "}" +
         "function tryAutoPlayMM(){" +
         "if(!h.includes('moviemaster.lat')||window.__cineMmClicked)return;" +
-        "var txt=(document.body?document.body.innerText:'').toLowerCase();" +
-        "if(!(txt.includes('disponible en')||txt.includes('opci\\u00f3n 1')||txt.includes('opcion 1')))return;" +
-        "var btn=document.getElementById('go')||Array.from(document.querySelectorAll('button,[role=button]')).find(function(b){var t=(b.innerText||'').trim().toLowerCase();return (t==='reproducir'||t.startsWith('reproducir'))&&!b.disabled&&b.offsetParent!==null;});" +
+        "var v0=document.querySelector('video');if(v0&&v0.readyState>=2)return;" +
+        "var btn=document.getElementById('go')||Array.from(document.querySelectorAll('button,a,[role=button]')).find(function(b){var t=((b.innerText||b.getAttribute('aria-label')||'')+'').trim().toLowerCase();return /reproducir/.test(t)&&!b.disabled&&b.offsetParent!==null;});" +
         "if(btn){window.__cineMmClicked=true;try{btn.click();}catch(_){}}" +
         "}" +
         "var DEAD_RE=/unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted|contenido no disponible|no est[a\\u00e1] disponible|a[u\\u00fa]n no est[a\\u00e1] disponible|ninguna opci[o\\u00f3]n responde|a[u\\u00fa]n no hay opciones|video no encontrado|archivo eliminado|archivo no encontrado|404 not found|file not found|media could not be loaded|error loading media|cannot load m3u8|source not found|this file does not exist|temporarily unavailable|video unavailable|el video ha sido eliminado|no se pudo reproducir/i;" +
@@ -124,8 +123,9 @@ public class MainActivity extends BridgeActivity {
         "var hasVid=vids.some(function(v){return v.readyState>=2||v.currentTime>0.5||v.videoWidth>0;});" +
         "for(var vi=0;vi<vids.length;vi++){var vv=vids[vi];if(vv.duration>60&&(vv.ended||(vv.currentTime>0&&(vv.duration-vv.currentTime)<=1.5))&&!window.__cineEndedSent){window.__cineEndedSent=true;try{window.top.postMessage({type:'cinecast-embed-ended',host:h,url:location.href,currentTime:vv.currentTime||0,duration:vv.duration||0},'*');}catch(_){}}}" +
         "if(!hasVid&&!window.__cineDeadSent){" +
+        "var waitDead=h.includes('moviemaster.lat')&&(typeof performance!=='undefined'&&performance.now()<8000);" +
         "var bodyTxt=(document.body?document.body.innerText:'').slice(0,800);" +
-        "if(bodyTxt&&DEAD_RE.test(bodyTxt)){window.__cineDeadSent=true;try{window.top.postMessage({type:'cinecast-embed-dead',host:h,reason:'embed-error-page'},'*');}catch(_){}}" +
+        "if(!waitDead&&bodyTxt&&DEAD_RE.test(bodyTxt)){window.__cineDeadSent=true;try{window.top.postMessage({type:'cinecast-embed-dead',host:h,reason:'embed-error-page'},'*');}catch(_){}}" +
         "}" +
         "var nodes=document.querySelectorAll('div,section,aside,iframe,a,button');" +
         "for(var i=0;i<nodes.length;i++){" +
@@ -336,7 +336,9 @@ public class MainActivity extends BridgeActivity {
                                 conn.setConnectTimeout(8000);
                                 conn.setReadTimeout(15000);
                                 Map<String, String> reqHeaders = request.getRequestHeaders();
-                                String ua = reqHeaders != null ? reqHeaders.get("User-Agent") : null;
+                                String ua = isMovieMasterStream
+                                    ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                                    : (reqHeaders != null ? reqHeaders.get("User-Agent") : null);
                                 conn.setRequestProperty("User-Agent", ua != null ? ua : "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36");
                                 String refBase = isZillaStream
                                     ? "https://player.zilla-networks.com/"
@@ -363,7 +365,7 @@ public class MainActivity extends BridgeActivity {
                                 int code = conn.getResponseCode();
                                 if (code == 200 || code == 206) {
                                     String ct = conn.getContentType();
-                                    String mime = (lower.contains(".m3u8") || lower.contains("/m3u8/") || (isMovieMasterStream && lower.contains("/video")))
+                                    String mime = (lower.contains(".m3u8") || lower.contains("/m3u8/") || (isMovieMasterStream && (lower.contains("/video") || lower.contains("/s/"))))
                                         ? "application/vnd.apple.mpegurl"
                                         : lower.contains(".ts")
                                             ? "video/mp2t"

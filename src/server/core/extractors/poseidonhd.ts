@@ -18,9 +18,11 @@ export interface AltExtractedServer {
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const poseidonCache = new Map<string, { ts: number; servers: AltExtractedServer[] }>();
 
-const EXCLUDED_LOCKERS_RE = /\b(netu|waaw|hqq|1fichier|mega|uptobox|turbobit|rapidgator|nitroflare)\b/i;
+const EXCLUDED_LOCKERS_RE = /\b(netu|waaw|hqq|1fichier|mega|uptobox|turbobit|rapidgator|nitroflare|bysejikuar)\b/i;
 const DEAD_EMBED_HTML_RE =
   /file was deleted|video has been deleted|file is no longer available|404 not found|video not found|this file does not exist|file not found|access blocked|cannot find the file|this video has been removed|no longer available/i;
+const ANTIBOT_GATE_HTML_RE =
+  /protected by altcha|altcha-widget|protegido por adex|adex\.co|verifica que eres humano|confirme que es humano|cf-turnstile|challenges\.cloudflare\.com\/turnstile|just a moment\.\.\./i;
 
 const MIRROR_PRIORITY: Array<[RegExp, number, string]> = [
   [/voe/i, 0, 'Voe'],
@@ -59,7 +61,7 @@ export async function isLiveEmbedMirror(embedUrl: string, referer: string): Prom
     });
     if (res.status >= 400) return false;
     const html = (await res.text()).slice(0, 8000);
-    if (DEAD_EMBED_HTML_RE.test(html)) return false;
+    if (DEAD_EMBED_HTML_RE.test(html) || ANTIBOT_GATE_HTML_RE.test(html)) return false;
     return true;
   } catch {
     return false;

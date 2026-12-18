@@ -142,7 +142,11 @@ let currentState: BackendConnectionState = {
 // y el usuario no guardó manualmente una IP LAN propia en este dispositivo, arrancamos directo en Nube
 // para evitar 10 s de espera buscando una PC que no existe en su WiFi.
 const hasExplicitLocalLan =
-  typeof localStorage !== 'undefined' && Boolean(normalizeServerUrl(localStorage.getItem(LAN_SERVER_KEY)));
+  typeof localStorage !== 'undefined' &&
+  Boolean(
+    normalizeServerUrl(localStorage.getItem(LAN_SERVER_KEY)) ||
+    normalizeServerUrl(localStorage.getItem(LEGACY_HOST_KEY))
+  );
 
 if (currentState.isNativeApp) {
   if (currentState.cloudUrl && !hasExplicitLocalLan) {
