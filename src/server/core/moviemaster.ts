@@ -1320,10 +1320,10 @@ export async function mintSnapshot(
           const buf = await segRes.arrayBuffer();
           bytesRead = buf.byteLength;
         }
-        if (bytesRead >= 188) {
+        if (bytesRead >= 8192) {
           probeOk = true;
         } else {
-          probeReason = `payload vacio (${bytesRead} B)`;
+          probeReason = `segmento inválido o truncado (${bytesRead} B)`;
         }
       }
     } catch (err: any) {

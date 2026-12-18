@@ -122,15 +122,36 @@ export const AdminErrorLogPanel: React.FC = () => {
     setTimeout(() => setStatusMsg(''), 2500);
   };
 
-  // Combinar y deduplicar vista previa (servidor + local)
-  const mergedPreview: AppErrorLogEntry[] = [];
-  const seenIds = new Set<string>();
-  for (const item of [...serverLogs, ...localLogs]) {
-    if (!item || seenIds.has(item.id)) continue;
-    seenIds.add(item.id);
-    mergedPreview.push(item);
+  // Combinar y deduplicar vista previa y contadores (servidor + locales aún no reflejados)
+  const makeErrorFingerprint = (item: AppErrorLogEntry) =>
+    `${(item.category || '').toLowerCase()}|${(item.message || '').trim()}|${(item.title || '').trim()}|${(item.serverName || '').trim()}`;
+
+  const dedupedServerLogs: AppErrorLogEntry[] = [];
+  const serverIds = new Set<string>();
+  const serverFingerprints = new Set<string>();
+  for (const item of serverLogs) {
+    if (!item) continue;
+    const fp = makeErrorFingerprint(item);
+    if (serverIds.has(item.id) || serverFingerprints.has(fp)) continue;
+    serverIds.add(item.id);
+    serverFingerprints.add(fp);
+    dedupedServerLogs.push(item);
   }
-  mergedPreview.sort((a, b) => Date.parse(b.timestamp || '') - Date.parse(a.timestamp || ''));
+
+  const uniqueLocalLogs: AppErrorLogEntry[] = [];
+  const localSeen = new Set<string>();
+  for (const item of localLogs) {
+    if (!item) continue;
+    const fp = makeErrorFingerprint(item);
+    if (serverIds.has(item.id) || serverFingerprints.has(fp) || localSeen.has(item.id) || localSeen.has(fp)) continue;
+    localSeen.add(item.id);
+    localSeen.add(fp);
+    uniqueLocalLogs.push(item);
+  }
+
+  const mergedPreview: AppErrorLogEntry[] = [...dedupedServerLogs, ...uniqueLocalLogs].sort(
+    (a, b) => Date.parse(b.timestamp || '') - Date.parse(a.timestamp || '')
+  );
 
   return (
     <section
@@ -173,12 +194,12 @@ export const AdminErrorLogPanel: React.FC = () => {
       {/* Contadores rápidos */}
       <div className="grid grid-cols-3 gap-2 text-center">
         <div className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800">
-          <div className="text-base font-extrabold text-amber-400">{serverLogs.length}</div>
+          <div className="text-base font-extrabold text-amber-400">{dedupedServerLogs.length}</div>
           <div className="text-[10px] text-zinc-400 font-semibold">Errores servidor</div>
         </div>
         <div className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800">
-          <div className="text-base font-extrabold text-sky-400">{localLogs.length}</div>
-          <div className="text-[10px] text-zinc-400 font-semibold">Errores este disp.</div>
+          <div className="text-base font-extrabold text-sky-400">{uniqueLocalLogs.length}</div>
+          <div className="text-[10px] text-zinc-400 font-semibold">Solo este disp.</div>
         </div>
         <div className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800">
           <div className="text-base font-extrabold text-red-400">{openReportsCount}</div>

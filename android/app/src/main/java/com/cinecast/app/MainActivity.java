@@ -69,7 +69,10 @@ public class MainActivity extends BridgeActivity {
         "effectivegatecpm", "pemsrv.com", "liveadexchanger", "creative.aprtn",
         "cloudfront.net/ad", "jsdelivr.net/gh/aclib", "disable-devtool",
         "franecki.net", "franeski.net", "latgw.fun", "adskeeper",
-        "pushnotifications", "clickadilla", "popcdn"
+        "pushnotifications", "clickadilla", "popcdn",
+        "monetag", "ad-maven", "admaven", "richads", "evadav",
+        "rollerads", "pushtimizer", "notifpush", "alwingulla",
+        "onclkds", "shink.in", "ouo.io", "linkvertise", "exoclick"
     );
 
     private static final String EMBED_AD_SHIELD_JS =
@@ -80,7 +83,9 @@ public class MainActivity extends BridgeActivity {
         "if(window.__cineAndroidShield)return;window.__cineAndroidShield=true;" +
         "try{window.cRAds=true;window.canRunAds=true;window.isAdBlockActive=false;window.adblock=false;window.noAdBlock=true;}catch(_){}" +
         "window.open=function(){return {closed:false,focus:function(){},close:function(){},location:{href:'about:blank'}};};" +
-        "var RE=/un paso m[aá]s|vaya a captcha|no soy un robot|ad\\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disable adblock|desactiva tu adblock|live sex|bestporn|orobet|1xbet|betano|bet365|casino|apuestas/i;" +
+        "try{if(typeof Notification!=='undefined'){Notification.requestPermission=function(){return Promise.resolve('denied');};Object.defineProperty(Notification,'permission',{get:function(){return 'denied';},configurable:true});}}catch(_){}" +
+        "try{if(navigator.permissions&&navigator.permissions.query){var _oq=navigator.permissions.query.bind(navigator.permissions);navigator.permissions.query=function(p){if(p&&p.name==='notifications'){return Promise.resolve({state:'denied'});}return _oq(p);};}}catch(_){}" +
+        "var RE=/un paso m[aá]s|vaya a captcha|no soy un robot|ad\\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disable adblock|desactiva tu adblock|mayor de 18|eres mayor de 18|confirma que eres|clic en \"?permitir\"?|pulsa permitir|click allow|allow notifications|permitir notificaciones|notificaciones push|confirm you are 18|tu dispositivo est[aá] infectado|live sex|bestporn|orobet|1xbet|betano|bet365|casino|apuestas/i;" +
         "var SKIP_RE=/^(saltar|skip|omitir)(\\s+(anuncio|ad))?$/i;" +
         "function getQ(){" +
         "var q=document.getElementById('__cine_ad_quarantine');if(q)return q;" +
@@ -138,9 +143,12 @@ public class MainActivity extends BridgeActivity {
         "if(cs.position!=='fixed'&&cs.position!=='absolute')continue;" +
         "var z=parseInt(cs.zIndex,10)||0;if(z<20)continue;" +
         "var txt=(el.innerText||'').slice(0,400);" +
-        "if(txt&&RE.test(txt)){quarantine(el);continue;}" +
-        "if(hasVid&&z>=9999){var r=el.getBoundingClientRect();if(r.width>=vw*0.65&&r.height>=vh*0.65&&!txt.trim()&&!el.querySelector('button,input,select')){quarantine(el);continue;}}" +
-        "if(hasVid&&z>=20){var rc=el.getBoundingClientRect();if(rc.width>=150&&rc.height>=120&&rc.width<vw*0.92&&rc.top<vh*0.78){var hasClose=Boolean(el.querySelector('button,[role=button],.close,[class*=close]'));var hasAdEl=Boolean(el.querySelector('img,a[target=_blank],iframe'));var clsId=((el.className||'')+' '+(el.id||'')).toLowerCase();if(hasAdEl&&(hasClose||/ad|promo|popup|modal|banner|vast|overlay/.test(clsId))){quarantine(el);}}}" +
+        "if(!window.__cineDeadSent&&txt&&/(?:c[oó]digo de error:\\s*|error code:\\s*)(?:232011|224003|224002|102630)|este archivo de video no se puede reproducir|this video file cannot be played/i.test(txt)){window.__cineDeadSent=true;try{window.top.postMessage({type:'cinecast-embed-dead',host:location.hostname||'',reason:'player-error-code'},'*');}catch(_){}}" +
+        "var clsId=((el.className||'')+' '+(el.id||'')).toLowerCase();" +
+        "var isPlayerCtrl=/\\b(jw-|vjs-|plyr__|shaka-|art-)/.test(clsId);" +
+        "if(!isPlayerCtrl&&txt&&RE.test(txt)){quarantine(el);continue;}" +
+        "if(!isPlayerCtrl&&hasVid&&z>=9999){var r=el.getBoundingClientRect();if(r.width>=vw*0.65&&r.height>=vh*0.65&&!txt.trim()&&!el.querySelector('button,input,select')){quarantine(el);continue;}}" +
+        "if(!isPlayerCtrl&&z>=20){var rc=el.getBoundingClientRect();if(rc.width>=150&&rc.height>=120&&rc.width<vw*0.92&&rc.top<vh*0.85){var hasClose=Boolean(el.querySelector('button,[role=button],.close,[class*=close]'));var hasAdEl=Boolean(el.querySelector('img,a[target=_blank],iframe,svg'));if((hasClose&&hasAdEl)||/ad|promo|popup|modal|banner|vast|scare/.test(clsId)){quarantine(el);}}}" +
         "}" +
         "}catch(_){}" +
         "}" +

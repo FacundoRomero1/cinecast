@@ -3648,9 +3648,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           const isLiveStream = mediaRef.current?.category === 'live_tv';
           setIsVideoBuffering(true);
           hlsInstance = new Hls({
-            enableWorker: false,
+            enableWorker: true,
             lowLatencyMode: false,
-            startLevel: 0,
+            startLevel: -1,
+            capLevelToPlayerSize: true,
+            maxBufferHole: 0.5,
+            nudgeOffset: 0.2,
+            nudgeMaxRetry: 8,
             startPosition: reseekStart,
             maxBufferLength: isMobilePhone ? 20 : 30,
             maxMaxBufferLength: isMobilePhone ? 40 : 60,
@@ -5035,6 +5039,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     embedAutoAdvanceEpisodeKeyRef.current = null;
     deadEmbedUrlHandledRef.current = '';
   }, [selectedSeason, selectedEpisode, media?.id, activeServer?.name]);
+
+  // Reiniciar el cronómetro al cambiar de título o capítulo para que el Control Remoto no quede con duración/tiempo viejo
+  useEffect(() => {
+    simulatedTimeRef.current = 0;
+    lastRealTimeRef.current = 0;
+    setCurrentTime(0);
+    setDuration(0);
+    broadcastImmediate(true, { currentTime: 0, duration: 0, isPlaying: true });
+  }, [selectedSeason, selectedEpisode, media?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     latestProgressMetaRef.current = {

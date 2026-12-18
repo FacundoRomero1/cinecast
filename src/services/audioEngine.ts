@@ -13,10 +13,26 @@ export class AudioEngine {
   private lastSettings: AudioSettings | null = null;
   private elementSourceCache = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
 
+  private needsWebAudioGraph(settings: AudioSettings | null): boolean {
+    if (!settings) return false;
+    return !(
+      settings.preset === 'standard' &&
+      !settings.compressorEnabled &&
+      !settings.dialogueBoost &&
+      settings.bassGain === 0 &&
+      settings.midGain === 0 &&
+      settings.trebleGain === 0
+    );
+  }
+
   constructor() {
     if (typeof window !== 'undefined') {
       const unlockAudio = () => {
         try {
+          // No inicializar AudioContext en modo standard para evitar sobrecarga o desincronización A/V en móvil
+          if (!this.audioCtx && !this.needsWebAudioGraph(this.lastSettings)) {
+            return;
+          }
           const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
           if (AudioContextClass && !this.audioCtx) {
             this.audioCtx = new AudioContextClass();

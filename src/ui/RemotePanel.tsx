@@ -489,7 +489,25 @@ export const RemotePanel: React.FC<RemotePanelProps> = ({
   const [dragTime, setDragTime] = useState(0);
   const [lastSeekReleasedAt, setLastSeekReleasedAt] = useState(0);
   const [lastSeekTime, setLastSeekTime] = useState(0);
+  const [, setSeekUnlockTick] = useState(0);
   const sliderTrackRef = useRef<HTMLDivElement>(null);
+
+  const remoteMediaKey = `${playbackState?.mediaId || currentMedia?.id || ''}:${seasonNum ?? 0}:${episodeNum ?? 0}`;
+
+  // Al cambiar de capítulo o título en la TV/PC, limpiar de inmediato cualquier arrastre o seek viejo
+  useEffect(() => {
+    setIsDraggingSlider(false);
+    setDragTime(0);
+    setLastSeekReleasedAt(0);
+    setLastSeekTime(0);
+  }, [remoteMediaKey]);
+
+  // Al cumplirse 1.2s después de soltar el seek, forzar re-render para retomar el tiempo real aunque esté pausado
+  useEffect(() => {
+    if (!lastSeekReleasedAt) return;
+    const t = window.setTimeout(() => setSeekUnlockTick((v) => v + 1), 1250);
+    return () => window.clearTimeout(t);
+  }, [lastSeekReleasedAt]);
 
   // REGLA (d): Estados de barra de volumen deslizable (congelada 1.2s tras soltar)
   const [isDraggingVolume, setIsDraggingVolume] = useState(false);

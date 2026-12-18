@@ -34,19 +34,19 @@ import { RemoteControlDrawer } from '../components/RemoteControlDrawer';
 import { MEDIA_CATALOG } from '../data/catalog';
 import { AccountSettingsCard } from '../license/AccountSettingsCard';
 import { isAdminUser, subscribeLicenseStatus } from '../license/licenseClient';
-import { audioPrefs, type PreferredAudioLanguage } from '../services/audioPrefs';
 import { getProfileStorageScope } from '../license/profileScope';
 import { CatalogProviderError, localCatalogProvider } from '../providers/localCatalogProvider';
 import type { CardItem, CatalogSortOption, GenreCountItem, HomeRow } from '../providers/types';
-import { isAndroidTvDevice, isMobilePhoneDevice } from '../services/apiOrigin';
+import { isAndroidTvDevice, isMobilePhoneDevice, probeAndSelectBackend } from '../services/apiOrigin';
+import { audioPrefs, type PreferredAudioLanguage } from '../services/audioPrefs';
 import { deviceSync } from '../services/deviceSync';
 import { diagnosticService } from '../services/diagnosticService';
 import { watchHistoryService } from '../services/watchHistoryService';
 import type { AudioSettings, MediaItem, PlaybackSettings } from '../types';
+import { AdminErrorLogPanel } from './AdminErrorLogPanel';
 import { AppShell } from './AppShell';
 import { BackendServerSettings } from './BackendServerSettings';
 import { BrokenReportsPanel } from './BrokenReportsPanel';
-import { AdminErrorLogPanel } from './AdminErrorLogPanel';
 import { ConnectionDiagnosticSection } from './ConnectionDiagnosticSection';
 import { ContinueRow } from './ContinueRow';
 import { FilterBar, type FilterState } from './FilterBar';
@@ -54,9 +54,9 @@ import { Hero } from './Hero';
 import { MiniRemote } from './MiniRemote';
 import { RemotePanel } from './RemotePanel';
 import { RemoteSheet } from './RemoteSheet';
-import { StartupPreloader } from './StartupPreloader';
 import { Row } from './Row';
 import { GridSkeleton, HeroSkeleton } from './Skeleton';
+import { StartupPreloader } from './StartupPreloader';
 import { Switch } from './Switch';
 import { TitleCard } from './TitleCard';
 import { useLiteMode, type LiteModePreference } from './liteMode';
@@ -768,8 +768,8 @@ const ExploreView: React.FC<ExploreViewProps> = ({
               type="button"
               onClick={() => updateFilters({ ...filters, category: cat.id })}
               className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold transition ${filters.category === cat.id
-                  ? 'bg-red-600 text-white shadow'
-                  : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white'
+                ? 'bg-red-600 text-white shadow'
+                : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white'
                 }`}
             >
               {cat.label}
@@ -1884,8 +1884,8 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
               }}
               aria-pressed={preferredLang === opt.value}
               className={`min-h-[42px] px-4 py-1.5 rounded-lg text-xs font-bold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${preferredLang === opt.value
-                  ? 'bg-red-600 text-white shadow'
-                  : 'text-zinc-300 hover:bg-zinc-800'
+                ? 'bg-red-600 text-white shadow'
+                : 'text-zinc-300 hover:bg-zinc-800'
                 }`}
             >
               {opt.label}
@@ -1964,44 +1964,44 @@ const SettingsView: React.FC<SettingsViewProps> = ({ onSwitchToClassic }) => {
 
       {/* Modo ligero (Lite): automático para usuarios comunes; selector manual solo para Admin */}
       {isAdmin && (
-      <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
-            <Layers className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="text-sm font-bold text-white">
-              Modo ligero (Lite) {isLite ? '• Activo' : ''}
+        <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+              <Layers className="w-5 h-5" />
             </div>
-            <div className="text-xs text-zinc-400">
-              Reduce animaciones, sombras e imágenes para televisores y celulares de baja potencia.
-              {liteUrlForced ? ' (Forzado por URL ?lite=...)' : ''}
+            <div>
+              <div className="text-sm font-bold text-white">
+                Modo ligero (Lite) {isLite ? '• Activo' : ''}
+              </div>
+              <div className="text-xs text-zinc-400">
+                Reduce animaciones, sombras e imágenes para televisores y celulares de baja potencia.
+                {liteUrlForced ? ' (Forzado por URL ?lite=...)' : ''}
+              </div>
             </div>
           </div>
-        </div>
-        <div className="flex items-center gap-1.5 bg-zinc-950/70 border border-zinc-800 rounded-xl p-1 shrink-0">
-          {(
-            [
-              { value: 'auto', label: 'Auto' },
-              { value: 'on', label: 'Activado' },
-              { value: 'off', label: 'Desactivado' },
-            ] as { value: LiteModePreference; label: string }[]
-          ).map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              onClick={() => setLitePref(opt.value)}
-              aria-pressed={litePref === opt.value}
-              className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition ${litePref === opt.value
+          <div className="flex items-center gap-1.5 bg-zinc-950/70 border border-zinc-800 rounded-xl p-1 shrink-0">
+            {(
+              [
+                { value: 'auto', label: 'Auto' },
+                { value: 'on', label: 'Activado' },
+                { value: 'off', label: 'Desactivado' },
+              ] as { value: LiteModePreference; label: string }[]
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setLitePref(opt.value)}
+                aria-pressed={litePref === opt.value}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition ${litePref === opt.value
                   ? 'bg-amber-600 text-white shadow'
                   : 'text-zinc-300 hover:bg-zinc-800'
-                }`}
-            >
-              {opt.label}
-            </button>
-          ))}
+                  }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
       )}
 
       {isAdmin && (<>
@@ -2365,22 +2365,22 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
       if (capPlugin && typeof capPlugin.exitFullscreen === 'function') {
         void capPlugin.exitFullscreen();
       }
-    } catch (_) {}
+    } catch (_) { }
     try {
       const bridge = (window as any).CineCastAndroid;
       if (bridge && typeof bridge.exitPlayerFullscreen === 'function') {
         bridge.exitPlayerFullscreen();
       }
-    } catch (_) {}
+    } catch (_) { }
     try {
       if (document.fullscreenElement) {
-        void document.exitFullscreen?.().catch?.(() => {});
+        void document.exitFullscreen?.().catch?.(() => { });
       }
-    } catch (_) {}
+    } catch (_) { }
     try {
       (screen.orientation as any)?.unlock?.();
-      (screen.orientation as any)?.lock?.('portrait')?.catch?.(() => {});
-    } catch (_) {}
+      (screen.orientation as any)?.lock?.('portrait')?.catch?.(() => { });
+    } catch (_) { }
   }, []);
 
   useEffect(() => {
@@ -2395,11 +2395,17 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
       try {
         localStorage.setItem('cinecast_mobile_play_target', local ? 'local' : 'pc');
       } catch (_) { }
-      if (!local && !hasConnectedScreen) {
-        triggerNotification('Conectá primero tu TV o PC para enviar contenido.');
+      if (isMobilePhoneDevice()) {
+        setDeviceRole(local ? 'hybrid' : 'remote');
+      }
+      if (!local) {
+        void probeAndSelectBackend().catch(() => {});
+        if (!hasConnectedScreen) {
+          triggerNotification('Buscando TV o PC en la red... si no aparece, vinculá desde Cast o Ajustes.');
+        }
       }
     },
-    [hasConnectedScreen, triggerNotification]
+    [hasConnectedScreen, setDeviceRole, triggerNotification]
   );
 
   const togglePlayTarget = () => {
@@ -2714,10 +2720,10 @@ const NewAppContent: React.FC<NewAppContentProps> = ({ onSwitchToClassic }) => {
                       if (document.fullscreenElement) {
                         void document.exitFullscreen?.();
                       }
-                    } catch (_) {}
+                    } catch (_) { }
                     try {
                       (screen.orientation as any)?.unlock?.();
-                    } catch (_) {}
+                    } catch (_) { }
                     setPlayerDetailMedia(null);
                     setIsPlayingLocally(false);
                     setIsScreenInStandby(false);

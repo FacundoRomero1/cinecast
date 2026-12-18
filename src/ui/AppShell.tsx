@@ -266,43 +266,70 @@ export const AppShell: React.FC<AppShellProps> = ({
           <span className="font-display text-xl tracking-wider text-white">CINECAST</span>
         </button>
 
-        <div className="flex items-center gap-2">
-          {/* Botón universal Cast (reemplaza el confuso switch Acá | TV/PC) */}
+        <div className="flex items-center gap-1.5">
+          {/* Switch dinámico 1 toque: Ver acá vs Control remoto */}
+          <div
+            role="group"
+            aria-label="Modo de reproducción"
+            className="inline-flex items-center p-0.5 rounded-xl bg-zinc-900 border border-zinc-800"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                if (onSelectLocalPlay) onSelectLocalPlay();
+              }}
+              aria-pressed={preferLocalPlay}
+              className={`min-h-[36px] px-2.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 transition cursor-pointer ${
+                preferLocalPlay
+                  ? 'bg-red-600 text-white shadow'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>Ver</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!preferLocalPlay && isActivelyCasting && onOpenControl) {
+                  onOpenControl();
+                  return;
+                }
+                if (onSelectCastPlay) onSelectCastPlay();
+                if (!hasConnectedScreen) {
+                  setCastSheetOpen(true);
+                }
+              }}
+              aria-pressed={!preferLocalPlay}
+              className={`min-h-[36px] px-2.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 transition cursor-pointer ${
+                !preferLocalPlay
+                  ? hasConnectedScreen
+                    ? 'bg-emerald-600 text-white shadow'
+                    : 'bg-amber-600 text-white shadow'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              {isActivelyCasting ? <Gamepad2 className="w-3.5 h-3.5" /> : <Tv className="w-3.5 h-3.5" />}
+              <span>Control</span>
+            </button>
+          </div>
+
+          {/* Estado de vinculación / hoja Cast */}
           <button
             type="button"
             onClick={() => setCastSheetOpen(true)}
-            aria-label={isActivelyCasting ? `Enviando a ${connectedScreenName || 'TV/PC'}` : 'Conectar a TV o PC'}
-            className={`relative min-h-[44px] px-3 rounded-2xl flex items-center gap-2 border transition active:scale-95 ${
-              isActivelyCasting
-                ? 'bg-emerald-600/20 border-emerald-500/60 text-emerald-300'
-                : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+            aria-label={hasConnectedScreen ? `Conectado a ${connectedScreenName || 'TV/PC'}` : 'Conectar a TV o PC'}
+            className={`relative min-w-[38px] min-h-[38px] px-2 rounded-xl flex items-center justify-center border transition active:scale-95 ${
+              hasConnectedScreen
+                ? 'bg-emerald-600/15 border-emerald-500/50 text-emerald-300'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-400'
             }`}
           >
-            <Cast className={`w-5 h-5 ${isActivelyCasting ? 'text-emerald-400' : ''}`} />
-            {isActivelyCasting && (
-              <span className="text-xs font-extrabold max-w-[92px] truncate">
-                {connectedScreenName || 'TV/PC'}
-              </span>
-            )}
-            {isActivelyCasting && (
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <Cast className={`w-4 h-4 ${hasConnectedScreen ? 'text-emerald-400' : ''}`} />
+            {hasConnectedScreen && (
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             )}
           </button>
-
-          {isActivelyCasting && onOpenControl && (
-            <button
-              type="button"
-              onClick={onOpenControl}
-              aria-label="Abrir control remoto"
-              className={`min-w-[44px] min-h-[44px] rounded-2xl flex items-center justify-center border transition active:scale-95 ${
-                isControlOpen
-                  ? 'bg-red-600 border-red-500 text-white'
-                  : 'bg-zinc-900 border-zinc-800 text-red-400'
-              }`}
-            >
-              <Gamepad2 className="w-5 h-5" />
-            </button>
-          )}
 
           <NavLink
             to="/ajustes"

@@ -18,9 +18,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -130,6 +133,7 @@ public class CineCastPlayerPlugin extends Plugin {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     private static final long MM_UI_TTL_MS = 30L * 60L * 1000L;
     private static final ExecutorService MM_EXECUTOR = Executors.newFixedThreadPool(2);
+    private static final ExecutorService MM_PROBE_EXECUTOR = Executors.newFixedThreadPool(6);
     private static final ConcurrentHashMap<String, MmUiCacheEntry> MM_UI_CACHE = new ConcurrentHashMap<>();
     private static final Pattern MM_PM_UI_PATTERN = Pattern.compile("PM_UI\\s*=\\s*[\"']([^\"']{16,})[\"']");
 
@@ -239,27 +243,86 @@ public class CineCastPlayerPlugin extends Plugin {
         }
     }
 
-    private static boolean probeMmPlaylist(String playlistUrl) {
-        if (playlistUrl == null || playlistUrl.isEmpty()) return false;
+    private static String fetchMmPlaylistText(String playlistUrl) {
+        if (playlistUrl == null || playlistUrl.isEmpty()) return null;
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(playlistUrl).openConnection();
             conn.setRequestMethod("GET");
-            conn.setConnectTimeout(4000);
-            conn.setReadTimeout(4000);
+            conn.setConnectTimeout(3500);
+            conn.setReadTimeout(3500);
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("User-Agent", MM_UA);
             conn.setRequestProperty("Referer", MM_ORIGIN + "/");
             conn.setRequestProperty("Origin", MM_ORIGIN);
             conn.setRequestProperty("Accept", "application/vnd.apple.mpegurl, application/x-mpegURL, */*");
+            if (conn.getResponseCode() != 200) return null;
+            try (InputStream is = conn.getInputStream();
+                 BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                StringBuilder sb = new StringBuilder();
+                char[] buf = new char[2048];
+                int n;
+                while ((n = reader.read(buf)) > 0 && sb.length() < 32768) {
+                    sb.append(buf, 0, n);
+                }
+                String text = sb.toString().trim();
+                return text.startsWith("#EXTM3U") ? text : null;
+            }
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private static String findFirstUriLine(String baseUrl, String m3uText) {
+        if (m3uText == null || m3uText.isEmpty()) return "";
+        String[] lines = m3uText.split("\\r?\\n");
+        for (String raw : lines) {
+            String line = raw == null ? "" : raw.trim();
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            try {
+                return new URI(baseUrl).resolve(line).toString();
+            } catch (Exception ignored) {
+                return line;
+            }
+        }
+        return "";
+    }
+
+    private static boolean probeMmSegmentBytes(String segmentUrl) {
+        if (segmentUrl == null || segmentUrl.isEmpty()) return false;
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(segmentUrl).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(3500);
+            conn.setReadTimeout(3500);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", MM_UA);
+            conn.setRequestProperty("Referer", MM_ORIGIN + "/");
+            conn.setRequestProperty("Origin", MM_ORIGIN);
+            conn.setRequestProperty("Range", "bytes=0-16383");
+            conn.setRequestProperty("Accept", "*/*");
             int status = conn.getResponseCode();
-            if (status != 200) return false;
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                char[] buf = new char[256];
-                int n = reader.read(buf);
-                if (n <= 0) return false;
-                String head = new String(buf, 0, n).trim();
-                return head.startsWith("#EXTM3U");
+            if (status != 200 && status != 206) return false;
+            String ct = conn.getContentType();
+            if (ct != null) {
+                String lowerCt = ct.toLowerCase(Locale.ROOT);
+                if (lowerCt.contains("text/html") || lowerCt.startsWith("image/") || lowerCt.contains("application/json")) {
+                    return false;
+                }
+            }
+            try (InputStream is = conn.getInputStream()) {
+                byte[] buf = new byte[4096];
+                int total = 0;
+                int n;
+                while (total < 8192 && (n = is.read(buf)) > 0) {
+                    total += n;
+                }
+                return total >= 8192;
             }
         } catch (Exception ignored) {
             return false;
@@ -267,6 +330,62 @@ public class CineCastPlayerPlugin extends Plugin {
             if (conn != null) {
                 try { conn.disconnect(); } catch (Exception ignored) {}
             }
+        }
+    }
+
+    private static boolean probeMmPlaylist(String playlistUrl) {
+        if (playlistUrl == null || playlistUrl.isEmpty()) return false;
+        String currentUrl = playlistUrl;
+        String segmentUrl = "";
+        for (int hop = 0; hop < 3; hop++) {
+            String text = fetchMmPlaylistText(currentUrl);
+            if (text == null) return false;
+            String nextUri = findFirstUriLine(currentUrl, text);
+            if (nextUri.isEmpty()) return false;
+            boolean isMaster = text.contains("#EXT-X-STREAM-INF") || nextUri.toLowerCase(Locale.ROOT).contains(".m3u8");
+            if (isMaster && hop < 2) {
+                currentUrl = nextUri;
+                continue;
+            }
+            segmentUrl = nextUri;
+            break;
+        }
+        return probeMmSegmentBytes(segmentUrl);
+    }
+
+    private static void probeServersParallel(List<JSObject> candidates, List<JSObject> verifiedOut, List<JSObject> deadOut) {
+        if (candidates == null || candidates.isEmpty()) return;
+        int limit = Math.min(candidates.size(), 10);
+        List<Callable<Boolean>> tasks = new ArrayList<>(limit);
+        for (int i = 0; i < limit; i++) {
+            final String videoUrl = candidates.get(i).optString("video", "");
+            tasks.add(() -> probeMmPlaylist(videoUrl));
+        }
+        try {
+            List<Future<Boolean>> futures = MM_PROBE_EXECUTOR.invokeAll(tasks, 5500, TimeUnit.MILLISECONDS);
+            for (int i = 0; i < limit; i++) {
+                JSObject srv = candidates.get(i);
+                boolean ok = false;
+                try {
+                    Future<Boolean> f = futures.get(i);
+                    if (f != null && f.isDone() && !f.isCancelled()) {
+                        ok = Boolean.TRUE.equals(f.get());
+                    }
+                } catch (Exception ignored) {}
+                if (ok) {
+                    srv.put("verifiedLive", true);
+                    verifiedOut.add(srv);
+                } else {
+                    deadOut.add(srv);
+                }
+            }
+        } catch (Exception ignored) {
+            for (int i = 0; i < limit; i++) {
+                deadOut.add(candidates.get(i));
+            }
+        }
+        for (int i = limit; i < candidates.size(); i++) {
+            deadOut.add(candidates.get(i));
         }
     }
 
@@ -337,28 +456,36 @@ public class CineCastPlayerPlugin extends Plugin {
                         parsedList.add(srv);
                     }
                 }
-                List<JSObject> verifiedLat = new ArrayList<>();
+                List<JSObject> latList = new ArrayList<>();
+                List<JSObject> casList = new ArrayList<>();
                 List<JSObject> others = new ArrayList<>();
-                List<JSObject> deadLat = new ArrayList<>();
-                int probedLatCount = 0;
                 for (JSObject srv : parsedList) {
                     String langVal = srv.optString("lang", "");
-                    if ("latino".equals(langVal) && probedLatCount < 3) {
-                        probedLatCount++;
-                        if (probeMmPlaylist(srv.optString("video", ""))) {
-                            srv.put("verifiedLive", true);
-                            verifiedLat.add(srv);
-                        } else {
-                            deadLat.add(srv);
-                        }
+                    if ("latino".equals(langVal)) {
+                        latList.add(srv);
+                    } else if ("castellano".equals(langVal)) {
+                        casList.add(srv);
                     } else {
                         others.add(srv);
                     }
                 }
+                List<JSObject> verifiedLat = new ArrayList<>();
+                List<JSObject> deadLat = new ArrayList<>();
+                probeServersParallel(latList, verifiedLat, deadLat);
+
+                List<JSObject> casOut = casList;
+                if (verifiedLat.isEmpty() && !casList.isEmpty()) {
+                    List<JSObject> verifiedCas = new ArrayList<>();
+                    List<JSObject> deadCas = new ArrayList<>();
+                    probeServersParallel(casList, verifiedCas, deadCas);
+                    casOut = verifiedCas;
+                }
+
                 JSArray outServers = new JSArray();
                 for (JSObject srv : verifiedLat) outServers.put(srv);
+                for (JSObject srv : casOut) outServers.put(srv);
                 for (JSObject srv : others) outServers.put(srv);
-                if (verifiedLat.isEmpty() && others.isEmpty()) {
+                if (outServers.length() == 0) {
                     for (JSObject srv : deadLat) outServers.put(srv);
                 }
                 ret.put("ok", true);

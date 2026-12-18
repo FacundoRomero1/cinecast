@@ -308,6 +308,20 @@ const AD_HOSTS = [
   'spotxchange.com',
   'connatix.com',
   'aniview.com',
+  'monetag.com',
+  'admaven.com',
+  'ad-maven.com',
+  'richads.com',
+  'evadav.com',
+  'rollerads.com',
+  'pushtimizer.com',
+  'notifpush.com',
+  'alwingulla.com',
+  'onclkds.com',
+  'shink.in',
+  'ouo.io',
+  'linkvertise.com',
+  'exoclick.com',
   ...GAMBLING_HOSTS,
 ];
 
@@ -470,8 +484,23 @@ const GAMBLING_SHIELD = `(function(){
   } catch(_){}
 
   var RE = new RegExp('orobet|1xbet|bet365|betano|betway|bwin|codere|caliente[.]mx|1win|mostbet|melbet|22bet|betwinner|linebet|parimatch|pin-?up|stake[.]com|betsson|rivalo|megapari|bc[.]game|casino|apuestas|chromewebstore[.]google[.]com|chrome[.]google[.]com/webstore|live sex|bestporn|chaturbate|stripchat', 'i');
-  var SCARE_RE = /ad\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension|un paso m[aá]s|vaya a captcha|no soy un robot|disable adblock|desactiva tu adblock/i;
+  var SCARE_RE = /ad\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension|un paso m[aá]s|vaya a captcha|no soy un robot|disable adblock|desactiva tu adblock|mayor de 18|eres mayor de 18|confirma que eres|clic en "?permitir"?|pulsa permitir|click allow|allow notifications|permitir notificaciones|notificaciones push|confirm you are 18|tu dispositivo est[aá] infectado/i;
   var SKIP_RE = /^(saltar|skip|omitir)(\s+(anuncio|ad|video))?$/i;
+
+  // Bloqueo silencioso de spam de notificaciones push / permisos
+  try {
+    if (typeof Notification !== 'undefined') {
+      Notification.requestPermission = function(){ return Promise.resolve('denied'); };
+      Object.defineProperty(Notification, 'permission', { get: function(){ return 'denied'; }, configurable: true });
+    }
+    if (navigator.permissions && navigator.permissions.query) {
+      var origPermQuery = navigator.permissions.query.bind(navigator.permissions);
+      navigator.permissions.query = function(p){
+        if (p && p.name === 'notifications') return Promise.resolve({ state: 'denied' });
+        return origPermQuery(p);
+      };
+    }
+  } catch(_){}
 
   function getQuarantine(){
     var q = document.getElementById('__cine_ad_quarantine');
@@ -541,7 +570,7 @@ const GAMBLING_SHIELD = `(function(){
     } catch(_){ return false; }
   }
 
-  var DEAD_RE = /unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted|contenido no disponible|no est[a\u00e1] disponible|a[u\u00fa]n no est[a\u00e1] disponible|ninguna opci[o\u00f3]n responde|a[u\u00fa]n no hay opciones|video no encontrado|archivo eliminado|archivo no encontrado|404 not found|file not found|media could not be loaded|error loading media|cannot load m3u8|source not found|this file does not exist|temporarily unavailable|video unavailable|el video ha sido eliminado|no se pudo reproducir/i;
+  var DEAD_RE = /unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted|contenido no disponible|no est[a\u00e1] disponible|a[u\u00fa]n no est[a\u00e1] disponible|ninguna opci[o\u00f3]n responde|a[u\u00fa]n no hay opciones|video no encontrado|archivo eliminado|archivo no encontrado|404 not found|file not found|media could not be loaded|error loading media|cannot load m3u8|source not found|this file does not exist|temporarily unavailable|video unavailable|el video ha sido eliminado|no se pudo reproducir|este archivo de video no se puede reproducir|this video file cannot be played|(?:c[o\u00f3]digo de error:|error code:)\s*(?:232011|224003|224002|102630)/i;
 
   function bindEndMonitor(v) {
     try {
@@ -604,24 +633,25 @@ const GAMBLING_SHIELD = `(function(){
         var z = parseInt(cs.zIndex, 10) || 0;
         if (z < 20) continue;
         var r = el.getBoundingClientRect();
-        if (isAdOrScareNode(el)) {
+        var clsAndId = ((el.className || '') + ' ' + (el.id || '')).toLowerCase();
+        var isPlayerCtrl = /\b(jw-|vjs-|plyr__|shaka-|art-)/.test(clsAndId);
+        if (!isPlayerCtrl && isAdOrScareNode(el)) {
           quarantineNode(el);
           continue;
         }
         // Capa transparente click-jacker sobre el reproductor (sin texto ni botones legítimos, z-index muy alto)
-        if (hasVideo && z >= 9999 && r.width >= vw * 0.65 && r.height >= vh * 0.65) {
+        if (!isPlayerCtrl && hasVideo && z >= 9999 && r.width >= vw * 0.65 && r.height >= vh * 0.65) {
           var cleanTxt = (el.innerText || '').trim();
           if (!cleanTxt && !el.querySelector('button, input, select')) {
             quarantineNode(el);
             continue;
           }
         }
-        // Tarjeta modal flotante de publicidad sobre <video> (p. ej. tarjetas con imagen + X en mp4upload)
-        if (hasVideo && z >= 20 && r.width >= 150 && r.height >= 120 && r.width < vw * 0.92 && r.top < vh * 0.78) {
+        // Tarjeta modal flotante de publicidad antes o durante el video (tarjetas blancas, overlays scareware con X)
+        if (!isPlayerCtrl && z >= 20 && r.width >= 150 && r.height >= 120 && r.width < vw * 0.92 && r.top < vh * 0.85) {
           var hasCloseBtn = Boolean(el.querySelector('button, [role="button"], .close, [class*="close"]'));
-          var hasPromoMedia = Boolean(el.querySelector('img, a[target="_blank"], iframe'));
-          var clsAndId = ((el.className || '') + ' ' + (el.id || '')).toLowerCase();
-          if (hasPromoMedia && (hasCloseBtn || /ad|promo|popup|modal|banner|vast|overlay/.test(clsAndId))) {
+          var hasPromoMedia = Boolean(el.querySelector('img, a[target="_blank"], iframe, svg'));
+          if ((hasCloseBtn && hasPromoMedia) || /ad|promo|popup|modal|banner|vast|scare/.test(clsAndId)) {
             quarantineNode(el);
           }
         }
@@ -2705,7 +2735,13 @@ ipcMain.handle('get-embed-status', async () => {
           lower.includes('video unavailable') ||
           lower.includes('media could not be loaded') ||
           lower.includes('error loading media') ||
-          lower.includes('el video ha sido eliminado')
+          lower.includes('el video ha sido eliminado') ||
+          lower.includes('no se puede reproducir') ||
+          lower.includes('cannot be played') ||
+          lower.includes('232011') ||
+          lower.includes('224003') ||
+          lower.includes('224002') ||
+          lower.includes('102630')
         ) {
           contentUnavailable = true;
         }
