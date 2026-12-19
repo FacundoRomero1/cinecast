@@ -925,22 +925,55 @@ function decodeCdnPeerPayload(html: string): string | null {
   return null;
 }
 
+let activeStreamTpOrigin = 'https://streamtp99a.sbs';
+let lastStreamTpDiscoveryAt = 0;
+const STREAMTP_DISCOVERY_TTL_MS = 30 * 60 * 1000;
+
+async function discoverActiveStreamTpOrigin(force = false): Promise<string> {
+  const now = Date.now();
+  if (!force && now - lastStreamTpDiscoveryAt < STREAMTP_DISCOVERY_TTL_MS) {
+    return activeStreamTpOrigin;
+  }
+  try {
+    const res = await fetch('https://streamtp-golden1.click/eventos.html', {
+      headers: {
+        'User-Agent': DEFAULT_SPORTS_UA,
+        'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8',
+      },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (res.ok) {
+      const html = await res.text();
+      const match = html.match(
+        /(?:nuevoDominio|location\.replace)\s*[=(]\s*['"](https?:\/\/[^'"\s)]+)['"]/i
+      );
+      const found = match?.[1]?.trim().replace(/\/+$/, '');
+      if (found && /^https?:\/\//i.test(found)) {
+        activeStreamTpOrigin = found;
+        lastStreamTpDiscoveryAt = now;
+      }
+    }
+  } catch (_) {}
+  if (!lastStreamTpDiscoveryAt) lastStreamTpDiscoveryAt = now;
+  return activeStreamTpOrigin;
+}
+
 async function fetchStreamTpCandidate(
   pageUrl: string,
   timeoutMs: number
 ): Promise<{ url: string; referer: string } | null> {
   try {
+    const origin = new URL(pageUrl).origin + '/';
     const res = await fetch(pageUrl, {
       headers: {
         'User-Agent': DEFAULT_SPORTS_UA,
-        'Referer': 'https://tudeporte.lat/',
+        'Referer': origin,
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return null;
     const html = await res.text();
-    const origin = new URL(pageUrl).origin + '/';
     const fromCdnPeer = decodeCdnPeerPayload(html);
     if (fromCdnPeer) return { url: fromCdnPeer, referer: origin };
     const m =
@@ -977,11 +1010,14 @@ export async function extractStreamTpM3u8(
 
   const candidatePages = isFullUrl
     ? [raw]
-    : [
-        `https://streamtp99a.sbs/global1.php?stream=${encodeURIComponent(raw)}`,
-        `https://stream85x.sbs/global1.php?channel=${encodeURIComponent(raw)}`,
-        `https://stream85x.sbs/global1.php?stream=${encodeURIComponent(raw)}`,
-      ];
+    : Array.from(
+        new Set([
+          `${activeStreamTpOrigin}/global1.php?stream=${encodeURIComponent(raw)}`,
+          `https://streamtp99a.sbs/global1.php?stream=${encodeURIComponent(raw)}`,
+          `https://stream85x.sbs/global1.php?channel=${encodeURIComponent(raw)}`,
+          `https://stream85x.sbs/global1.php?stream=${encodeURIComponent(raw)}`,
+        ])
+      );
 
   let fallbackUrl: string | null = null;
   for (const pageUrl of candidatePages) {
@@ -1044,22 +1080,41 @@ export async function fetchTudeporteAgenda(cacheDir?: string, forceRefresh = fal
   }
 
   try {
-    const res = await fetch(TUDEPORTE_AGENDA_URL, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-        'Accept': 'application/json, text/plain, */*',
-        'Referer': 'https://tudeporte.lat/',
-      },
-      signal: AbortSignal.timeout(10000),
-    });
+    const fetchEventsJson = async (url: string, referer: string): Promise<any[] | null> => {
+      try {
+        const r = await fetch(url, {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+            'Accept': 'application/json, text/plain, */*',
+            'Referer': referer,
+          },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!r.ok) return null;
+        const data = await r.json();
+        return Array.isArray(data) && data.length > 0 ? data : null;
+      } catch {
+        return null;
+      }
+    };
 
-    if (!res.ok) {
-      throw new Error(`Error HTTP ${res.status} al obtener agenda de tudeporte`);
+    const ts = Date.now();
+    let origin = activeStreamTpOrigin;
+    let rawEvents = await fetchEventsJson(`${origin}/events.json?_=${ts}`, `${origin}/`);
+    if (!rawEvents) {
+      const freshOrigin = await discoverActiveStreamTpOrigin(true);
+      if (freshOrigin && freshOrigin !== origin) {
+        origin = freshOrigin;
+        rawEvents = await fetchEventsJson(`${origin}/events.json?_=${ts}`, `${origin}/`);
+      }
     }
-
-    const rawData = await res.json();
-    const rawEvents: any[] = Array.isArray(rawData) ? rawData : [];
+    if (!rawEvents) {
+      rawEvents = await fetchEventsJson(TUDEPORTE_AGENDA_URL, 'https://tudeporte.lat/');
+    }
+    if (!rawEvents) {
+      throw new Error('No se pudo obtener agenda deportiva desde streamtp ni tudeporte');
+    }
 
     // Agrupar eventos por equipos normalizados y hora (fusiona duplicados tipo "Conference League: Inter Escaldes vs AGF Aarhus" y "UEFA Conference League: Inter Club d'Escaldes vs AGF")
     const normalizeSide = (s: string) =>
@@ -1090,17 +1145,25 @@ export async function fetchTudeporteAgenda(cacheDir?: string, forceRefresh = fal
       if (!evt || !evt.title) continue;
 
       const title = String(evt.title).trim();
-      const rawLink = String(evt.link || '');
+      const rawLink = String(evt.link || evt.url || '');
       const cleanLink = extractCleanIframeUrl(rawLink);
       if (!cleanLink) continue;
 
       const rawTime = String(evt.time || '00:00').trim();
       const timeLocal = convertColombiaTimeToLocal(rawTime);
       const category = String(evt.category || 'Fútbol & Deportes').trim();
-      let status = String(evt.status || 'pronto').trim();
+      const rawStatus = String(evt.status || 'pronto').trim().toLowerCase();
+      let status =
+        rawStatus === 'live' || rawStatus === 'en vivo' || rawStatus === 'en_vivo'
+          ? 'en_vivo'
+          : rawStatus === 'finished' || rawStatus === 'finalizado'
+            ? 'finalizado'
+            : rawStatus === 'next' || rawStatus === 'upcoming' || rawStatus === 'pronto'
+              ? 'pronto'
+              : rawStatus || 'pronto';
       // Derivar EN VIVO según hora Argentina (UTC-3) si el evento empezó hace <= 130 min (o empieza en <= 10 min)
       const tm = timeLocal.match(/^(\d{1,2}):(\d{2})$/);
-      if (tm && status.toLowerCase() !== 'finalizado') {
+      if (tm && status !== 'finalizado') {
         const arNow = new Date(Date.now() - 3 * 60 * 60 * 1000);
         const nowMin = arNow.getUTCHours() * 60 + arNow.getUTCMinutes();
         const evtMin = parseInt(tm[1]!, 10) * 60 + parseInt(tm[2]!, 10);
@@ -1398,7 +1461,7 @@ export async function fetchTudeporteReplays(cacheDir?: string, forceRefresh = fa
     }
 
     return replays;
-  } catch (err) {
+  } catch {
     if (inMemoryTudeporteReplaysCache) return inMemoryTudeporteReplaysCache;
     if (diskCacheFile && fs.existsSync(diskCacheFile)) {
       try {
@@ -1406,7 +1469,7 @@ export async function fetchTudeporteReplays(cacheDir?: string, forceRefresh = fa
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       } catch (_) {}
     }
-    throw err;
+    return [];
   }
 }
 
