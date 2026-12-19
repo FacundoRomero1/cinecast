@@ -20,8 +20,8 @@ const DEADLINE_COOLDOWN_TTL_MS = 30 * 1000; // 30 s tras deadline vencido (evita
 const SNAPSHOT_TTL_MS = 4 * 60 * 60 * 1000; // 4 h
 const SNAPSHOT_MAX_ENTRIES = 40;
 const HARVEST_TIMEOUT_MS = 6_000; // Deadline duro cosecha: 6 s
-const MINT_DEADLINE_MS = 7_500; // Deadline mint: 7.5 s (mirrors tras Cloudflare tardan 3-5 s)
-const SEGMENT_PROBE_TIMEOUT_MS = 3_000; // P10.2: validar primer segmento real (200/206 + bytes reales)
+const MINT_DEADLINE_MS = 9_500; // Deadline mint: 9.5 s (mirrors tras Cloudflare tardan 3-5 s)
+const SEGMENT_PROBE_TIMEOUT_MS = 4_500; // P10.2: validar primer segmento real (200/206 + bytes reales)
 const SERVERS_FETCH_TIMEOUT_MS = 7_000;
 const MAX_MINT_ATTEMPTS = 3;
 
@@ -1150,7 +1150,7 @@ export async function mintSnapshot(
   });
 
   const mintDeadlineMs = opts.mintDeadlineMs ?? MINT_DEADLINE_MS;
-  const maxAttempts = Math.min(opts.serverName ? 2 : 4, candidates.length);
+  const maxAttempts = Math.min(opts.serverName ? 2 : 8, candidates.length);
   const selectedCandidates = candidates.slice(0, maxAttempts);
   let refreshedListOn410 = false;
   let hadTimeoutAbort = false;
@@ -1286,11 +1286,15 @@ export async function mintSnapshot(
     let probeOk = false;
     let probeReason = '';
     try {
+      const isMmSeg = /moviemaster\.lat/i.test(firstSegUrl);
       const segHeaders: Record<string, string> = {
         'User-Agent': opts.userAgent ? opts.userAgent.replace('HeadlessChrome/', 'Chrome/') : REAL_UA,
         Range: 'bytes=0-131071',
-        Origin: 'http://127.0.0.1:3000',
+        Origin: isMmSeg ? 'https://api.moviemaster.lat' : 'http://127.0.0.1:3000',
       };
+      if (isMmSeg) {
+        segHeaders['Referer'] = 'https://api.moviemaster.lat/';
+      }
       if (opts.acceptLanguage) {
         segHeaders['Accept-Language'] = opts.acceptLanguage;
       }

@@ -485,7 +485,7 @@ const GAMBLING_SHIELD = `(function(){
 
   var RE = new RegExp('orobet|1xbet|bet365|betano|betway|bwin|codere|caliente[.]mx|1win|mostbet|melbet|22bet|betwinner|linebet|parimatch|pin-?up|stake[.]com|betsson|rivalo|megapari|bc[.]game|casino|apuestas|chromewebstore[.]google[.]com|chrome[.]google[.]com/webstore|live sex|bestporn|chaturbate|stripchat', 'i');
   var SCARE_RE = /ad\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension|un paso m[aá]s|vaya a captcha|no soy un robot|disable adblock|desactiva tu adblock|mayor de 18|eres mayor de 18|confirma que eres|clic en "?permitir"?|pulsa permitir|click allow|allow notifications|permitir notificaciones|notificaciones push|confirm you are 18|tu dispositivo est[aá] infectado/i;
-  var SKIP_RE = /^(saltar|skip|omitir)(\s+(anuncio|ad|video))?$/i;
+  var SKIP_RE = /^(saltar|skip|omitir|continue|continuar)(\s+(anuncio|ad|video))?$/i;
 
   // Bloqueo silencioso de spam de notificaciones push / permisos
   try {
@@ -619,7 +619,8 @@ const GAMBLING_SHIELD = `(function(){
         var tag = el.tagName;
         if (tag === 'BUTTON' || tag === 'A') {
           var bt = (el.innerText || el.textContent || '').trim();
-          if (bt && bt.length <= 24 && SKIP_RE.test(bt) && !el.disabled && el.offsetParent !== null) {
+          var guardTxt = (document.body ? document.body.innerText : '').slice(0, 600);
+          if (bt && bt.length <= 24 && SKIP_RE.test(bt) && !/(?:altcha|adex|human|robot|captcha)/i.test(guardTxt) && !el.disabled && el.offsetParent !== null) {
             try { el.click(); } catch(_){}
             continue;
           }
@@ -1248,6 +1249,10 @@ function createWindow() {
       } else if (details.url && details.url.includes('vidcache.net')) {
         headers['Referer'] = 'https://www.yourupload.com/';
         headers['Origin'] = 'https://www.yourupload.com';
+      } else if (urlObj.hostname.includes('moviemaster.lat')) {
+        headers['Referer'] = 'https://api.moviemaster.lat/';
+        headers['Origin'] = 'https://api.moviemaster.lat';
+        headers['Sec-Fetch-Site'] = 'same-site';
       } else if (isEmbedHost) {
         // Asignar el propio host como Referer y Origin para pasar verificaciones anti-hotlinking
         headers['Referer'] = `${urlObj.protocol}//${urlObj.hostname}/`;
@@ -1271,7 +1276,7 @@ function createWindow() {
   customSession.webRequest.onHeadersReceived((details, callback) => {
     // TAREA D: El fix de CORS NUNCA se apaga en Modo Diagnóstico salvo que 'Sin fix CORS' (isNoCorsFix) esté activo
     // Spotify Web Playback SDK (Widevine license + CDN audio chunks) requiere sus cabeceras CORS nativas intactas
-    if (isNoCorsFix || /moviemaster\.lat/i.test(details.url || '') || SPOTIFY_TRUSTED_RE.test(details.url || '')) {
+    if (isNoCorsFix || /(?:^|\/\/)(?:www\.|api\.)?moviemaster\.lat/i.test(details.url || '') || SPOTIFY_TRUSTED_RE.test(details.url || '')) {
       return callback({ cancel: false, responseHeaders: details.responseHeaders });
     }
 
@@ -1312,6 +1317,10 @@ function createWindow() {
     } else if (origin && (curAcao === '*' || curAcao.includes('*'))) {
       // Si el backend/CDN respondió con wildcard '*' pero el iframe usó credentials 'include', Chromium aborta por CORS spec:
       // hacer eco del Origin específico para permitir credenciales sin errores de red.
+      set('access-control-allow-origin', origin);
+      set('access-control-allow-credentials', 'true');
+      set('vary', 'Origin');
+    } else if (origin && curAcao && curAcao !== origin && /api-encrypted\.moviemaster\.lat/i.test(details.url || '')) {
       set('access-control-allow-origin', origin);
       set('access-control-allow-credentials', 'true');
       set('vary', 'Origin');

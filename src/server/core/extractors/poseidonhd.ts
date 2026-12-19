@@ -18,7 +18,7 @@ export interface AltExtractedServer {
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const poseidonCache = new Map<string, { ts: number; servers: AltExtractedServer[] }>();
 
-const EXCLUDED_LOCKERS_RE = /\b(netu|waaw|hqq|1fichier|mega|uptobox|turbobit|rapidgator|nitroflare|bysejikuar)\b/i;
+const EXCLUDED_LOCKERS_RE = /\b(netu|waaw|hqq|1fichier|mega|uptobox|turbobit|rapidgator|nitroflare|bysejikuar|voe)\b/i;
 const DEAD_EMBED_HTML_RE =
   /file was deleted|video has been deleted|file is no longer available|404 not found|video not found|this file does not exist|file not found|access blocked|cannot find the file|this video has been removed|no longer available/i;
 const ANTIBOT_GATE_HTML_RE =
@@ -62,6 +62,27 @@ export async function isLiveEmbedMirror(embedUrl: string, referer: string): Prom
     if (res.status >= 400) return false;
     const html = (await res.text()).slice(0, 8000);
     if (DEAD_EMBED_HTML_RE.test(html) || ANTIBOT_GATE_HTML_RE.test(html)) return false;
+    const jsRedirect =
+      html.match(/window\.location(?:\.href)?\s*=\s*['"](https?:\/\/[^'"]+)['"]/i) ||
+      html.match(/window\.location\.replace\(\s*['"](https?:\/\/[^'"]+)['"]\s*\)/i);
+    if (jsRedirect?.[1]) {
+      try {
+        const r2 = await fetch(jsRedirect[1], {
+          headers: {
+            'User-Agent': UA,
+            Referer: embedUrl,
+            Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+          },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(4000),
+        });
+        if (r2.status >= 400) return false;
+        const html2 = (await r2.text()).slice(0, 8000);
+        if (DEAD_EMBED_HTML_RE.test(html2) || ANTIBOT_GATE_HTML_RE.test(html2)) return false;
+      } catch {
+        return false;
+      }
+    }
     return true;
   } catch {
     return false;
