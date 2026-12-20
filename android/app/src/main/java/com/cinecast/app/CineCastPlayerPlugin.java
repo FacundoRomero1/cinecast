@@ -302,8 +302,11 @@ public class CineCastPlayerPlugin extends Plugin {
             conn.setReadTimeout(4500);
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("User-Agent", MM_UA);
-            conn.setRequestProperty("Referer", MM_ORIGIN + "/");
-            conn.setRequestProperty("Origin", MM_ORIGIN);
+            // Omitir Referer/Origin en segmentos /p/ de MovieMaster para evitar el video señuelo de ReyPelis (517 KB)
+            if (!segmentUrl.toLowerCase(Locale.ROOT).contains("/p/")) {
+                conn.setRequestProperty("Referer", MM_ORIGIN + "/");
+                conn.setRequestProperty("Origin", MM_ORIGIN);
+            }
             conn.setRequestProperty("Range", "bytes=0-16383");
             conn.setRequestProperty("Accept", "*/*");
             int status = conn.getResponseCode();

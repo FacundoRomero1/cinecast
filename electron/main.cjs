@@ -221,6 +221,7 @@ const GAMBLING_BASES = [
 const GAMBLING_TLDS = ['com', 'net', 'org', 'tv', 'co', 'info', 'bet', 'xyz', 'mx', 'pe', 'ar', 'cl', 'es', 'io', 'site', 'online', 'club', 'live'];
 const GAMBLING_HOSTS = GAMBLING_BASES.flatMap((b) => GAMBLING_TLDS.map((t) => `${b}.${t}`));
 const GAMBLING_HOST_RE = /orobet|1xbet|bet365|betano|betway|bwin|codere|1win|mostbet|melbet|22bet|betwinner|linebet|parimatch|pin-?up|betsson|rivalo|megapari|casino/i;
+const HIJACK_SHOP_HOST_RE = /(?:^|\.)(?:aliexpress|temu|shein|shopee|mercadolibre|mercadolivre|alibaba|dhgate|opera|operagx|avast|mcafee|norton|totalav|nordvpn|expressvpn|surfshark)\.[a-z]{2,}|chromewebstore\.google\.com|play\.google\.com|apps\.apple\.com/i;
 
 function isGamblingUrl(rawUrl) {
   try {
@@ -232,9 +233,9 @@ function isGamblingUrl(rawUrl) {
 
 function blockGamblingNav(event, maybeUrl) {
   const u = (event && event.url) || maybeUrl || '';
-  if (u && isGamblingUrl(u)) {
+  if (u && (isGamblingUrl(u) || HIJACK_SHOP_HOST_RE.test(u))) {
     event.preventDefault();
-    console.warn(`🛡️ [Anti-Bet] navegación a apuestas bloqueada: ${u}`);
+    console.warn(`🛡️ [Anti-Hijack] navegación publicitaria/apuestas bloqueada: ${u}`);
   }
 }
 
@@ -1250,9 +1251,18 @@ function createWindow() {
         headers['Referer'] = 'https://www.yourupload.com/';
         headers['Origin'] = 'https://www.yourupload.com';
       } else if (urlObj.hostname.includes('moviemaster.lat')) {
-        headers['Referer'] = 'https://api.moviemaster.lat/';
-        headers['Origin'] = 'https://api.moviemaster.lat';
-        headers['Sec-Fetch-Site'] = 'same-site';
+        if (urlObj.pathname.startsWith('/p/')) {
+          // Omitir Referer/Origin en segmentos /p/ para evitar el video señuelo de ReyPelis (517 KB)
+          delete headers['Referer'];
+          delete headers['referer'];
+          delete headers['Origin'];
+          delete headers['origin'];
+          delete headers['Sec-Fetch-Site'];
+        } else {
+          headers['Referer'] = 'https://api.moviemaster.lat/';
+          headers['Origin'] = 'https://api.moviemaster.lat';
+          headers['Sec-Fetch-Site'] = 'same-site';
+        }
       } else if (isEmbedHost) {
         // Asignar el propio host como Referer y Origin para pasar verificaciones anti-hotlinking
         headers['Referer'] = `${urlObj.protocol}//${urlObj.hostname}/`;

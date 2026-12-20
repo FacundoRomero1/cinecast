@@ -72,7 +72,9 @@ public class MainActivity extends BridgeActivity {
             "pushnotifications", "clickadilla", "popcdn",
             "monetag", "ad-maven", "admaven", "richads", "evadav",
             "rollerads", "pushtimizer", "notifpush", "alwingulla",
-            "onclkds", "shink.in", "ouo.io", "linkvertise", "exoclick");
+            "onclkds", "shink.in", "ouo.io", "linkvertise", "exoclick",
+            "aliexpress.", "temu.com", "shopee.", "mercadolibre.", "mercadolivre.",
+            "alibaba.com", "dhgate.com");
 
     private static final String EMBED_AD_SHIELD_JS = "(function(){" +
             "try{" +
@@ -366,27 +368,30 @@ public class MainActivity extends BridgeActivity {
                                         : (reqHeaders != null ? reqHeaders.get("User-Agent") : null);
                                 conn.setRequestProperty("User-Agent", ua != null ? ua
                                         : "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36");
-                                String refBase = isZillaStream
-                                        ? "https://player.zilla-networks.com/"
-                                        : (isVidcacheStream
-                                                ? "https://www.yourupload.com/"
-                                                : (isMovieMasterStream ? "https://api.moviemaster.lat/"
-                                                        : "https://uqload.vc/"));
-                                String origBase = isZillaStream
-                                        ? "https://player.zilla-networks.com"
-                                        : (isVidcacheStream
-                                                ? "https://www.yourupload.com"
-                                                : (isMovieMasterStream ? "https://api.moviemaster.lat"
-                                                        : "https://uqload.vc"));
-                                conn.setRequestProperty("Referer", refBase);
-                                conn.setRequestProperty("Origin", origBase);
-                                conn.setRequestProperty("Accept", "*/*");
-                                if (isZillaStream || isMovieMasterStream) {
-                                    conn.setRequestProperty("Sec-Fetch-Dest", "empty");
-                                    conn.setRequestProperty("Sec-Fetch-Mode", "cors");
-                                    conn.setRequestProperty("Sec-Fetch-Site",
-                                            isMovieMasterStream ? "same-site" : "same-origin");
+                                boolean isMmSegment = isMovieMasterStream && lower.contains("/p/");
+                                if (!isMmSegment) {
+                                    String refBase = isZillaStream
+                                            ? "https://player.zilla-networks.com/"
+                                            : (isVidcacheStream
+                                                    ? "https://www.yourupload.com/"
+                                                    : (isMovieMasterStream ? "https://api.moviemaster.lat/"
+                                                            : "https://uqload.vc/"));
+                                    String origBase = isZillaStream
+                                            ? "https://player.zilla-networks.com"
+                                            : (isVidcacheStream
+                                                    ? "https://www.yourupload.com"
+                                                    : (isMovieMasterStream ? "https://api.moviemaster.lat"
+                                                            : "https://uqload.vc"));
+                                    conn.setRequestProperty("Referer", refBase);
+                                    conn.setRequestProperty("Origin", origBase);
+                                    if (isZillaStream || isMovieMasterStream) {
+                                        conn.setRequestProperty("Sec-Fetch-Dest", "empty");
+                                        conn.setRequestProperty("Sec-Fetch-Mode", "cors");
+                                        conn.setRequestProperty("Sec-Fetch-Site",
+                                                isMovieMasterStream ? "same-site" : "same-origin");
+                                    }
                                 }
+                                conn.setRequestProperty("Accept", "*/*");
                                 String range = reqHeaders != null ? reqHeaders.get("Range") : null;
                                 if (range != null && !range.isEmpty()) {
                                     conn.setRequestProperty("Range", range);

@@ -1290,10 +1290,10 @@ export async function mintSnapshot(
       const segHeaders: Record<string, string> = {
         'User-Agent': opts.userAgent ? opts.userAgent.replace('HeadlessChrome/', 'Chrome/') : REAL_UA,
         Range: 'bytes=0-131071',
-        Origin: isMmSeg ? 'https://api.moviemaster.lat' : 'http://127.0.0.1:3000',
       };
-      if (isMmSeg) {
-        segHeaders['Referer'] = 'https://api.moviemaster.lat/';
+      // Nota: enviar Referer/Origin en segmentos /p/ de api-encrypted.moviemaster.lat devuelve el video señuelo de ReyPelis (517 KB)
+      if (!isMmSeg) {
+        segHeaders['Origin'] = 'http://127.0.0.1:3000';
       }
       if (opts.acceptLanguage) {
         segHeaders['Accept-Language'] = opts.acceptLanguage;
