@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
 import {
   getAllAnimeQualityScores,
   reportAnimeFailure,
@@ -10,6 +11,11 @@ import { getServers as getLatanimeServers } from '../anime/latanime.js';
 import { resolveEmbed69 } from '../extractors/embed69.js';
 import { getFuegoCineMapping, resolveFuegoCine } from '../extractors/fuegocine.js';
 import { resolvePoseidonHd } from '../extractors/poseidonhd.js';
+import {
+  buildMediaHlsProxyUrl,
+  extractDirectStreamWishHls,
+  isStreamWishOrVidHideUrl,
+} from '../extractors/streamwishHls.js';
 import { getVidLinkProVideo } from '../extractors/vidlink.js';
 import { getTmdbKey, TMDB_URL } from '../tmdb.js';
 import { broadcastWsEvent } from '../ws.js';
@@ -824,6 +830,49 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
         })
         .sort((a, b) => langRank(a.language) - langRank(b.language));
 
+      // Intentar extraer HLS (.m3u8) nativo y sin anuncios de hasta 4 mirrors StreamWish / VidHide (preferencia Latino/Castellano)
+      const swCandidates = deduped
+        .filter((srv) => isStreamWishOrVidHideUrl(srv.url) || /streamwish|vidhide|hgplay|hglink/i.test(srv.name))
+        .slice(0, 4);
+
+      if (swCandidates.length > 0) {
+        const upgradeMap = new Map<string, { m3u8Url: string; referer: string }>();
+        await Promise.all(
+          swCandidates.map(async (srv) => {
+            const direct = await withDeadline(extractDirectStreamWishHls(srv.url), null, 4500);
+            if (direct?.m3u8Url) {
+              upgradeMap.set(srv.url, direct);
+            }
+          })
+        );
+
+        const upgraded = deduped.map((srv) => {
+          const direct = upgradeMap.get(srv.url);
+          if (!direct) return srv;
+          return {
+            ...srv,
+            name: srv.name.includes('[HLS Limpio]') ? srv.name : `${srv.name} [HLS Limpio]`,
+            url: buildMediaHlsProxyUrl(direct.m3u8Url, direct.referer),
+            type: 'hls' as const,
+            playable: 'hls' as const,
+          };
+        });
+
+        upgraded.sort((a, b) => {
+          const lDiff = langRank(a.language) - langRank(b.language);
+          if (lDiff !== 0) return lDiff;
+          const aHls = a.playable === 'hls' ? 0 : 1;
+          const bHls = b.playable === 'hls' ? 0 : 1;
+          return aHls - bHls;
+        });
+
+        res.json({
+          success: true,
+          servers: upgraded,
+        });
+        return;
+      }
+
       res.json({
         success: true,
         servers: deduped,
@@ -831,6 +880,247 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
     } catch (err: any) {
       console.warn('[media/alt-servers] Error resolviendo servidores:', err?.message);
       res.json({ success: false, servers: [] });
+    }
+  });
+
+  // GET /api/media/hls-proxy?u=<base64url>&ref=<base64url>&ext=.m3u8
+  // Proxy HLS seguro con filtro de anuncios pre-roll (#EXT-X-DISCONTINUITY) y CORS abierto para StreamWish/VidHide.
+  router.get('/media/hls-proxy', async (req: Request, res: Response) => {
+    const isDisallowedHost = (hostname: string): boolean => {
+      const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+      if (!h || h === 'localhost' || h === '::1' || h.endsWith('.local')) return true;
+      if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h) || /^0\./.test(h)) {
+        return true;
+      }
+      const m172 = h.match(/^172\.(\d+)\./);
+      if (m172) {
+        const octet = Number(m172[1]);
+        if (octet >= 16 && octet <= 31) return true;
+      }
+      return false;
+    };
+
+    const stripPreRollDiscontinuity = (rawLines: string[]): string[] => {
+      let totalDur = 0;
+      let firstDiscontIdx = -1;
+      let durBeforeFirstDiscont = 0;
+      for (let i = 0; i < rawLines.length; i++) {
+        const l = rawLines[i];
+        if (l.startsWith('#EXTINF:')) {
+          const d = parseFloat(l.slice(8).split(',')[0]);
+          if (Number.isFinite(d) && d > 0) {
+            totalDur += d;
+            if (firstDiscontIdx === -1) durBeforeFirstDiscont += d;
+          }
+        } else if (l === '#EXT-X-DISCONTINUITY' && firstDiscontIdx === -1) {
+          firstDiscontIdx = i;
+        }
+      }
+      if (
+        firstDiscontIdx > 0 &&
+        durBeforeFirstDiscont > 0 &&
+        durBeforeFirstDiscont <= 45 &&
+        totalDur - durBeforeFirstDiscont >= 120
+      ) {
+        const out: string[] = [];
+        if (rawLines[0]?.startsWith('#EXTM3U')) out.push('#EXTM3U');
+        for (let i = 1; i < firstDiscontIdx; i++) {
+          const h = rawLines[i];
+          if (
+            h.startsWith('#EXT-X-VERSION:') ||
+            h.startsWith('#EXT-X-TARGETDURATION:') ||
+            h.startsWith('#EXT-X-PLAYLIST-TYPE:') ||
+            h.startsWith('#EXT-X-MEDIA-SEQUENCE:')
+          ) {
+            out.push(h.startsWith('#EXT-X-MEDIA-SEQUENCE:') ? '#EXT-X-MEDIA-SEQUENCE:0' : h);
+          }
+        }
+        return [...out, ...rawLines.slice(firstDiscontIdx + 1)];
+      }
+      return rawLines;
+    };
+
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, Accept');
+
+    const rawU = String(req.query.u || '').trim();
+    const rawRef = String(req.query.ref || '').trim();
+    if (!rawU) {
+      res.status(400).json({ error: 'parametro u requerido' });
+      return;
+    }
+
+    let targetUrl = '';
+    let refererUrl = '';
+    try {
+      targetUrl = Buffer.from(rawU, 'base64url').toString('utf8').trim();
+      if (rawRef) {
+        refererUrl = Buffer.from(rawRef, 'base64url').toString('utf8').trim();
+      }
+    } catch {
+      res.status(400).json({ error: 'parametros invalidos' });
+      return;
+    }
+
+    let parsedTarget: URL;
+    try {
+      parsedTarget = new URL(targetUrl);
+    } catch {
+      res.status(400).json({ error: 'url invalida' });
+      return;
+    }
+    if ((parsedTarget.protocol !== 'http:' && parsedTarget.protocol !== 'https:') || isDisallowedHost(parsedTarget.hostname)) {
+      res.status(403).json({ error: 'destino no permitido' });
+      return;
+    }
+
+    let refererOrigin = '';
+    if (refererUrl) {
+      try {
+        const pr = new URL(refererUrl);
+        if ((pr.protocol === 'http:' || pr.protocol === 'https:') && !isDisallowedHost(pr.hostname)) {
+          refererOrigin = pr.origin;
+        } else {
+          refererUrl = '';
+        }
+      } catch {
+        refererUrl = '';
+      }
+    }
+
+    const ac = new AbortController();
+    let cleaned = false;
+    const timeout = setTimeout(() => ac.abort(), 20_000);
+    const onReqClose = () => {
+      if (!res.writableEnded) ac.abort();
+      cleanup();
+    };
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearTimeout(timeout);
+      req.off('close', onReqClose);
+      res.off('finish', cleanup);
+      res.off('close', cleanup);
+    };
+    req.on('close', onReqClose);
+    res.on('finish', cleanup);
+    res.on('close', cleanup);
+
+    try {
+      const upstreamHeaders: Record<string, string> = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+        Accept: '*/*',
+      };
+      if (refererUrl) upstreamHeaders['Referer'] = refererUrl;
+      if (refererOrigin) upstreamHeaders['Origin'] = refererOrigin;
+      if (typeof req.headers.range === 'string' && req.headers.range.trim()) {
+        upstreamHeaders['Range'] = req.headers.range.trim();
+      }
+
+      const upstream = await fetch(targetUrl, {
+        method: 'GET',
+        headers: upstreamHeaders,
+        redirect: 'follow',
+        signal: ac.signal,
+      });
+
+      if (upstream.status !== 200 && upstream.status !== 206) {
+        try { await upstream.body?.cancel(); } catch {}
+        cleanup();
+        if (!res.headersSent) res.status(upstream.status).end();
+        return;
+      }
+
+      const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+      const finalUrl = upstream.url || targetUrl;
+      const looksLikePlaylist =
+        ct.includes('mpegurl') ||
+        ct.includes('x-mpegurl') ||
+        /\.m3u8(\?|$)/i.test(finalUrl) ||
+        /\.txt(\?|$)/i.test(finalUrl) ||
+        req.query.ext === '.m3u8';
+
+      if (looksLikePlaylist) {
+        const text = await upstream.text();
+        if (text.trimStart().startsWith('#EXTM3U')) {
+          const refParam = refererUrl ? Buffer.from(refererUrl, 'utf8').toString('base64url') : '';
+          const wrapProxy = (abs: string) => {
+            const uEnc = Buffer.from(abs, 'utf8').toString('base64url');
+            const isM3 = /\.m3u8(\?|$)/i.test(abs) || /master\.txt(\?|$)/i.test(abs);
+            return `/api/media/hls-proxy?u=${uEnc}${refParam ? `&ref=${refParam}` : ''}${isM3 ? '&ext=.m3u8' : ''}`;
+          };
+
+          const rawLines = text
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
+          const cleanedLines = stripPreRollDiscontinuity(rawLines);
+          const outLines = cleanedLines.map((line) => {
+            if (line.startsWith('#')) {
+              if (
+                line.startsWith('#EXT-X-MAP:') ||
+                line.startsWith('#EXT-X-KEY:') ||
+                line.startsWith('#EXT-X-MEDIA:')
+              ) {
+                return line.replace(/URI="([^"]+)"/i, (_m, uri) => {
+                  try {
+                    return `URI="${wrapProxy(new URL(uri, finalUrl).toString())}"`;
+                  } catch {
+                    return `URI="${uri}"`;
+                  }
+                });
+              }
+              return line;
+            }
+            try {
+              return wrapProxy(new URL(line, finalUrl).toString());
+            } catch {
+              return line;
+            }
+          });
+
+          cleanup();
+          res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+          res.setHeader('Cache-Control', 'no-store');
+          res.status(200).send(outLines.join('\n') + '\n');
+          return;
+        }
+        // No era playlist real: reenviar como texto plano
+        cleanup();
+        res.setHeader('Content-Type', ct || 'application/octet-stream');
+        res.status(upstream.status).send(text);
+        return;
+      }
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', ct || 'video/mp2t');
+      const cl = upstream.headers.get('content-length');
+      if (cl) res.setHeader('Content-Length', cl);
+      const cr = upstream.headers.get('content-range');
+      if (cr) res.setHeader('Content-Range', cr);
+      const ar = upstream.headers.get('accept-ranges');
+      if (ar) res.setHeader('Accept-Ranges', ar);
+      res.setHeader('Cache-Control', 'private, max-age=1800');
+
+      if (!upstream.body) {
+        cleanup();
+        res.end();
+        return;
+      }
+
+      const nodeStream = Readable.fromWeb(upstream.body as any);
+      nodeStream.on('error', () => {
+        cleanup();
+        if (!res.writableEnded) res.end();
+      });
+      nodeStream.pipe(res);
+    } catch (err: any) {
+      cleanup();
+      if (!res.headersSent) {
+        res.status(err?.name === 'AbortError' ? 504 : 502).json({ error: 'media_hls_proxy_error' });
+      }
     }
   });
 

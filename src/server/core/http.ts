@@ -158,7 +158,7 @@ export function createApp(options: CreateAppOptions): Express {
   app.use('/api', createMovieMasterRouter());
   app.use('/api', createResolveRouter({ baseDir: options.baseDir }));
 
-  // Admin: recargar el servidor (limpia cachés en memoria, breakers y penalizaciones sin afectar sesiones/usuarios)
+  // Admin: recargar el servidor (limpia cachés en memoria, breakers, penalizaciones y caché TMDB de temporadas)
   app.post('/api/admin/reload-server', (_req, res) => {
     const mmCount = clearMovieMasterCaches();
     const latCount = clearLatanimeCaches() + clearTioAnimeCaches();
@@ -170,10 +170,27 @@ export function createApp(options: CreateAppOptions): Express {
     resetBreaker();
     sharedCatalogCache = null;
 
+    let tmdbMediaCacheCleared = 0;
+    try {
+      const dataRoot =
+        (options as any).dataDir || path.join(options.baseDir || process.cwd(), '.cinecast-data');
+      const mediaCacheDir = path.join(dataRoot, 'media_cache');
+      if (fs.existsSync(mediaCacheDir)) {
+        for (const f of fs.readdirSync(mediaCacheDir)) {
+          if (/^tv_\d+_(?:season_\d+|overview)\.json$/i.test(f)) {
+            try {
+              fs.unlinkSync(path.join(mediaCacheDir, f));
+              tmdbMediaCacheCleared++;
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+
     const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
     const uptimeSec = Math.round(process.uptime());
     console.log(
-      `[AdminReload] Cachés del servidor reiniciadas (mm=${mmCount}, latanime=${latCount}, sports=${sportsCount}, home=${homeCount}, rss=${rssMb}MB)`
+      `[AdminReload] Cachés del servidor reiniciadas (mm=${mmCount}, latanime=${latCount}, sports=${sportsCount}, home=${homeCount}, tmdbMedia=${tmdbMediaCacheCleared}, rss=${rssMb}MB)`
     );
     res.json({
       ok: true,
@@ -185,6 +202,7 @@ export function createApp(options: CreateAppOptions): Express {
         latanime: latCount,
         sportsHls: sportsCount,
         homeCuration: homeCount,
+        tmdbMediaCacheCleared,
         resolveAndBreakers: true,
         catalogCache: true,
       },

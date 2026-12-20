@@ -433,5 +433,58 @@ export function createDiagnosticsRouter(options: DiagnosticsOptions): Router {
     res.json({ ok: true, results });
   });
 
+  // Auditoría ligera de catálogo y temporadas cacheadas en disco (bajo demanda para admins)
+  router.get('/admin/catalog-audit', (_req, res) => {
+    try {
+      const mediaCacheDir = path.join(getDataDir(), 'media_cache');
+      const placeholderSeasons: Array<{
+        file: string;
+        tmdbId: string;
+        season: string;
+        totalEpisodes: number;
+        placeholderEpisodes: number;
+        missingOverview: number;
+      }> = [];
+      let cachedSeasonsCount = 0;
+
+      if (fs.existsSync(mediaCacheDir)) {
+        const files = fs.readdirSync(mediaCacheDir).filter((f) => /^tv_\d+_season_\d+\.json$/i.test(f));
+        cachedSeasonsCount = files.length;
+        for (const f of files) {
+          try {
+            const m = f.match(/^tv_(\d+)_season_(\d+)\.json$/i);
+            const data = JSON.parse(fs.readFileSync(path.join(mediaCacheDir, f), 'utf8'));
+            const eps = Array.isArray(data?.episodes) ? data.episodes : [];
+            const placeholderEpisodes = eps.filter((ep: any) => {
+              const title = String(ep?.title || ep?.name || '').trim();
+              return !title || /^(?:episodio|episode)\s+\d+$/i.test(title);
+            }).length;
+            const missingOverview = eps.filter((ep: any) => !String(ep?.overview || '').trim()).length;
+            if (placeholderEpisodes > 0 || missingOverview > Math.max(2, Math.floor(eps.length * 0.4))) {
+              placeholderSeasons.push({
+                file: f,
+                tmdbId: m?.[1] || '',
+                season: m?.[2] || '',
+                totalEpisodes: eps.length,
+                placeholderEpisodes,
+                missingOverview,
+              });
+            }
+          } catch {}
+        }
+      }
+
+      res.json({
+        ok: true,
+        generatedAt: new Date().toISOString(),
+        cachedSeasonsCount,
+        flaggedSeasonsCount: placeholderSeasons.length,
+        flaggedSeasons: placeholderSeasons.slice(0, 50),
+      });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'audit_failed' });
+    }
+  });
+
   return router;
 }

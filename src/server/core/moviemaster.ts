@@ -9,6 +9,17 @@ import { Readable } from 'node:stream';
 const REYPELIS_DECOY_ETAG = '6b25f06e-7e388';
 const REYPELIS_DECOY_BYTES = 517000;
 
+function hasValidMpegTsSync(buf: Uint8Array): boolean {
+  if (buf.length < 189) return false;
+  const limit = Math.min(2048, buf.length - 189);
+  for (let i = 0; i <= limit; i++) {
+    if (buf[i] === 0x47 && buf[i + 188] === 0x47) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isReyPelisDecoyHeaders(headers: { get(name: string): string | null }): boolean {
   const etag = (headers.get('etag') || '').toLowerCase();
   if (etag.includes(REYPELIS_DECOY_ETAG)) return true;
@@ -717,7 +728,13 @@ export async function getServers(
   });
   if (!ui) return [];
 
-  let resp = await fetchServersWithUi(cleanTmdb, type, s || 1, e || 1, ui);
+  let resp: { status: number; body: any };
+  try {
+    resp = await fetchServersWithUi(cleanTmdb, type, s || 1, e || 1, ui);
+  } catch (err: any) {
+    console.warn(`[MM] getServers timeout/error (${cleanTmdb} ${type} s${s}e${e}):`, err?.message || err);
+    return [];
+  }
 
   if (
     resp.status === 403 &&
@@ -735,7 +752,12 @@ export async function getServers(
       deadlineMs: opts.harvestDeadlineMs,
     });
     if (!ui) return [];
-    resp = await fetchServersWithUi(cleanTmdb, type, s || 1, e || 1, ui);
+    try {
+      resp = await fetchServersWithUi(cleanTmdb, type, s || 1, e || 1, ui);
+    } catch (err: any) {
+      console.warn(`[MM] getServers retry timeout/error (${cleanTmdb} ${type} s${s}e${e}):`, err?.message || err);
+      return [];
+    }
   }
 
   if (resp.status !== 200 || !Array.isArray(resp.body?.servers) || resp.body.servers.length === 0) {
@@ -1010,18 +1032,66 @@ function rewriteMasterForSpanishAudio(masterText: string, masterFinalUrl: string
 function normalizeAndMeasureVariantM3u8(
   rawText: string,
   variantFinalUrl: string
-): { text: string; durationSec: number; segs: number; firstRawSegUrl: string } {
-  const rawLines = rawText.split(/\r?\n/);
+): { text: string; durationSec: number; segs: number; firstRawSegUrl: string; probeSegUrls: string[] } {
+  const rawLines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  // Pre-roll ad stripper: si aparece #EXT-X-DISCONTINUITY tras <= 45s iniciales y resta >= 120s de contenido real,
+  // descartar el bloque de anuncio inicial (ej. Orobet / casas de apuestas).
+  let startIdx = 0;
+  let totalAllDur = 0;
+  let firstDiscontIdx = -1;
+  let durBeforeFirstDiscont = 0;
+  for (let i = 0; i < rawLines.length; i++) {
+    const l = rawLines[i];
+    if (l.startsWith('#EXTINF:')) {
+      const d = parseFloat(l.slice(8).split(',')[0]);
+      if (Number.isFinite(d) && d > 0) {
+        totalAllDur += d;
+        if (firstDiscontIdx === -1) durBeforeFirstDiscont += d;
+      }
+    } else if (l === '#EXT-X-DISCONTINUITY' && firstDiscontIdx === -1) {
+      firstDiscontIdx = i;
+    }
+  }
+  if (
+    firstDiscontIdx > 0 &&
+    durBeforeFirstDiscont > 0 &&
+    durBeforeFirstDiscont <= 45 &&
+    totalAllDur - durBeforeFirstDiscont >= 120
+  ) {
+    console.log(
+      `[MM] Pre-roll filtrado antes de #EXT-X-DISCONTINUITY (${Math.round(durBeforeFirstDiscont)}s eliminados)`
+    );
+    startIdx = firstDiscontIdx + 1;
+  }
+
   const outLines: string[] = [];
-  let hasMediaSequence = false;
+  if (startIdx > 0 && rawLines[0]?.startsWith('#EXTM3U')) {
+    outLines.push('#EXTM3U');
+    for (let i = 1; i < startIdx; i++) {
+      const h = rawLines[i];
+      if (
+        h.startsWith('#EXT-X-VERSION:') ||
+        h.startsWith('#EXT-X-TARGETDURATION:') ||
+        h.startsWith('#EXT-X-PLAYLIST-TYPE:') ||
+        h.startsWith('#EXT-X-MEDIA-SEQUENCE:')
+      ) {
+        outLines.push(h.startsWith('#EXT-X-MEDIA-SEQUENCE:') ? '#EXT-X-MEDIA-SEQUENCE:0' : h);
+      }
+    }
+  }
+
+  let hasMediaSequence = outLines.some((l) => l.startsWith('#EXT-X-MEDIA-SEQUENCE:'));
   let hasEndlist = false;
   let totalDur = 0;
   let segs = 0;
-  let firstRawSegUrl = '';
+  const rawSegUrls: string[] = [];
 
-  for (const rawLine of rawLines) {
-    const line = rawLine.trim();
-    if (!line) continue;
+  for (let i = startIdx; i < rawLines.length; i++) {
+    const line = rawLines[i];
 
     if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
       outLines.push('#EXT-X-MEDIA-SEQUENCE:0');
@@ -1061,10 +1131,10 @@ function normalizeAndMeasureVariantM3u8(
       segs += 1;
       try {
         const absUrl = new URL(line, variantFinalUrl).toString();
-        if (!firstRawSegUrl) firstRawSegUrl = absUrl;
+        rawSegUrls.push(absUrl);
         outLines.push(rewriteMmSegProxyUrl(absUrl));
       } catch {
-        if (!firstRawSegUrl) firstRawSegUrl = line;
+        rawSegUrls.push(line);
         outLines.push(line);
       }
       continue;
@@ -1082,11 +1152,24 @@ function normalizeAndMeasureVariantM3u8(
     outLines.push('#EXT-X-ENDLIST');
   }
 
+  const firstRawSegUrl = rawSegUrls[0] || '';
+  const probeSegUrls: string[] = [];
+  if (rawSegUrls.length >= 4) {
+    probeSegUrls.push(rawSegUrls[2]);
+    const midUrl = rawSegUrls[Math.floor(rawSegUrls.length / 2)];
+    if (midUrl && midUrl !== rawSegUrls[2]) {
+      probeSegUrls.push(midUrl);
+    }
+  } else if (rawSegUrls.length > 0) {
+    probeSegUrls.push(rawSegUrls[rawSegUrls.length - 1]);
+  }
+
   return {
     text: outLines.join('\n') + '\n',
     durationSec: Math.round(totalDur),
     segs,
     firstRawSegUrl,
+    probeSegUrls,
   };
 }
 
@@ -1177,12 +1260,17 @@ export async function mintSnapshot(
   });
 
   const mintDeadlineMs = opts.mintDeadlineMs ?? MINT_DEADLINE_MS;
+  const overallBudgetMs = opts.mintDeadlineMs ?? 11_000;
   const maxAttempts = Math.min(opts.serverName ? 2 : 8, candidates.length);
   const selectedCandidates = candidates.slice(0, maxAttempts);
   let refreshedListOn410 = false;
   let hadTimeoutAbort = false;
 
   const raceController = new AbortController();
+  const overallTimer = setTimeout(() => {
+    hadTimeoutAbort = true;
+    raceController.abort();
+  }, overallBudgetMs);
 
   const tryCandidate = async (
     srv: NormalizedMovieMasterServer,
@@ -1293,48 +1381,50 @@ export async function mintSnapshot(
       return null;
     }
 
-    // P10.2: Validar el primer segmento real con mismo UA/Accept-Language antes de devolver 200.
-    // Descarta mirrors 403/404/sin CORS o que envían headers 200 y se cuelgan sin entregar bytes (ej. andromedans).
-    const firstSegUrl = normalized.firstRawSegUrl;
-    if (!firstSegUrl) {
+    // Validar múltiples segmentos reales (seg[2] y mitad del episodio, evitando seg[0] que puede ser un anuncio de 10s
+    // en espejos muertos como tiktokcdn donde seg[1]=70B PNG y seg[2]=404). Todos deben pasar HTTP 200/206,
+    // sin señuelo ReyPelis, >= 8192 B y con firma MPEG-TS válida (0x47 cada 188 bytes).
+    const probeSegUrls = normalized.probeSegUrls;
+    if (!probeSegUrls || probeSegUrls.length === 0) {
       console.warn(
         `[MM] Intento ${attemptIdx + 1}/${maxAttempts} descartado en "${srv.name}" (${srv.lang}): sin URL de segmento`
       );
       return null;
     }
 
-    const probeAc = new AbortController();
-    const probeTimer = setTimeout(() => probeAc.abort(), SEGMENT_PROBE_TIMEOUT_MS);
-    const onProbeParentAbort = () => probeAc.abort();
-    raceController.signal.addEventListener('abort', onProbeParentAbort, { once: true });
-    let probeOk = false;
-    let probeReason = '';
-    try {
-      const isMmSeg = /moviemaster\.lat/i.test(firstSegUrl);
-      const segHeaders: Record<string, string> = {
-        'User-Agent': opts.userAgent ? opts.userAgent.replace('HeadlessChrome/', 'Chrome/') : REAL_UA,
-        Range: 'bytes=0-131071',
-      };
-      // Nota: enviar Referer/Origin en segmentos /p/ de api-encrypted.moviemaster.lat devuelve el video señuelo de ReyPelis (517 KB)
-      if (!isMmSeg) {
-        segHeaders['Origin'] = 'http://127.0.0.1:3000';
-      }
-      if (opts.acceptLanguage) {
-        segHeaders['Accept-Language'] = opts.acceptLanguage;
-      }
-      const segRes = await fetch(firstSegUrl, {
-        method: 'GET',
-        headers: segHeaders,
-        redirect: 'follow',
-        signal: probeAc.signal,
-      });
-      if (segRes.status !== 200 && segRes.status !== 206) {
-        probeReason = `HTTP ${segRes.status}`;
-        try { await segRes.body?.cancel(); } catch (_) {}
-      } else if (isReyPelisDecoyHeaders(segRes.headers)) {
-        probeReason = 'reypelis_decoy_517k';
-        try { await segRes.body?.cancel(); } catch (_) {}
-      } else {
+    const probeOneSegment = async (targetSegUrl: string): Promise<{ ok: boolean; reason: string }> => {
+      const probeAc = new AbortController();
+      const probeTimer = setTimeout(() => probeAc.abort(), SEGMENT_PROBE_TIMEOUT_MS);
+      const onProbeParentAbort = () => probeAc.abort();
+      raceController.signal.addEventListener('abort', onProbeParentAbort, { once: true });
+      try {
+        const isMmSeg = /moviemaster\.lat/i.test(targetSegUrl);
+        const segHeaders: Record<string, string> = {
+          'User-Agent': opts.userAgent ? opts.userAgent.replace('HeadlessChrome/', 'Chrome/') : REAL_UA,
+          Range: 'bytes=0-131071',
+        };
+        // Nota: enviar Referer/Origin en segmentos /p/ de api-encrypted.moviemaster.lat devuelve el video señuelo de ReyPelis (517 KB)
+        if (!isMmSeg) {
+          segHeaders['Origin'] = 'http://127.0.0.1:3000';
+        }
+        if (opts.acceptLanguage) {
+          segHeaders['Accept-Language'] = opts.acceptLanguage;
+        }
+        const segRes = await fetch(targetSegUrl, {
+          method: 'GET',
+          headers: segHeaders,
+          redirect: 'follow',
+          signal: probeAc.signal,
+        });
+        if (segRes.status !== 200 && segRes.status !== 206) {
+          try { await segRes.body?.cancel(); } catch (_) {}
+          return { ok: false, reason: `HTTP ${segRes.status}` };
+        }
+        if (isReyPelisDecoyHeaders(segRes.headers)) {
+          try { await segRes.body?.cancel(); } catch (_) {}
+          return { ok: false, reason: 'reypelis_decoy_517k' };
+        }
+        const chunks: Uint8Array[] = [];
         let bytesRead = 0;
         const reader = segRes.body?.getReader?.();
         if (reader) {
@@ -1342,32 +1432,54 @@ export async function mintSnapshot(
             while (bytesRead < 65_536) {
               const chunk = await reader.read();
               if (chunk.done) break;
-              bytesRead += chunk.value ? chunk.value.byteLength : 0;
+              if (chunk.value && chunk.value.byteLength > 0) {
+                chunks.push(chunk.value);
+                bytesRead += chunk.value.byteLength;
+              }
             }
           } finally {
             try { await reader.cancel(); } catch (_) {}
           }
         } else {
-          const buf = await segRes.arrayBuffer();
+          const buf = new Uint8Array(await segRes.arrayBuffer());
+          chunks.push(buf);
           bytesRead = buf.byteLength;
         }
-        if (bytesRead >= 8192) {
-          probeOk = true;
-        } else {
-          probeReason = `segmento inválido o truncado (${bytesRead} B)`;
+        if (bytesRead < 8192) {
+          return { ok: false, reason: `segmento inválido o truncado (${bytesRead} B)` };
         }
+        const merged = new Uint8Array(Math.min(bytesRead, 65_536));
+        let offset = 0;
+        for (const c of chunks) {
+          const take = Math.min(c.byteLength, merged.byteLength - offset);
+          if (take <= 0) break;
+          merged.set(c.subarray(0, take), offset);
+          offset += take;
+        }
+        if (!hasValidMpegTsSync(merged)) {
+          return { ok: false, reason: `sin firma MPEG-TS (${bytesRead} B)` };
+        }
+        return { ok: true, reason: '' };
+      } catch (err: any) {
+        return {
+          ok: false,
+          reason: err?.name === 'AbortError' ? 'timeout/stalled' : (err?.message || 'fetch error'),
+        };
+      } finally {
+        clearTimeout(probeTimer);
+        raceController.signal.removeEventListener('abort', onProbeParentAbort);
       }
-    } catch (err: any) {
-      probeReason = err?.name === 'AbortError' ? 'timeout/stalled' : (err?.message || 'fetch error');
-    } finally {
-      clearTimeout(probeTimer);
-      raceController.signal.removeEventListener('abort', onProbeParentAbort);
-    }
+    };
+
+    const probeResults = await Promise.all(probeSegUrls.map((u) => probeOneSegment(u)));
+    const failedProbe = probeResults.find((r) => !r.ok);
+    const probeOk = !failedProbe;
+    const probeReason = failedProbe?.reason || '';
 
     if (raceController.signal.aborted) return null;
     if (!probeOk) {
       console.warn(
-        `[MM] Intento ${attemptIdx + 1}/${maxAttempts} descartado en "${srv.name}" (${srv.lang}): seg0 ${probeReason}`
+        `[MM] Intento ${attemptIdx + 1}/${maxAttempts} descartado en "${srv.name}" (${srv.lang}): seg probe ${probeReason}`
       );
       return null;
     }
@@ -1396,30 +1508,28 @@ export async function mintSnapshot(
     };
   };
 
-  if (opts.serverName) {
-    for (let i = 0; i < selectedCandidates.length; i++) {
-      const entry = await tryCandidate(selectedCandidates[i], i, 0);
-      if (entry) {
-        putSnapshotLru(entry);
-        console.log(
-          `[MM] lang=${entry.lang} srv=${entry.serverName} segs=${entry.segs} dur=${entry.durationSec}`
-        );
-        return entry;
+  try {
+    if (opts.serverName) {
+      for (let i = 0; i < selectedCandidates.length; i++) {
+        const entry = await tryCandidate(selectedCandidates[i], i, 0);
+        if (entry) {
+          putSnapshotLru(entry);
+          console.log(
+            `[MM] lang=${entry.lang} srv=${entry.serverName} segs=${entry.segs} dur=${entry.durationSec}`
+          );
+          return entry;
+        }
       }
+      if (hadTimeoutAbort) {
+        console.log('[MM] abortado por deadline');
+        markDeadlineCooldown(cacheKey);
+      }
+      return null;
     }
-    if (hadTimeoutAbort) {
-      console.log('[MM] abortado por deadline');
-      markDeadlineCooldown(cacheKey);
-    }
-    return null;
-  }
 
-  // Carrera escalonada (250 ms) dentro de cada nivel de idioma (LAT -> ESP -> SUB):
-  // evita que un servidor lento bloquee el mint sin que otro idioma le gane a LAT sano.
-  const tiers: NormalizedMovieMasterServer[][] = [];
-  if (opts.serverName) {
-    tiers.push(...selectedCandidates.map((s) => [s]));
-  } else {
+    // Carrera escalonada (250 ms) dentro de cada nivel de idioma (LAT -> ESP -> SUB):
+    // evita que un servidor lento bloquee el mint sin que otro idioma le gane a LAT sano.
+    const tiers: NormalizedMovieMasterServer[][] = [];
     const langOrder: NormalizedMmLang[] = [];
     for (const c of candidates) {
       if (!langOrder.includes(c.lang)) langOrder.push(c.lang);
@@ -1433,63 +1543,66 @@ export async function mintSnapshot(
         tiers.push(allForLang.slice(4, 8));
       }
     }
-  }
 
-  for (const tier of tiers) {
-    const winner = await new Promise<SnapshotEntry | null>((resolve) => {
-      let settled = false;
-      let remaining = tier.length;
-      if (remaining === 0) {
-        resolve(null);
-        return;
-      }
+    for (const tier of tiers) {
+      if (raceController.signal.aborted) break;
+      const winner = await new Promise<SnapshotEntry | null>((resolve) => {
+        let settled = false;
+        let remaining = tier.length;
+        if (remaining === 0) {
+          resolve(null);
+          return;
+        }
 
-      tier.forEach((srv, idx) => {
-        const globalIdx = candidates.indexOf(srv);
-        const isSimSkip = Boolean(opts.simulateFirstServer502 && globalIdx === 0);
-        const effectiveIdx = opts.simulateFirstServer502 && tier.some((x) => candidates.indexOf(x) === 0)
-          ? Math.max(0, idx - 1)
-          : idx;
-        const staggerMs = idx === 0 || isSimSkip ? 0 : effectiveIdx * 250;
+        tier.forEach((srv, idx) => {
+          const globalIdx = candidates.indexOf(srv);
+          const isSimSkip = Boolean(opts.simulateFirstServer502 && globalIdx === 0);
+          const effectiveIdx = opts.simulateFirstServer502 && tier.some((x) => candidates.indexOf(x) === 0)
+            ? Math.max(0, idx - 1)
+            : idx;
+          const staggerMs = idx === 0 || isSimSkip ? 0 : effectiveIdx * 250;
 
-        tryCandidate(srv, globalIdx >= 0 ? globalIdx : idx, staggerMs)
-          .then((entry) => {
-            if (entry && !settled) {
-              settled = true;
-              raceController.abort();
-              resolve(entry);
-              return;
-            }
-            remaining -= 1;
-            if (remaining === 0 && !settled) {
-              settled = true;
-              resolve(null);
-            }
-          })
-          .catch(() => {
-            remaining -= 1;
-            if (remaining === 0 && !settled) {
-              settled = true;
-              resolve(null);
-            }
-          });
+          tryCandidate(srv, globalIdx >= 0 ? globalIdx : idx, staggerMs)
+            .then((entry) => {
+              if (entry && !settled) {
+                settled = true;
+                raceController.abort();
+                resolve(entry);
+                return;
+              }
+              remaining -= 1;
+              if (remaining === 0 && !settled) {
+                settled = true;
+                resolve(null);
+              }
+            })
+            .catch(() => {
+              remaining -= 1;
+              if (remaining === 0 && !settled) {
+                settled = true;
+                resolve(null);
+              }
+            });
+        });
       });
-    });
 
-    if (winner) {
-      putSnapshotLru(winner);
-      console.log(
-        `[MM] lang=${winner.lang} srv=${winner.serverName} segs=${winner.segs} dur=${winner.durationSec}`
-      );
-      return winner;
+      if (winner) {
+        putSnapshotLru(winner);
+        console.log(
+          `[MM] lang=${winner.lang} srv=${winner.serverName} segs=${winner.segs} dur=${winner.durationSec}`
+        );
+        return winner;
+      }
     }
-  }
 
-  if (hadTimeoutAbort) {
-    console.log('[MM] abortado por deadline');
-    markDeadlineCooldown(cacheKey);
+    if (hadTimeoutAbort) {
+      console.log('[MM] abortado por deadline');
+      markDeadlineCooldown(cacheKey);
+    }
+    return null;
+  } finally {
+    clearTimeout(overallTimer);
   }
-  return null;
 }
 
 export function createMovieMasterRouter(): Router {

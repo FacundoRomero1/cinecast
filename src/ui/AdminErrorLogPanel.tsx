@@ -7,6 +7,15 @@ import {
   isAdminLogEnabled,
   setAdminLogEnabled,
 } from '../services/errorLogger';
+import {
+  clearLastPlayerRecording,
+  formatPlayerRecordingMarkdown,
+  getLastPlayerRecording,
+  isPlayerRecording,
+  startPlayerRecording,
+  stopPlayerRecording,
+  subscribePlayerRecorder,
+} from '../services/playerRecorder';
 import { deviceSync } from '../services/deviceSync';
 
 export const AdminErrorLogPanel: React.FC = () => {
@@ -18,6 +27,67 @@ export const AdminErrorLogPanel: React.FC = () => {
   const [copied, setCopied] = useState<boolean>(false);
   const [expanded, setExpanded] = useState<boolean>(false);
   const [statusMsg, setStatusMsg] = useState<string>('');
+  const [recActive, setRecActive] = useState<boolean>(() => isPlayerRecording());
+  const [recCount, setRecCount] = useState<number>(() => getLastPlayerRecording()?.events.length ?? 0);
+
+  useEffect(() => {
+    const sync = () => {
+      setRecActive(isPlayerRecording());
+      setRecCount(getLastPlayerRecording()?.events.length ?? 0);
+    };
+    return subscribePlayerRecorder(sync);
+  }, []);
+
+  const handleTogglePlayerRecording = () => {
+    if (isPlayerRecording()) {
+      const session = stopPlayerRecording();
+      setStatusMsg(`Grabación detenida (${session.events.length} eventos). Lista para copiar o descargar.`);
+    } else {
+      startPlayerRecording();
+      setStatusMsg('Grabador activo: abrí cualquier peli/serie para capturar todo el flujo del reproductor.');
+    }
+    setTimeout(() => setStatusMsg(''), 4000);
+  };
+
+  const handleCopyPlayerRecording = async () => {
+    const session = getLastPlayerRecording();
+    if (!session || session.events.length === 0) {
+      setStatusMsg('Todavía no hay eventos grabados.');
+      setTimeout(() => setStatusMsg(''), 3000);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(formatPlayerRecordingMarkdown(session));
+      setStatusMsg(`Grabación copiada (${session.events.length} eventos). Pegala directo en el chat.`);
+    } catch {
+      setStatusMsg('No se pudo copiar; usá "Descargar (.json)".');
+    }
+    setTimeout(() => setStatusMsg(''), 3500);
+  };
+
+  const handleDownloadPlayerRecording = () => {
+    const session = getLastPlayerRecording();
+    if (!session || session.events.length === 0) {
+      setStatusMsg('Todavía no hay eventos grabados.');
+      setTimeout(() => setStatusMsg(''), 3000);
+      return;
+    }
+    try {
+      const blob = new Blob([JSON.stringify(session, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `cinecast-player-recording-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setStatusMsg('Grabación JSON descargada.');
+    } catch {
+      setStatusMsg('No se pudo descargar la grabación.');
+    }
+    setTimeout(() => setStatusMsg(''), 3000);
+  };
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -71,6 +141,11 @@ export const AdminErrorLogPanel: React.FC = () => {
           `- [${new Date(ev.timestamp).toISOString()}] ${ev.event} (${ev.transport}) ${ev.reason}${ev.code ? ` code=${ev.code}` : ''}`
         );
       }
+    }
+
+    const lastRec = getLastPlayerRecording();
+    if (lastRec && lastRec.events.length > 0) {
+      sections.push(`\n${formatPlayerRecordingMarkdown(lastRec)}`);
     }
 
     return sections.join('\n');
@@ -204,6 +279,58 @@ export const AdminErrorLogPanel: React.FC = () => {
         <div className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800">
           <div className="text-base font-extrabold text-red-400">{openReportsCount}</div>
           <div className="text-[10px] text-zinc-400 font-semibold">Reportes usuarios</div>
+        </div>
+      </div>
+
+      {/* Grabador del Reproductor (Admin) */}
+      <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3 space-y-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div>
+            <p className="text-xs font-extrabold text-white">🎬 Grabador del Reproductor (PC / Celu / TV)</p>
+            <p className="text-[11px] text-zinc-400">
+              {recActive
+                ? `Grabando en vivo (${recCount} eventos capturados)`
+                : recCount > 0
+                  ? `Última sesión: ${recCount} eventos listos para compartir`
+                  : 'Activá la grabación antes de abrir un capítulo o película para capturar cada paso.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleTogglePlayerRecording}
+            className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer shrink-0 ${
+              recActive
+                ? 'bg-red-600 hover:bg-red-500 text-white animate-pulse'
+                : 'bg-zinc-800 hover:bg-zinc-700 text-red-400 border border-red-500/40'
+            }`}
+          >
+            {recActive ? '⏹ Detener' : '🔴 Iniciar grabación'}
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleCopyPlayerRecording()}
+            className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-semibold cursor-pointer"
+          >
+            📋 Copiar grabación (.md)
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadPlayerRecording}
+            className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-semibold cursor-pointer"
+          >
+            💾 Descargar (.json)
+          </button>
+          {recCount > 0 && !recActive && (
+            <button
+              type="button"
+              onClick={() => clearLastPlayerRecording()}
+              className="px-2 py-1 rounded-lg text-zinc-500 hover:text-zinc-300 text-[11px] cursor-pointer"
+            >
+              Limpiar
+            </button>
+          )}
         </div>
       </div>
 

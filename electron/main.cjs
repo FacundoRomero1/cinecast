@@ -485,7 +485,13 @@ const GAMBLING_SHIELD = `(function(){
   } catch(_){}
 
   var RE = new RegExp('orobet|1xbet|bet365|betano|betway|bwin|codere|caliente[.]mx|1win|mostbet|melbet|22bet|betwinner|linebet|parimatch|pin-?up|stake[.]com|betsson|rivalo|megapari|bc[.]game|casino|apuestas|chromewebstore[.]google[.]com|chrome[.]google[.]com/webstore|live sex|bestporn|chaturbate|stripchat', 'i');
-  var SCARE_RE = /ad\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension|un paso m[aá]s|vaya a captcha|no soy un robot|disable adblock|desactiva tu adblock|mayor de 18|eres mayor de 18|confirma que eres|clic en "?permitir"?|pulsa permitir|click allow|allow notifications|permitir notificaciones|notificaciones push|confirm you are 18|tu dispositivo est[aá] infectado/i;
+  try {
+    if (!/challenges\.cloudflare|turnstile|recaptcha|hcaptcha|altcha/i.test(location.href)) {
+      window.confirm = function(){ return false; };
+      window.alert = function(){};
+    }
+  } catch(_){}
+  var SCARE_RE = /ad\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension|un paso m[aá]s|vaya a captcha|no soy un robot|confirme que no es un robot|disable adblock|desactiva tu adblock|mayor de 18|eres mayor de 18|confirma que eres|clic en "?permitir"?|pulsa permitir|click allow|allow notifications|permitir notificaciones|notificaciones push|confirm you are 18|tu dispositivo est[aá] infectado/i;
   var SKIP_RE = /^(saltar|skip|omitir|continue|continuar)(\s+(anuncio|ad|video))?$/i;
 
   // Bloqueo silencioso de spam de notificaciones push / permisos
@@ -2182,9 +2188,18 @@ ipcMain.handle('set-master-volume', async (_event, payload) => {
   let webContentsCount = 0;
   let elementsCount = 0;
 
-  // PARTE 3 (Paso 9a): No inyectar audio embebido mientras el preset sea Normal con volumen 100% y sin efectos
+  // PARTE 3 (Paso 9a): No inyectar audio embebido mientras el preset sea Normal con volumen 100% y sin efectos,
+  // pero si !muted && volume > 0 igual desmutear cualquier <video muted> de autoplay en frames invitados.
   if (isNeutral && !hasNonDefaultEmbedAudioChange) {
-    return { ok: true, webContentsCount: 0, elementsCount: 0, volume: vol01, muted, skippedNeutral: true };
+    if (!muted && vol01 > 0) {
+      try {
+        const frames = getAllFrames();
+        for (const frame of frames) {
+          elementsCount += await applyMasterVolumeToFrame(frame, vol01, false);
+        }
+      } catch (_) {}
+    }
+    return { ok: true, webContentsCount: 0, elementsCount, volume: vol01, muted, skippedNeutral: true };
   }
 
   // 1. Aplicar setAudioMuted a la ventana principal y a todos los webContents (incluyendo webviews)
@@ -2356,13 +2371,6 @@ ipcMain.handle('control-active-media', async (_event, { action, value }) => {
             if (bodyTxt.includes('cargando') || bodyTxt.includes('anuncio') || bodyTxt.includes('saltar en')) {
               window.__cinecastAutoCommitted = true;
               return { acted: true, hasMedia: true, isPlaying: true, currentTime: 0, alreadyCommitted: true };
-            }
-            const serversReady =
-              bodyTxt.includes('disponible en') ||
-              bodyTxt.includes('opción 1') ||
-              bodyTxt.includes('opcion 1');
-            if (!serversReady) {
-              return { acted: false, hasMedia: false, isPlaying: false, currentTime: 0, pending: true };
             }
           }
           if (window.__cinecastAutoCommitted) {
@@ -2543,7 +2551,7 @@ ipcMain.handle('control-active-media', async (_event, { action, value }) => {
         }
 
         return { acted, hasMedia, isPlaying, currentTime: curTime };
-      })()`);
+      })()`, true);
 
       if (res) {
         if (res.skipped || res.countdown || res.unavailable) {

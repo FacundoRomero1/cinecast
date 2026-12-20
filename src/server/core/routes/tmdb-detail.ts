@@ -481,14 +481,19 @@ export function createTmdbDetailRouter(options: TmdbDetailOptions): Router {
     }
   });
 
-  // Listado de episodios por temporada (con caché en disco)
+  const SEASON_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 h
+  const SERIES_OVERVIEW_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 h
+
+  // Listado de episodios por temporada (con caché en disco + TTL de 6 h)
   router.get('/tv/:id/season/:seasonNumber', async (req, res) => {
     const tmdbId = extractTmdbId(req.params.id);
     const sNum = parseInt(req.params.seasonNumber, 10) || 1;
     const cacheFile = path.join(mediaCacheDir, `tv_${tmdbId}_season_${sNum}.json`);
+    let staleFallback: { seasonNumber: number; episodes: any[] } | null = null;
 
     if (fs.existsSync(cacheFile)) {
       try {
+        const stats = fs.statSync(cacheFile);
         const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8')) as {
           seasonNumber?: number;
           episodes?: any[];
@@ -497,8 +502,12 @@ export function createTmdbDetailRouter(options: TmdbDetailOptions): Router {
           seasonNumber: cached.seasonNumber ?? sNum,
           episodes: formatSeasonEpisodes(cached.episodes || [], cached.seasonNumber ?? sNum),
         };
-        res.json(normalized);
-        return;
+        if (Date.now() - stats.mtimeMs < SEASON_CACHE_TTL_MS) {
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.json(normalized);
+          return;
+        }
+        staleFallback = normalized;
       } catch (_) { }
     }
 
@@ -507,6 +516,10 @@ export function createTmdbDetailRouter(options: TmdbDetailOptions): Router {
       const url = `${TMDB_URL}/tv/${tmdbId}/season/${sNum}?api_key=${apiKey}&language=es-AR`;
       const epRes = await fetch(url, { signal: AbortSignal.timeout(6000) });
       if (!epRes.ok) {
+        if (staleFallback) {
+          res.json(staleFallback);
+          return;
+        }
         res.status(404).json({ error: 'Temporada no encontrada' });
         return;
       }
@@ -516,15 +529,19 @@ export function createTmdbDetailRouter(options: TmdbDetailOptions): Router {
 
       const result = { seasonNumber: sNum, episodes };
       fs.writeFile(cacheFile, JSON.stringify(result), () => { });
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
       res.json(result);
     } catch (err) {
+      if (staleFallback) {
+        res.json(staleFallback);
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       res.status(500).json({ error: msg });
     }
   });
 
-  // Detalle de serie y temporadas reales (con caché en disco)
+  // Detalle de serie y temporadas reales (con caché en disco + TTL de 12 h)
   router.get('/tv/:id', async (req, res) => {
     const tmdbId = extractTmdbId(req.params.id);
     if (!tmdbId) {
@@ -533,11 +550,17 @@ export function createTmdbDetailRouter(options: TmdbDetailOptions): Router {
     }
 
     const cacheFile = path.join(mediaCacheDir, `tv_${tmdbId}_overview.json`);
+    let staleFallback: unknown = null;
     if (fs.existsSync(cacheFile)) {
       try {
+        const stats = fs.statSync(cacheFile);
         const cached: unknown = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-        res.json(cached);
-        return;
+        if (Date.now() - stats.mtimeMs < SERIES_OVERVIEW_CACHE_TTL_MS) {
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.json(cached);
+          return;
+        }
+        staleFallback = cached;
       } catch (_) { }
     }
 
@@ -546,6 +569,10 @@ export function createTmdbDetailRouter(options: TmdbDetailOptions): Router {
       const url = `${TMDB_URL}/tv/${tmdbId}?api_key=${apiKey}&language=es-AR`;
       const r = await fetch(url, { signal: AbortSignal.timeout(6000) });
       if (!r.ok) {
+        if (staleFallback) {
+          res.json(staleFallback);
+          return;
+        }
         res.status(404).json({ error: 'Serie no encontrada en TMDB' });
         return;
       }
@@ -572,9 +599,13 @@ export function createTmdbDetailRouter(options: TmdbDetailOptions): Router {
       };
 
       fs.writeFile(cacheFile, JSON.stringify(result), () => { });
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
       res.json(result);
     } catch (err) {
+      if (staleFallback) {
+        res.json(staleFallback);
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       res.status(500).json({ error: msg });
     }

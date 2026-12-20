@@ -131,8 +131,19 @@ export class AudioEngine {
 
   private attachWebAudioGraph(mediaElement: HTMLMediaElement) {
     if (!this.audioCtx || this.isAttached) return;
-    // Sin crossOrigin, un MediaElementSource de origen remoto emite silencio: no enganchar el grafo.
+    // Sin crossOrigin o con URL remota cross-origin, un MediaElementSource emite silencio total en Chromium:
+    // solo enganchar el grafo Web Audio cuando el medio es same-origin o blob:.
     if (mediaElement.crossOrigin === null) return;
+    const rawMediaUrl = String(mediaElement.currentSrc || mediaElement.src || '').trim();
+    if (rawMediaUrl) {
+      const isSameOrigin =
+        rawMediaUrl.startsWith('/') ||
+        rawMediaUrl.startsWith('blob:') ||
+        (typeof window !== 'undefined' && rawMediaUrl.startsWith(window.location.origin));
+      if (!isSameOrigin) {
+        return;
+      }
+    }
     try {
       let cachedSrc = this.elementSourceCache.get(mediaElement);
       if (!cachedSrc) {

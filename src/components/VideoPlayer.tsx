@@ -28,7 +28,17 @@ import { globalAudioEngine } from '../services/audioEngine';
 import { audioPrefs, normalizeVolume01 } from '../services/audioPrefs';
 import { diagnosticService } from '../services/diagnosticService';
 import { applyProviderRanking, extractCleanRouteAndEp, filterSpanishOnlyServers, generateServersForMedia } from '../services/embedService';
-import { logAppError } from '../services/errorLogger';
+import { logAppError, isAdminLogEnabled } from '../services/errorLogger';
+import {
+  formatPlayerRecordingMarkdown,
+  getActiveRecordingEventCount,
+  isPlayerRecording,
+  recordPlayerEvent,
+  startPlayerRecording,
+  stopPlayerRecording,
+  subscribePlayerRecorder,
+  updatePlayerRecordingMeta,
+} from '../services/playerRecorder';
 import { iptvService } from '../services/iptvService';
 import { reportServerPlaybackPenalty, resolveServerPlay } from '../services/resolveService';
 import { watchHistoryService } from '../services/watchHistoryService';
@@ -472,15 +482,42 @@ async function requestMmPlay(
   ctx: string,
   signal?: AbortSignal
 ): Promise<any | null> {
-  const nativeData = await resolveMovieMasterNative(opts);
-  if (nativeData) return nativeData;
-  const r = await fetch('/api/mm/play', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(opts),
-    signal,
+  const t0 = Date.now();
+  recordPlayerEvent('MM', `requestMmPlay start (${ctx})`, {
+    tmdb: opts.tmdb,
+    type: opts.type,
+    s: opts.season,
+    e: opts.episode,
+    lang: opts.lang,
+    srv: opts.serverName,
   });
-  return readMmPlay(r, ctx);
+  const nativeData = await resolveMovieMasterNative(opts);
+  if (nativeData) {
+    recordPlayerEvent('MM', `requestMmPlay native OK (${Date.now() - t0}ms)`, {
+      srv: nativeData.serverName,
+      lang: nativeData.lang,
+    });
+    return nativeData;
+  }
+  try {
+    const r = await fetch('/api/mm/play', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts),
+      signal,
+    });
+    const parsed = await readMmPlay(r, ctx);
+    recordPlayerEvent('MM', `requestMmPlay http ${r.status} (${Date.now() - t0}ms)`, {
+      ok: Boolean(parsed?.manifestUrl),
+      srv: parsed?.serverName,
+      lang: parsed?.lang,
+      soloSub: Boolean(parsed?.__soloSubtitulado),
+    });
+    return parsed;
+  } catch (err: any) {
+    recordPlayerEvent('MM', `requestMmPlay error (${Date.now() - t0}ms): ${err?.message || err}`);
+    throw err;
+  }
 }
 
 async function readMmPlay(r: Response, ctx: string): Promise<any | null> {
@@ -527,6 +564,61 @@ function deduplicateServers(servers: StreamServer[], episodeKey: string = ''): S
   }
   return Array.from(uniqueMap.values());
 }
+
+const AdminPlayerRecPill: React.FC<{
+  title?: string;
+  tmdbId?: number | string | null;
+  type?: string;
+  season?: number;
+  episode?: number;
+}> = ({ title, tmdbId, type, season, episode }) => {
+  const [recording, setRecording] = useState<boolean>(() => isPlayerRecording());
+  const [count, setCount] = useState<number>(() => getActiveRecordingEventCount());
+  const [copiedMsg, setCopiedMsg] = useState<string>('');
+
+  useEffect(() => {
+    const sync = () => {
+      setRecording(isPlayerRecording());
+      setCount(getActiveRecordingEventCount());
+    };
+    return subscribePlayerRecorder(sync);
+  }, []);
+
+  const handleClick = async () => {
+    if (isPlayerRecording()) {
+      const session = stopPlayerRecording();
+      try {
+        await navigator.clipboard.writeText(formatPlayerRecordingMarkdown(session));
+        setCopiedMsg('¡Copiado!');
+      } catch {
+        setCopiedMsg(`${session.events.length} ev`);
+      }
+      setTimeout(() => setCopiedMsg(''), 2500);
+    } else {
+      startPlayerRecording({ title, tmdbId, type, season, episode });
+      setCopiedMsg('');
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void handleClick()}
+      title={
+        recording
+          ? 'Detener grabación del reproductor y copiar reporte Markdown al portapapeles'
+          : 'Grabar eventos del reproductor (Solo Admin)'
+      }
+      className={`min-h-[38px] px-3 py-1.5 rounded-full text-[11px] font-extrabold border transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+        recording
+          ? 'bg-red-600 hover:bg-red-500 text-white border-red-400 animate-pulse'
+          : 'bg-zinc-900/90 hover:bg-zinc-800 text-red-400 border-red-500/40'
+      }`}
+    >
+      <span>{copiedMsg ? copiedMsg : recording ? `⏹ Parar (${count})` : '🔴 Grabar'}</span>
+    </button>
+  );
+};
 
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   media, episode, audioSettings, playbackSettings, onUpdateAudio, onClose,
@@ -1693,7 +1785,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           if (preferredAudioLang === 'latino' && !hasAnimeLatino && tmdbIdToUse) {
             try {
               const mmCtrl = new AbortController();
-              const mmTimer = setTimeout(() => mmCtrl.abort(), 8000);
+              const mmTimer = setTimeout(() => mmCtrl.abort(), 13000);
               const onAbort = () => mmCtrl.abort();
               abortController.signal.addEventListener('abort', onAbort, { once: true });
               const mmRes = await fetch('/api/mm/play', {
@@ -1947,6 +2039,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             const incoming: StreamServer[] = Array.isArray(altData?.servers) ? altData.servers : [];
             if (incoming.length === 0) return;
             altServersResolvedList = incoming;
+            recordPlayerEvent('ALT', `/api/media/alt-servers devolvió ${incoming.length} servidores`, {
+              hls: incoming.filter((s) => s.type === 'hls' || (s as any).playable === 'hls').length,
+              top: incoming.slice(0, 4).map((s) => `${s.name} [${s.type}]`),
+            });
             const hasSpanishAlt = incoming.some((s) => /latino|castellano/i.test(String(s.language || '')));
             if (hasSpanishAlt) setNoSpanishAudio(false);
 
@@ -1977,7 +2073,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const deadlineTimer = setTimeout(() => {
         deadlineExpired = true;
         mmDeadlineController.abort();
-      }, 15000);
+      }, 16500);
       const onParentAbort = () => mmDeadlineController.abort();
       abortController.signal.addEventListener('abort', onParentAbort, { once: true });
 
@@ -2913,6 +3009,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     } catch (_) { }
     const isLat = isLatinoServerMatch(srv);
     audioPrefs.setForMedia(mediaKey, srv.name, isLat ? 'latino' : 'sub', selectedSeason, selectedEpisode);
+    updatePlayerRecordingMeta({
+      title: media.title,
+      tmdbId: tmdbIdToUse || null,
+      type: media.type,
+      season: selectedSeason,
+      episode: selectedEpisode,
+    });
+    recordPlayerEvent('SRV', `Seleccionado servidor "${srv.name}"`, {
+      type: srv.type,
+      lang: srv.language,
+      auto: Boolean(opts?.auto),
+      url: String(srv.url || '').slice(0, 120),
+    });
     setIframeReloadKey((k) => k + 1);
     setSeekUnsupported(false);
     setResumeState(null);
@@ -3126,6 +3235,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const currentIdx = activeServerIndexRef.current;
     const currentSrv = servers[currentIdx];
     const currentId = (currentSrv as any)?.id ?? currentSrv?.name ?? 'desconocido';
+    recordPlayerEvent('ROTATE', `Avanzando desde "${currentSrv?.name || currentId}": ${reason}`);
 
     // Requisito 3: Si el preview falló antes de reproducir, realizar swap con el servidor resuelto
     const isPreviewServer = !hasHlsFav && (currentSrv?.name === 'VidLink Pro' || (currentSrv as any)?.id === undefined);
@@ -3653,26 +3763,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               const origOnSuccess = callbacks?.onSuccess;
               const wrappedCallbacks = origOnSuccess
                 ? {
-                    ...callbacks,
-                    onSuccess: (response: any, stats: any, ctx: any, networkDetails: any) => {
-                      try {
-                        const data = response?.data;
-                        if (data instanceof ArrayBuffer && data.byteLength > 260) {
-                          const bytes = new Uint8Array(data);
-                          if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
-                            const scanLimit = Math.min(1024, bytes.length - 189);
-                            for (let i = 0; i <= scanLimit; i++) {
-                              if (bytes[i] === 0x47 && bytes[i + 188] === 0x47) {
-                                response.data = data.slice(i);
-                                break;
-                              }
+                  ...callbacks,
+                  onSuccess: (response: any, stats: any, ctx: any, networkDetails: any) => {
+                    try {
+                      const data = response?.data;
+                      if (data instanceof ArrayBuffer && data.byteLength > 260) {
+                        const bytes = new Uint8Array(data);
+                        if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+                          const scanLimit = Math.min(1024, bytes.length - 189);
+                          for (let i = 0; i <= scanLimit; i++) {
+                            if (bytes[i] === 0x47 && bytes[i + 188] === 0x47) {
+                              response.data = data.slice(i);
+                              break;
                             }
                           }
                         }
-                      } catch (_) { }
-                      origOnSuccess(response, stats, ctx, networkDetails);
-                    },
-                  }
+                      }
+                    } catch (_) { }
+                    origOnSuccess(response, stats, ctx, networkDetails);
+                  },
+                }
                 : callbacks;
               super.load(context, config, wrappedCallbacks);
             }
@@ -3725,6 +3835,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           });
           hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
             console.log(`[VideoPlayer] HLS MANIFEST_PARSED recibido con éxito`);
+            recordPlayerEvent('HLS', `MANIFEST_PARSED "${activeServerRef.current?.name || ''}"`);
             if (manifestTimer) {
               clearTimeout(manifestTimer);
               manifestTimer = null;
@@ -3797,6 +3908,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             if (isCancelled) return;
             const respCode = Number((data as any)?.response?.code || (data as any)?.networkDetails?.status || 0);
             console.log(`[VideoPlayer] HLS event error: type=${data.type} details=${data.details} fatal=${data.fatal} code=${respCode}`);
+            if (data.fatal || respCode >= 400 || /fragParsingError|fragLoadError/i.test(String(data.details || ''))) {
+              recordPlayerEvent('HLS_ERR', `${data.type}/${data.details} fatal=${data.fatal} code=${respCode}`, {
+                srv: activeServerRef.current?.name,
+              });
+            }
 
             // B8+: Ante tokens/segmentos caducados (403/404/410) o caída pasajera de CDN (502/503/504) en MovieMaster HLS,
             // permitir hasta 3 re-mints automáticos por episodio (separados al menos 15s) reanudando en el mismo segundo.
@@ -4007,6 +4123,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         applyVolumeToElement(directEl);
         directEl.play().catch(() => {
           directEl.muted = true;
+          const restoreAudioOnce = () => {
+            const wantMuted = Boolean(audioSettingsRef.current?.isMuted);
+            const wantVol = Number(audioSettingsRef.current?.volume ?? 100);
+            if (!wantMuted && wantVol > 0) {
+              applyVolumeToElement(directEl);
+            }
+            directEl.removeEventListener('playing', restoreAudioOnce);
+            window.removeEventListener('pointerdown', restoreAudioOnce);
+            window.removeEventListener('keydown', restoreAudioOnce);
+          };
+          directEl.addEventListener('playing', restoreAudioOnce, { once: true });
+          window.addEventListener('pointerdown', restoreAudioOnce, { once: true });
+          window.addEventListener('keydown', restoreAudioOnce, { once: true });
           directEl.play().catch(() => { });
         });
       }
@@ -4267,6 +4396,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         autoCommittedKeyRef.current = commitKey;
         iframeLoadedAtRef.current = Date.now();
         setAutoCommitDoneAt(Date.now());
+        recordPlayerEvent('EMBED', `autoCommitPlay ejecutado en "${activeServer.name}"`);
         console.log(`[VideoPlayer] [P2.5 AutoCommit] Auto-commit ejecutado en "${activeServer.name}" (key=${commitKey})`);
         // P2.13: Intento único de saltar pre-roll (espera a que termine la cuenta regresiva del botón si existe, 1 solo click)
         const triggerAdSkip = async (countdownRetriesLeft: number) => {
@@ -5748,13 +5878,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           key={`${corsMode ? 'cors' : 'nocors'}:${selectedSeason}:${selectedEpisode}`}
           src={(!videoSrc || videoSrc.includes('.m3u8') || videoSrc.includes('/m3u8/') || videoSrc.includes('/api/mm/manifest/') || activeServer?.type === 'hls' || (activeServer as any)?.playable === 'hls') ? undefined : videoSrc}
           className="relative z-[1] w-full h-full object-contain bg-black"
-          crossOrigin={corsMode && !/(mp4upload\.com|sendvid\.com|zilla-networks\.com|vidcache\.net|moviemaster\.lat)/i.test(videoSrc || '') ? 'anonymous' : undefined}
+          crossOrigin={corsMode && !/(mp4upload\.com|sendvid\.com|uqload\.|latanime\.|yourupload\.|zilla-networks\.com|vidcache\.net|moviemaster\.lat|streamwish\.|hgplaycdn\.)/i.test(videoSrc || '') ? 'anonymous' : undefined}
           muted={false}
           playsInline
           preload="auto"
           onPlay={() => { setIsPlaying(true); }}
-          onPlaying={() => { setIsPlaying(true); setIsVideoBuffering(false); }}
-          onWaiting={() => { setIsVideoBuffering(true); }}
+          onPlaying={() => {
+            setIsPlaying(true);
+            setIsVideoBuffering(false);
+            const v = videoRef.current;
+            if (v) {
+              if (!audioSettingsRef.current?.isMuted && Number(audioSettingsRef.current?.volume ?? 100) > 0 && v.muted) {
+                applyVolumeToElement(v);
+              }
+              recordPlayerEvent('VIDEO', 'playing', {
+                muted: v.muted,
+                vol: Math.round((v.volume || 0) * 100),
+                t: Number((v.currentTime || 0).toFixed(1)),
+                dur: Number.isFinite(v.duration) ? Math.round(v.duration) : 0,
+                res: `${v.videoWidth || 0}x${v.videoHeight || 0}`,
+                cors: v.crossOrigin,
+              });
+            }
+          }}
+          onWaiting={() => {
+            setIsVideoBuffering(true);
+            recordPlayerEvent('VIDEO', 'waiting');
+          }}
+          onStalled={() => {
+            recordPlayerEvent('VIDEO', 'stalled');
+          }}
           onPause={() => {
             setIsPlaying(false);
             const t = videoRef.current?.currentTime || 0;
@@ -5810,6 +5963,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           onLoadedMetadata={(e) => {
             const v = e.currentTarget;
             applyVolumeToElement(v);
+            recordPlayerEvent('VIDEO', 'loadedmetadata', {
+              dur: Number.isFinite(v.duration) ? Math.round(v.duration) : 0,
+              res: `${v.videoWidth || 0}x${v.videoHeight || 0}`,
+              muted: v.muted,
+              cors: v.crossOrigin,
+            });
             const isTestDirectMeta = Boolean(
               (typeof window !== 'undefined' && (window as any).__CINECAST_TEST) ||
               (videoSrc && videoSrc.includes('/__test/'))
@@ -5832,6 +5991,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             applyVolumeToElement(e.currentTarget);
           }}
           onError={() => {
+            recordPlayerEvent('VIDEO_ERR', `HTMLVideoElement error (${activeServerRef.current?.name || ''})`);
             handleVideoError();
           }}
           onEnded={() => {
@@ -6434,8 +6594,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             )}
           </div>
 
-          {/* Lado Derecho: SOLO Ruedita de Configuración + Pantalla Completa (en Android TV ya corre a pantalla completa) */}
+          {/* Lado Derecho: Grabador Admin (solo admins) + Ruedita de Configuración + Pantalla Completa */}
           <div className="flex items-center gap-2 shrink-0">
+            {(isAdminUser() || isAdminLogEnabled()) && (
+              <AdminPlayerRecPill
+                title={media.title}
+                tmdbId={tmdbIdToUse || null}
+                type={media.type}
+                season={selectedSeason}
+                episode={selectedEpisode}
+              />
+            )}
             <button
               type="button"
               data-testid="player-settings-btn"
