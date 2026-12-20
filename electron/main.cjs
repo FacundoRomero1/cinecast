@@ -1,6 +1,7 @@
 const { app, BrowserWindow, session, ipcMain, shell, webContents, protocol, safeStorage, components, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const { createApp, attachWebSocket, getLocalIpAddress } = require('./core.cjs');
 const { createLoadDiagnosticsManager } = require('./loadDiagnostics.cjs');
 
@@ -221,7 +222,7 @@ const GAMBLING_BASES = [
 const GAMBLING_TLDS = ['com', 'net', 'org', 'tv', 'co', 'info', 'bet', 'xyz', 'mx', 'pe', 'ar', 'cl', 'es', 'io', 'site', 'online', 'club', 'live'];
 const GAMBLING_HOSTS = GAMBLING_BASES.flatMap((b) => GAMBLING_TLDS.map((t) => `${b}.${t}`));
 const GAMBLING_HOST_RE = /orobet|1xbet|bet365|betano|betway|bwin|codere|1win|mostbet|melbet|22bet|betwinner|linebet|parimatch|pin-?up|betsson|rivalo|megapari|casino/i;
-const HIJACK_SHOP_HOST_RE = /(?:^|\.)(?:aliexpress|temu|shein|shopee|mercadolibre|mercadolivre|alibaba|dhgate|yahoo|msn|taboola|outbrain|mgid|opera|operagx|avast|mcafee|norton|totalav|nordvpn|expressvpn|surfshark)\.[a-z]{2,}|chromewebstore\.google\.com|play\.google\.com|apps\.apple\.com/i;
+const HIJACK_SHOP_HOST_RE = /(?:^|\.)(?:aliexpress|temu|shein|shopee|mercadolibre|mercadolivre|alibaba|dhgate|yahoo|msn|taboola|outbrain|mgid|opera|operagx|avast|mcafee|norton|totalav|nordvpn|expressvpn|surfshark|whitebit|binance|bybit|okx|kucoin|bitget|mexc|bingx|my3cloud)\.[a-z]{2,}|chromewebstore\.google\.com|play\.google\.com|apps\.apple\.com/i;
 
 function isGamblingUrl(rawUrl) {
   try {
@@ -241,6 +242,10 @@ function blockGamblingNav(event, maybeUrl) {
 
 // Redes de anuncios agresivas y popups a bloquear
 const AD_HOSTS = [
+  'my3cloud.com',
+  'whitebit.com',
+  'bybit.com',
+  'bingx.com',
   'acscdn.com',
   'llvpn.com',
   'waust.at',
@@ -484,7 +489,7 @@ const GAMBLING_SHIELD = `(function(){
     window.noAdBlock = true;
   } catch(_){}
 
-  var RE = new RegExp('orobet|1xbet|bet365|betano|betway|bwin|codere|caliente[.]mx|1win|mostbet|melbet|22bet|betwinner|linebet|parimatch|pin-?up|stake[.]com|betsson|rivalo|megapari|bc[.]game|casino|apuestas|chromewebstore[.]google[.]com|chrome[.]google[.]com/webstore|live sex|bestporn|chaturbate|stripchat', 'i');
+  var RE = new RegExp('orobet|1xbet|bet365|betano|betway|bwin|codere|caliente[.]mx|1win|mostbet|melbet|22bet|betwinner|linebet|parimatch|pin-?up|stake[.]com|betsson|rivalo|megapari|bc[.]game|casino|apuestas|chromewebstore[.]google[.]com|chrome[.]google[.]com/webstore|live sex|bestporn|chaturbate|stripchat|whitebit|my3cloud', 'i');
   try {
     if (!/challenges\\.cloudflare|turnstile|recaptcha|hcaptcha|altcha/i.test(location.href)) {
       window.confirm = function(){ return false; };
@@ -493,7 +498,7 @@ const GAMBLING_SHIELD = `(function(){
   } catch(_){}
   var REAL_CAPTCHA_HOST_RE = /challenges\\.cloudflare\\.com|turnstile|recaptcha|hcaptcha|altcha/i;
   var IS_REAL_CAPTCHA_HOST = REAL_CAPTCHA_HOST_RE.test(location.href);
-  var FAKE_VERIF_RE = /confirm you'?re not a robot[\\s\\S]{0,180}(?:enter the verification code|resend code\\s*\\d+:\\d+)/i;
+  var FAKE_VERIF_RE = /(?:confirm you'?re not a robot[\\s\\S]{0,180}(?:enter the verification code|resend code\\s*\\d+:\\d+)|comprobando la seguridad de la conexi[oó]n[\\s\\S]{0,220}no soy un robot)/i;
   var SCARE_RE = /ad\\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension|un paso m[aá]s|vaya a captcha|no soy un robot|confirme que no es un robot|disable adblock|desactiva tu adblock|mayor de 18|eres mayor de 18|confirma que eres|clic en "?permitir"?|pulsa permitir|click allow|allow notifications|permitir notificaciones|notificaciones push|confirm you are 18|tu dispositivo est[aá] infectado|confirm you'?re not a robot|enter the verification code|resend code\\s*\\d+:\\d+/i;
 
   function hasRealCaptchaWidget(el){
@@ -623,10 +628,28 @@ const GAMBLING_SHIELD = `(function(){
     } catch(_){}
   }
 
+  function tryAutoPlayMM(){
+    try {
+      var hh = location.hostname || '';
+      if (hh.indexOf('moviemaster.lat') === -1 || window.__cineMmClicked || window.__cineUserPaused) return;
+      var v0 = document.querySelector('video');
+      if (v0 && (v0.readyState >= 2 || v0.currentTime > 0.2)) return;
+      var btn = document.getElementById('go') || Array.from(document.querySelectorAll('button,a,[role=button]')).find(function(b){
+        var t = ((b.innerText || b.getAttribute('aria-label') || '') + '').trim().toLowerCase();
+        return /reproducir/.test(t) && !b.disabled && b.offsetParent !== null;
+      });
+      if (btn) {
+        window.__cineMmClicked = true;
+        try { btn.click(); } catch(_){}
+      }
+    } catch(_){}
+  }
+
   function sweep(){
     try {
       var h = location.hostname || '';
       if (!h || h === 'localhost' || h === '127.0.0.1') return;
+      tryAutoPlayMM();
       var vw = window.innerWidth, vh = window.innerHeight;
       var vids = Array.from(document.querySelectorAll('video'));
       vids.forEach(bindEndMonitor);
@@ -3371,6 +3394,31 @@ app.whenReady().then(async () => {
     });
   } catch (err) {
     console.warn('[DoH] configureHostResolver falló:', err);
+  }
+
+  // 2.5. Al actualizar la app, limpiar caché y cookies de servidores externos (conserva sesión y perfiles)
+  try {
+    const userDataDir = app.getPath('userData');
+    const stampFile = path.join(userDataDir, 'last-app-version.txt');
+    const curVer = app.getVersion();
+    const prevVer = fs.existsSync(stampFile) ? fs.readFileSync(stampFile, 'utf8').trim() : '';
+    if (prevVer !== curVer) {
+      const videoSes = session.fromPartition('persist:videosession', { cache: true });
+      await videoSes.clearCache().catch(() => {});
+      await videoSes.clearStorageData({ storages: ['cookies', 'cachestorage', 'serviceworkers'] }).catch(() => {});
+      for (const dir of [userDataDir, os.tmpdir()]) {
+        for (const fname of ['mm-ui-cache.json', 'mm-neg-cache.json']) {
+          const fpath = path.join(dir, fname);
+          if (fs.existsSync(fpath)) {
+            try { fs.unlinkSync(fpath); } catch (_) {}
+          }
+        }
+      }
+      fs.writeFileSync(stampFile, curVer, 'utf8');
+      console.log(`[UpdateCleanup] Caché y cookies de servidores limpiados por actualización a v${curVer}`);
+    }
+  } catch (err) {
+    console.warn('[UpdateCleanup] Error limpiando caché tras actualización:', err?.message || err);
   }
 
   // 3. Crear ventana principal

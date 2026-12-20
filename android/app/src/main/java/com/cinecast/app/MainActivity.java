@@ -1,5 +1,6 @@
 package com.cinecast.app;
 
+import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.os.Build;
@@ -10,6 +11,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
@@ -36,6 +38,7 @@ public class MainActivity extends BridgeActivity {
     private boolean isLandscapeLocked = false;
     private boolean webViewConfigured = false;
     private boolean preLoadConfigured = false;
+    private boolean pendingUpdateCacheClear = false;
     private static final List<String> AD_HOST_KEYWORDS = Arrays.asList(
             "quickcore.fun", "sapphirebet", "doubleclick.net", "googlesyndication",
             "imasdk.googleapis.com", "adservice.google", "googletagmanager.com", "google-analytics.com",
@@ -74,7 +77,9 @@ public class MainActivity extends BridgeActivity {
             "rollerads", "pushtimizer", "notifpush", "alwingulla",
             "onclkds", "shink.in", "ouo.io", "linkvertise", "exoclick",
             "aliexpress.", "temu.com", "shopee.", "mercadolibre.", "mercadolivre.",
-            "alibaba.com", "dhgate.com");
+            "alibaba.com", "dhgate.com",
+            "my3cloud.com", "whitebit.com", "binance.com", "bybit.com",
+            "bingx.com", "bitget.com", "kucoin.com", "okx.com");
 
     private static final String EMBED_AD_SHIELD_JS = "(function(){" +
             "try{" +
@@ -91,7 +96,7 @@ public class MainActivity extends BridgeActivity {
             +
             "var REAL_CAPTCHA_HOST_RE=/challenges\\.cloudflare\\.com|turnstile|recaptcha|hcaptcha|altcha/i;" +
             "var IS_REAL_CAPTCHA_HOST=REAL_CAPTCHA_HOST_RE.test(location.href);" +
-            "var FAKE_VERIF_RE=/confirm you'?re not a robot[\\s\\S]{0,180}(?:enter the verification code|resend code\\s*\\d+:\\d+)/i;" +
+            "var FAKE_VERIF_RE=/(?:confirm you'?re not a robot[\\s\\S]{0,180}(?:enter the verification code|resend code\\s*\\d+:\\d+)|comprobando la seguridad de la conexi[oó]n[\\s\\S]{0,220}no soy un robot)/i;" +
             "var RE=/un paso m[aá]s|vaya a captcha|no soy un robot|ad\\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disable adblock|desactiva tu adblock|mayor de 18|eres mayor de 18|confirma que eres|clic en \"?permitir\"?|pulsa permitir|click allow|allow notifications|permitir notificaciones|notificaciones push|confirm you are 18|tu dispositivo est[aá] infectado|live sex|bestporn|orobet|1xbet|betano|bet365|casino|apuestas|confirm you'?re not a robot|enter the verification code|resend code\\s*\\d+:\\d+/i;" +
             "function hasRealCaptchaWidget(el){try{if(!el||!el.querySelector)return false;return Boolean(el.querySelector('iframe[src*=\"turnstile\"],iframe[src*=\"challenges.cloudflare\"],iframe[src*=\"recaptcha\"],iframe[src*=\"hcaptcha\"],iframe[src*=\"altcha\"],.altcha-widget,.cf-turnstile,.g-recaptcha,.h-captcha'));}catch(_){return false;}}" +
             "window.addEventListener('message',function(ev){try{if(!ev||!ev.data||ev.data.type!=='cinecast-quarantine-scare-frame')return;var frames=document.querySelectorAll('iframe');for(var fi=0;fi<frames.length;fi++){var fr=frames[fi];var fsrc=String(fr.getAttribute('src')||'');if(REAL_CAPTCHA_HOST_RE.test(fsrc))continue;if(fr.contentWindow===ev.source){quarantine(fr);break;}}}catch(_){}});"
@@ -232,6 +237,13 @@ public class MainActivity extends BridgeActivity {
         if (wv == null)
             return;
         preLoadConfigured = true;
+        if (pendingUpdateCacheClear) {
+            try {
+                wv.clearCache(true);
+            } catch (Exception ignored) {
+            }
+            pendingUpdateCacheClear = false;
+        }
         WebSettings settings = wv.getSettings();
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
@@ -267,6 +279,19 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Limpiar caché y cookies de servidores externos al detectar una actualización de versión (conserva sesión/perfiles/historial)
+        try {
+            SharedPreferences prefs = getSharedPreferences("cinecast_update_prefs", MODE_PRIVATE);
+            if (prefs.getInt("last_version_code", -1) != BuildConfig.VERSION_CODE) {
+                CookieManager cm = CookieManager.getInstance();
+                cm.removeAllCookies(null);
+                cm.flush();
+                CineCastPlayerPlugin.clearCaches();
+                pendingUpdateCacheClear = true;
+                prefs.edit().putInt("last_version_code", BuildConfig.VERSION_CODE).apply();
+            }
+        } catch (Exception ignored) {
+        }
         // Registrar plugin nativo ANTES de super.onCreate() para que esté disponible
         // desde la primera carga del WebView
         registerPlugin(CineCastPlayerPlugin.class);
@@ -402,6 +427,9 @@ public class MainActivity extends BridgeActivity {
                                     }
                                 }
                                 conn.setRequestProperty("Accept", "*/*");
+                                if (isMovieMasterStream) {
+                                    conn.setRequestProperty("Accept-Language", "es-419,es;q=0.9");
+                                }
                                 String range = reqHeaders != null ? reqHeaders.get("Range") : null;
                                 if (range != null && !range.isEmpty()) {
                                     conn.setRequestProperty("Range", range);

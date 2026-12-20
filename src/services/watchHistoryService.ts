@@ -37,6 +37,23 @@ const MAX_HISTORY_ITEMS = 12;
 const MAX_CONTINUE_WATCHING = 6;
 const CLOUD_HISTORY_THROTTLE_MS = 60_000;
 
+function isSeriesHistoryItem(
+  type?: string,
+  category?: string,
+  seasonNumber?: number,
+  episodeNumber?: number
+): boolean {
+  if (type === 'movie' || category === 'movie' || type === 'live_tv' || category === 'live_tv') {
+    return false;
+  }
+  return (
+    type === 'series' ||
+    category === 'series' ||
+    category === 'anime' ||
+    Boolean(seasonNumber || episodeNumber)
+  );
+}
+
 /**
  * Compacta MediaItem antes de persistir en historial (localStorage / LAN / Postgres).
  * Elimina episodes (hasta 800 objetos), servers y cast para reducir el payload en >99% (~0.6 KB vs ~300 KB).
@@ -90,11 +107,7 @@ class WatchHistoryService {
       .replace(/[\u0300-\u036f]/g, '')
       .trim()
       .toLowerCase();
-    const isSeries =
-      item.type === 'series' ||
-      item.category === 'series' ||
-      item.category === 'anime' ||
-      Boolean(item.seasonNumber);
+    const isSeries = isSeriesHistoryItem(item.type, item.category, item.seasonNumber, item.episodeNumber);
     const kind = isSeries ? 'tv' : 'movie';
     if (tmdb) return `${kind}_tmdb_${tmdb}`;
     if (normTitle) return `${kind}_title_${normTitle}`;
@@ -118,7 +131,18 @@ class WatchHistoryService {
         const k = this.getDedupeKey(it);
         if (seen.has(k)) continue;
         seen.add(k);
-        deduped.push(it);
+        const isSeries = isSeriesHistoryItem(it.type, it.category, it.seasonNumber, it.episodeNumber);
+        deduped.push(
+          isSeries
+            ? it
+            : {
+                ...it,
+                seasonNumber: undefined,
+                episodeNumber: undefined,
+                episodeTitle: undefined,
+                episodeItem: null,
+              }
+        );
       }
       return deduped;
     } catch (e) {
@@ -138,11 +162,7 @@ class WatchHistoryService {
       .filter((item) => {
         if (item.category === 'live_tv' || item.type === 'live_tv') return false;
         if (item.currentTime < 1) return false;
-        const isSeries =
-          item.type === 'series' ||
-          item.category === 'series' ||
-          item.category === 'anime' ||
-          Boolean(item.seasonNumber || item.episodeNumber);
+        const isSeries = isSeriesHistoryItem(item.type, item.category, item.seasonNumber, item.episodeNumber);
         // Solo ocultar películas terminadas (>= 95%); en series/anime mantener para seguir maratoneando
         if (!isSeries && item.duration > 0 && (item.currentTime / item.duration) >= 0.95) return false;
         return true;
@@ -167,11 +187,7 @@ class WatchHistoryService {
 
     const sNum = seasonNumber ?? episodeItem?.seasonNumber;
     const eNum = episodeNumber ?? episodeItem?.episodeNumber;
-    const isSeries =
-      mediaItem.type === 'series' ||
-      mediaItem.category === 'series' ||
-      mediaItem.category === 'anime' ||
-      Boolean(sNum || eNum);
+    const isSeries = isSeriesHistoryItem(mediaItem.type, mediaItem.category, sNum, eNum);
 
     // Identificador canónico único por serie (sin _sX_eY para que no se creen entradas duplicadas)
     const canonicalMediaId = mediaItem.id.replace(/_s\d+_e\d+$/, '');
@@ -227,7 +243,7 @@ class WatchHistoryService {
         episodeNumber: eNum,
         durationSeconds: safeDuration,
       }
-      : (episodeItem || null);
+      : null;
 
     const newItem: WatchProgressItem = {
       id: progressId,

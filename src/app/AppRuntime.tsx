@@ -171,6 +171,33 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return () => clearInterval(timer);
   }, []);
 
+  // Limpiar cachés/penalizaciones de servidores al instalar una actualización (conserva sesión, perfiles e historial)
+  useEffect(() => {
+    try {
+      const CURRENT_CLIENT_VER = '1.2.25';
+      const lastVer = localStorage.getItem('cinecast_last_app_version');
+      if (lastVer !== CURRENT_CLIENT_VER) {
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (
+            k &&
+            (k.startsWith('cinecast_srv_penalty_') ||
+              k.startsWith('cinecast_resolver_') ||
+              k.startsWith('cinecast_mm_'))
+          ) {
+            keysToRemove.push(k);
+          }
+        }
+        keysToRemove.forEach((k) => localStorage.removeItem(k));
+        try {
+          sessionStorage.clear();
+        } catch (_) { }
+        localStorage.setItem('cinecast_last_app_version', CURRENT_CLIENT_VER);
+      }
+    } catch (_) { }
+  }, []);
+
   // COPIA de App.tsx L48-64; borrar al eliminar la UI clásica
   // Device & Network State
   const [deviceRole, setDeviceRole] = useState<DeviceType>(deviceSync.getDeviceType());
@@ -847,6 +874,12 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return;
       }
       setRemotePlaybackState(state);
+      const isMobileLocalTarget =
+        typeof localStorage !== 'undefined' &&
+        localStorage.getItem('cinecast_mobile_play_target') === 'local';
+      if (isPlayingLocallyRef.current || isMobileLocalTarget) {
+        return;
+      }
       if (state.mediaItem) {
         setActiveMedia(state.mediaItem);
       } else if (state.mediaId === null) {
@@ -2672,8 +2705,10 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       isRecapActive: false,
       nextEpisodeCountdown: null,
     };
-    deviceSync.broadcastPlaybackState(fullState);
-    setRemotePlaybackState(fullState);
+    if (deviceRole === 'screen') {
+      deviceSync.broadcastPlaybackState(fullState);
+      setRemotePlaybackState(fullState);
+    }
   };
 
   // Broadcast state to mobile remotes when player state changes

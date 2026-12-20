@@ -131,11 +131,26 @@ public class CineCastPlayerPlugin extends Plugin {
     private static final String MM_ORIGIN = "https://api.moviemaster.lat";
     private static final String MM_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    private static final String MM_ACCEPT_LANG = "es-419,es;q=0.9";
     private static final long MM_UI_TTL_MS = 30L * 60L * 1000L;
     private static final ExecutorService MM_EXECUTOR = Executors.newFixedThreadPool(2);
     private static final ExecutorService MM_PROBE_EXECUTOR = Executors.newFixedThreadPool(6);
     private static final ConcurrentHashMap<String, MmUiCacheEntry> MM_UI_CACHE = new ConcurrentHashMap<>();
     private static final Pattern MM_PM_UI_PATTERN = Pattern.compile("PM_UI\\s*=\\s*[\"']([^\"']{16,})[\"']");
+    private static final Pattern MM_RES_PATTERN = Pattern.compile("RESOLUTION=\\d+x(\\d+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MM_BW_PATTERN = Pattern.compile("BANDWIDTH=(\\d+)", Pattern.CASE_INSENSITIVE);
+
+    public static void clearCaches() {
+        MM_UI_CACHE.clear();
+    }
+
+    private static int getMmSiteRank(String site) {
+        String s = site == null ? "" : site.trim();
+        if ("8".equals(s)) return 0; // MPEG-TS puro en api-encrypted.moviemaster.lat/p/ (sin 404/PNGs)
+        if ("1".equals(s) || "6".equals(s) || "9".equals(s)) return 1;
+        if ("2".equals(s)) return 3; // tiktokcdn.com (.image disfrazado, suele tener segmentos purgados 404/70B)
+        return 2;
+    }
 
     private static final class MmUiCacheEntry {
         final String ui;
@@ -172,7 +187,7 @@ public class CineCastPlayerPlugin extends Plugin {
         conn.setInstanceFollowRedirects(true);
         conn.setRequestProperty("User-Agent", MM_UA);
         conn.setRequestProperty("Accept", accept);
-        conn.setRequestProperty("Accept-Language", "es-419,es;q=0.9,en;q=0.8");
+        conn.setRequestProperty("Accept-Language", MM_ACCEPT_LANG);
         if (referer != null && !referer.isEmpty()) {
             conn.setRequestProperty("Referer", referer);
         }
@@ -255,6 +270,7 @@ public class CineCastPlayerPlugin extends Plugin {
             conn.setRequestProperty("User-Agent", MM_UA);
             conn.setRequestProperty("Referer", MM_ORIGIN + "/");
             conn.setRequestProperty("Origin", MM_ORIGIN);
+            conn.setRequestProperty("Accept-Language", MM_ACCEPT_LANG);
             conn.setRequestProperty("Accept", "application/vnd.apple.mpegurl, application/x-mpegURL, */*");
             if (conn.getResponseCode() != 200) return null;
             try (InputStream is = conn.getInputStream();
@@ -292,6 +308,77 @@ public class CineCastPlayerPlugin extends Plugin {
         return "";
     }
 
+    private static String findBestHdVariantUri(String baseUrl, String m3uText) {
+        if (m3uText == null || m3uText.isEmpty()) return "";
+        String[] lines = m3uText.split("\\r?\\n");
+        String bestHdUrl = "";
+        int bestHdHeight = -1;
+        long bestHdBw = -1;
+        String fallbackUrl = "";
+        int fallbackHeight = Integer.MAX_VALUE;
+        long fallbackBw = Long.MAX_VALUE;
+
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i] == null ? "" : lines[i].trim();
+            if (!line.startsWith("#EXT-X-STREAM-INF:")) continue;
+            int height = 0;
+            long bw = 0;
+            Matcher mr = MM_RES_PATTERN.matcher(line);
+            if (mr.find()) {
+                try { height = Integer.parseInt(mr.group(1)); } catch (Exception ignored) {}
+            }
+            Matcher mb = MM_BW_PATTERN.matcher(line);
+            if (mb.find()) {
+                try { bw = Long.parseLong(mb.group(1)); } catch (Exception ignored) {}
+            }
+            String uri = "";
+            for (int j = i + 1; j < lines.length; j++) {
+                String next = lines[j] == null ? "" : lines[j].trim();
+                if (next.isEmpty() || next.startsWith("#")) continue;
+                try {
+                    uri = new URI(baseUrl).resolve(next).toString();
+                } catch (Exception ignored) {
+                    uri = next;
+                }
+                i = j;
+                break;
+            }
+            if (uri.isEmpty()) continue;
+            if (height <= 1080) {
+                if (height > bestHdHeight || (height == bestHdHeight && bw > bestHdBw)) {
+                    bestHdHeight = height;
+                    bestHdBw = bw;
+                    bestHdUrl = uri;
+                }
+            } else {
+                if (height < fallbackHeight || (height == fallbackHeight && bw < fallbackBw)) {
+                    fallbackHeight = height;
+                    fallbackBw = bw;
+                    fallbackUrl = uri;
+                }
+            }
+        }
+        if (!bestHdUrl.isEmpty()) return bestHdUrl;
+        if (!fallbackUrl.isEmpty()) return fallbackUrl;
+        return findFirstUriLine(baseUrl, m3uText);
+    }
+
+    private static List<String> extractAllUriLines(String baseUrl, String m3uText) {
+        List<String> out = new ArrayList<>();
+        if (m3uText == null || m3uText.isEmpty()) return out;
+        String[] lines = m3uText.split("\\r?\\n");
+        for (String raw : lines) {
+            String line = raw == null ? "" : raw.trim();
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            try {
+                out.add(new URI(baseUrl).resolve(line).toString());
+            } catch (Exception ignored) {
+                out.add(line);
+            }
+        }
+        return out;
+    }
+
     private static boolean probeMmSegmentBytes(String segmentUrl) {
         if (segmentUrl == null || segmentUrl.isEmpty()) return false;
         HttpURLConnection conn = null;
@@ -302,6 +389,7 @@ public class CineCastPlayerPlugin extends Plugin {
             conn.setReadTimeout(4500);
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("User-Agent", MM_UA);
+            conn.setRequestProperty("Accept-Language", MM_ACCEPT_LANG);
             // Omitir Referer/Origin en segmentos /p/ de MovieMaster para evitar el video señuelo de ReyPelis (517 KB)
             if (!segmentUrl.toLowerCase(Locale.ROOT).contains("/p/")) {
                 conn.setRequestProperty("Referer", MM_ORIGIN + "/");
@@ -356,21 +444,50 @@ public class CineCastPlayerPlugin extends Plugin {
     private static boolean probeMmPlaylist(String playlistUrl) {
         if (playlistUrl == null || playlistUrl.isEmpty()) return false;
         String currentUrl = playlistUrl;
-        String segmentUrl = "";
+        List<String> segs = null;
         for (int hop = 0; hop < 3; hop++) {
             String text = fetchMmPlaylistText(currentUrl);
             if (text == null) return false;
-            String nextUri = findFirstUriLine(currentUrl, text);
-            if (nextUri.isEmpty()) return false;
-            boolean isMaster = text.contains("#EXT-X-STREAM-INF") || nextUri.toLowerCase(Locale.ROOT).contains(".m3u8");
+            boolean isMaster = text.contains("#EXT-X-STREAM-INF");
             if (isMaster && hop < 2) {
-                currentUrl = nextUri;
+                String nextVariant = findBestHdVariantUri(currentUrl, text);
+                if (nextVariant.isEmpty()) return false;
+                currentUrl = nextVariant;
                 continue;
             }
-            segmentUrl = nextUri;
+            List<String> allUris = extractAllUriLines(currentUrl, text);
+            if (allUris.isEmpty()) return false;
+            if (hop < 2 && allUris.get(0).toLowerCase(Locale.ROOT).contains(".m3u8")) {
+                currentUrl = allUris.get(0);
+                continue;
+            }
+            segs = allUris;
             break;
         }
-        return probeMmSegmentBytes(segmentUrl);
+        if (segs == null || segs.isEmpty()) return false;
+        List<String> probes = new ArrayList<>();
+        if (segs.size() >= 4) {
+            String midUrl = segs.get(segs.size() / 2);
+            boolean isTiktokCdn = segs.get(0).toLowerCase(Locale.ROOT).contains("tiktokcdn.com");
+            String[] candidates = isTiktokCdn
+                ? new String[]{segs.get(0), segs.get(1), segs.get(2), midUrl}
+                : new String[]{segs.get(0), segs.get(2), midUrl};
+            for (String c : candidates) {
+                if (c != null && !c.isEmpty() && !probes.contains(c)) {
+                    probes.add(c);
+                }
+            }
+        } else if (segs.size() >= 2) {
+            probes.add(segs.get(0));
+            String last = segs.get(segs.size() - 1);
+            if (!last.equals(segs.get(0))) probes.add(last);
+        } else {
+            probes.add(segs.get(0));
+        }
+        for (String pUrl : probes) {
+            if (!probeMmSegmentBytes(pUrl)) return false;
+        }
+        return true;
     }
 
     private static void probeServersParallel(List<JSObject> candidates, List<JSObject> verifiedOut, List<JSObject> deadOut) {
@@ -489,15 +606,20 @@ public class CineCastPlayerPlugin extends Plugin {
                         others.add(srv);
                     }
                 }
+                latList.sort((a, b) -> Integer.compare(getMmSiteRank(a.optString("site", "")), getMmSiteRank(b.optString("site", ""))));
+                casList.sort((a, b) -> Integer.compare(getMmSiteRank(a.optString("site", "")), getMmSiteRank(b.optString("site", ""))));
+
                 List<JSObject> verifiedLat = new ArrayList<>();
                 List<JSObject> deadLat = new ArrayList<>();
                 probeServersParallel(latList, verifiedLat, deadLat);
+                verifiedLat.sort((a, b) -> Integer.compare(getMmSiteRank(a.optString("site", "")), getMmSiteRank(b.optString("site", ""))));
 
                 List<JSObject> casOut = casList;
                 if (verifiedLat.isEmpty() && !casList.isEmpty()) {
                     List<JSObject> verifiedCas = new ArrayList<>();
                     List<JSObject> deadCas = new ArrayList<>();
                     probeServersParallel(casList, verifiedCas, deadCas);
+                    verifiedCas.sort((a, b) -> Integer.compare(getMmSiteRank(a.optString("site", "")), getMmSiteRank(b.optString("site", ""))));
                     casOut = verifiedCas;
                 }
 
@@ -506,7 +628,10 @@ public class CineCastPlayerPlugin extends Plugin {
                 for (JSObject srv : casOut) outServers.put(srv);
                 for (JSObject srv : others) outServers.put(srv);
                 if (outServers.length() == 0) {
-                    for (JSObject srv : deadLat) outServers.put(srv);
+                    ret.put("ok", false);
+                    ret.put("error", "all_servers_dead");
+                    call.resolve(ret);
+                    return;
                 }
                 ret.put("ok", true);
                 ret.put("servers", outServers);

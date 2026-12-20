@@ -533,6 +533,7 @@ async function requestMmPlay(
     recordPlayerEvent('MM', `requestMmPlay native OK (${Date.now() - t0}ms)`, {
       srv: nativeData.serverName,
       lang: nativeData.lang,
+      soloSub: Boolean(nativeData.__soloSubtitulado),
     });
     return nativeData;
   }
@@ -2090,7 +2091,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
             if (mmMintFailed && !mmMintedPlayableUrl) {
               const preferredAlt =
+                incoming.find((s) => s.type === 'hls' && /latino/i.test(String(s.language || ''))) ||
                 incoming.find((s) => /latino/i.test(String(s.language || ''))) ||
+                incoming.find((s) => s.type === 'hls' && /castellano/i.test(String(s.language || ''))) ||
                 incoming.find((s) => /castellano/i.test(String(s.language || ''))) ||
                 incoming[0];
               if (preferredAlt?.url) {
@@ -2110,7 +2113,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const deadlineTimer = setTimeout(() => {
         deadlineExpired = true;
         mmDeadlineController.abort();
-      }, 16500);
+      }, 20000);
       const onParentAbort = () => mmDeadlineController.abort();
       abortController.signal.addEventListener('abort', onParentAbort, { once: true });
 
@@ -2135,6 +2138,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               clearTimeout(deadlineTimer);
               abortController.signal.removeEventListener('abort', onParentAbort);
               if (!isMounted || serversEpochRef.current !== epoch) return;
+              mmMintFailed = true;
+              const preferredSpanishAlt =
+                altServersResolvedList.find((s) => s.type === 'hls' && /latino/i.test(String(s.language || ''))) ||
+                altServersResolvedList.find((s) => /latino/i.test(String(s.language || ''))) ||
+                altServersResolvedList.find((s) => s.type === 'hls' && /castellano/i.test(String(s.language || ''))) ||
+                altServersResolvedList.find((s) => /castellano/i.test(String(s.language || '')));
+              if (preferredSpanishAlt?.url) {
+                console.log(`[MM] solo_subtitulado en MM, usando alt-server en español "${preferredSpanishAlt.name}"`);
+                setNoSpanishAudio(false);
+                setSelectedServerName(preferredSpanishAlt.name);
+                setIsResolving(false);
+                setIsPlaying(true);
+                setForceShowServerSelector(false);
+                return;
+              }
               console.log(`[MM] solo_subtitulado tmdb=${tmdbIdToUse} s${selectedSeason}e${selectedEpisode}: mostrando overlay sin penalizar`);
               setNoSpanishAudio(true);
               setIsResolving(false);
