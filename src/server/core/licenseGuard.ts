@@ -46,6 +46,10 @@ const PROTECTED_PREFIXES = [
 ];
 
 export function isProtectedPath(path: string): boolean {
+  // Endpoints que el reproductor HTML5/HLS.js carga directo sin headers custom de licencia
+  if (path === '/api/media/hls-proxy' || path.startsWith('/api/mm/seg')) {
+    return false;
+  }
   return PROTECTED_PREFIXES.some((p) => path.startsWith(p));
 }
 

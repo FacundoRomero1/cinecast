@@ -90,7 +90,8 @@ function extractCandidateLinks(text: string, baseOrigin: string): Array<{ key: s
   }
 
   const ordered: Array<{ key: string; url: string }> = [];
-  for (const preferred of ['hls4', 'hls2', 'hls3']) {
+  // Priorizar hls2/hls3 (MPEG-TS real en CDNs estables como premilkyway.com) antes de hls4 (suele ser tiktokcdn muerto/70B/404)
+  for (const preferred of ['hls2', 'hls3', 'hls4']) {
     const u = byKey.get(preferred);
     if (u) ordered.push({ key: preferred, url: u });
   }
@@ -114,6 +115,47 @@ function extractCandidateLinks(text: string, baseOrigin: string): Array<{ key: s
   }
 
   return ordered;
+}
+
+function hasValidMpegTsSync(buf: Uint8Array): boolean {
+  if (buf.length < 189) return false;
+  const limit = Math.min(2048, buf.length - 189);
+  for (let i = 0; i <= limit; i++) {
+    if (buf[i] === 0x47 && buf[i + 188] === 0x47) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function probeHlsSegment(
+  segUrl: string,
+  referer: string,
+  origin: string
+): Promise<boolean> {
+  try {
+    const r = await fetch(segUrl, {
+      method: 'GET',
+      headers: {
+        'User-Agent': UA,
+        Referer: referer,
+        Origin: origin,
+        Range: 'bytes=0-16383',
+        Accept: '*/*',
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(3500),
+    });
+    if (r.status !== 200 && r.status !== 206) {
+      try { await r.body?.cancel(); } catch {}
+      return false;
+    }
+    const buf = new Uint8Array(await r.arrayBuffer());
+    if (buf.byteLength < 8192) return false;
+    return hasValidMpegTsSync(buf);
+  } catch {
+    return false;
+  }
 }
 
 async function fetchEmbedHtml(url: string, referer: string, timeoutMs = 5000): Promise<{ finalUrl: string; html: string } | null> {
@@ -207,11 +249,76 @@ export async function extractDirectStreamWishHls(
         continue;
       }
       const txt = await r.text();
-      if (txt.trimStart().startsWith('#EXTM3U')) {
-        const result = { m3u8Url: r.url || cand.url, referer };
-        setBounded(embedUrl, result);
-        return result;
+      if (!txt.trimStart().startsWith('#EXTM3U')) continue;
+      const masterFinalUrl = r.url || cand.url;
+
+      // Resolver variante si es master playlist (#EXT-X-STREAM-INF) y validar 2 segmentos reales (seg[2] y mitad)
+      let mediaText = txt;
+      let mediaFinalUrl = masterFinalUrl;
+      if (txt.includes('#EXT-X-STREAM-INF')) {
+        const firstVariantLine = txt
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find((l) => l && !l.startsWith('#'));
+        if (!firstVariantLine) continue;
+        let variantUrl = firstVariantLine;
+        try {
+          variantUrl = new URL(firstVariantLine, masterFinalUrl).toString();
+        } catch {
+          continue;
+        }
+        const vr = await fetch(variantUrl, {
+          method: 'GET',
+          headers: {
+            'User-Agent': UA,
+            Referer: referer,
+            Origin: embedOrigin,
+            Accept: '*/*',
+          },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(3500),
+        });
+        if (!vr.ok) {
+          try { await vr.body?.cancel(); } catch {}
+          continue;
+        }
+        const vt = await vr.text();
+        if (!vt.trimStart().startsWith('#EXTM3U')) continue;
+        mediaText = vt;
+        mediaFinalUrl = vr.url || variantUrl;
       }
+
+      const rawSegs = mediaText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('#'));
+      if (rawSegs.length === 0) continue;
+
+      const toAbs = (s: string) => {
+        try {
+          return new URL(s, mediaFinalUrl).toString();
+        } catch {
+          return '';
+        }
+      };
+
+      const probeUrls: string[] = [];
+      const firstPick = toAbs(rawSegs.length >= 4 ? rawSegs[2] : rawSegs[rawSegs.length - 1]);
+      if (firstPick) probeUrls.push(firstPick);
+      if (rawSegs.length >= 4) {
+        const midPick = toAbs(rawSegs[Math.floor(rawSegs.length / 2)]);
+        if (midPick && midPick !== firstPick) probeUrls.push(midPick);
+      }
+      if (probeUrls.length === 0) continue;
+
+      const checks = await Promise.all(
+        probeUrls.map((su) => probeHlsSegment(su, referer, embedOrigin))
+      );
+      if (!checks.every(Boolean)) continue;
+
+      const result = { m3u8Url: masterFinalUrl, referer };
+      setBounded(embedUrl, result);
+      return result;
     } catch {
       // Probar siguiente candidato
     }

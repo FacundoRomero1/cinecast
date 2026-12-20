@@ -1664,22 +1664,20 @@ export function createMovieMasterRouter(): Router {
         : undefined;
       const simulateFirstServer502 = Boolean(b.simulateFirstServer502);
 
-      const reqUserAgent =
-        typeof req.headers['user-agent'] === 'string' && req.headers['user-agent'].trim()
-          ? req.headers['user-agent'].trim()
-          : undefined;
       const reqAcceptLanguage =
         typeof req.headers['accept-language'] === 'string' && req.headers['accept-language'].trim()
           ? req.headers['accept-language'].trim()
           : undefined;
 
+      // Acuñar SIEMPRE con REAL_UA para coincidir 1:1 con el User-Agent que envía /api/mm/seg
+      // (evita HTTP 403 cuando Electron 44 usa Chrome/152 y el proxy envía REAL_UA).
       const snap = await mintSnapshot(tmdb, rawType, season, episode, {
         serverName,
         lang,
         allowedLangs,
         forceRefresh,
         simulateFirstServer502,
-        userAgent: reqUserAgent,
+        userAgent: REAL_UA,
         acceptLanguage: reqAcceptLanguage,
       });
 

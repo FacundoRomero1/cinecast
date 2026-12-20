@@ -47,6 +47,9 @@ function notifyListeners(): void {
 }
 
 function detectPlatform(): string {
+  if (typeof window !== 'undefined' && Boolean((window as any).electronAPI)) {
+    return 'windows-electron';
+  }
   if (typeof navigator === 'undefined') return 'unknown';
   const ua = navigator.userAgent || '';
   if (/Electron/i.test(ua)) return 'windows';
