@@ -205,6 +205,14 @@ export function getMmLangRank(lang: NormalizedMmLang): number {
   return 3;
 }
 
+function getMmSiteRank(site?: string): number {
+  const s = String(site || '').trim();
+  if (s === '8') return 0; // MPEG-TS puro en api-encrypted.moviemaster.lat/p/ (sin 404/PNGs)
+  if (s === '1' || s === '6' || s === '9') return 1;
+  if (s === '2') return 3; // tiktokcdn.com (.image disfrazado, suele tener segmentos purgados 404/70B)
+  return 2;
+}
+
 export function buildUaHash(userAgent?: string, acceptLanguage?: string): string {
   const cleanUa = (userAgent ? userAgent.replace('HeadlessChrome/', 'Chrome/') : REAL_UA).trim();
   const cleanLang = String(acceptLanguage || '').trim();
@@ -805,7 +813,11 @@ export async function getServers(
     });
   }
 
-  normalized.sort((a, b) => getMmLangRank(a.lang) - getMmLangRank(b.lang));
+  normalized.sort(
+    (a, b) =>
+      getMmLangRank(a.lang) - getMmLangRank(b.lang) ||
+      getMmSiteRank(a.site) - getMmSiteRank(b.site)
+  );
 
   if (normalized.length === 0) {
     markNegativelyCached(cacheKey);
@@ -1177,13 +1189,24 @@ function normalizeAndMeasureVariantM3u8(
   const firstRawSegUrl = rawSegUrls[0] || '';
   const probeSegUrls: string[] = [];
   if (rawSegUrls.length >= 4) {
-    probeSegUrls.push(rawSegUrls[2]);
     const midUrl = rawSegUrls[Math.floor(rawSegUrls.length / 2)];
-    if (midUrl && midUrl !== rawSegUrls[2]) {
-      probeSegUrls.push(midUrl);
+    const isTiktokCdn = /tiktokcdn\.com/i.test(rawSegUrls[0] || '');
+    const candidates = isTiktokCdn
+      ? [rawSegUrls[0], rawSegUrls[1], rawSegUrls[2], midUrl]
+      : [rawSegUrls[0], rawSegUrls[2], midUrl];
+    for (const candidate of candidates) {
+      if (candidate && !probeSegUrls.includes(candidate)) {
+        probeSegUrls.push(candidate);
+      }
     }
-  } else if (rawSegUrls.length > 0) {
-    probeSegUrls.push(rawSegUrls[rawSegUrls.length - 1]);
+  } else if (rawSegUrls.length >= 2) {
+    probeSegUrls.push(rawSegUrls[0]);
+    const lastUrl = rawSegUrls[rawSegUrls.length - 1];
+    if (lastUrl && lastUrl !== rawSegUrls[0]) {
+      probeSegUrls.push(lastUrl);
+    }
+  } else if (rawSegUrls.length === 1) {
+    probeSegUrls.push(rawSegUrls[0]);
   }
 
   return {
@@ -1278,11 +1301,13 @@ export async function mintSnapshot(
       const bMatch = b.name.toLowerCase() === opts.serverName.toLowerCase() ? 0 : 1;
       if (aMatch !== bMatch) return aMatch - bMatch;
     }
-    return getMmLangRank(a.lang) - getMmLangRank(b.lang);
+    const langDiff = getMmLangRank(a.lang) - getMmLangRank(b.lang);
+    if (langDiff !== 0) return langDiff;
+    return getMmSiteRank(a.site) - getMmSiteRank(b.site);
   });
 
   const mintDeadlineMs = opts.mintDeadlineMs ?? MINT_DEADLINE_MS;
-  const overallBudgetMs = opts.mintDeadlineMs ?? 11_000;
+  const overallBudgetMs = opts.mintDeadlineMs ?? 14_000;
   const maxAttempts = Math.min(opts.serverName ? 2 : 8, candidates.length);
   const selectedCandidates = candidates.slice(0, maxAttempts);
   let refreshedListOn410 = false;
@@ -1403,9 +1428,9 @@ export async function mintSnapshot(
       return null;
     }
 
-    // Validar múltiples segmentos reales (seg[2] y mitad del episodio, evitando seg[0] que puede ser un anuncio de 10s
-    // en espejos muertos como tiktokcdn donde seg[1]=70B PNG y seg[2]=404). Todos deben pasar HTTP 200/206,
-    // sin señuelo ReyPelis, >= 8192 B y con firma MPEG-TS válida (0x47 cada 188 bytes).
+    // Validar en paralelo seg[0], seg[2] y el segmento intermedio (mid) para rechazar tanto espejos muertos
+    // desde seg[0] (ej. Los Anillos de Poder tmdb=84773) como espejos con anuncios/muertos en seg[2]/mid (ej. tiktokcdn).
+    // Todos deben pasar HTTP 200/206, sin señuelo ReyPelis, >= 8192 B y con firma MPEG-TS válida (0x47 cada 188 bytes).
     const probeSegUrls = normalized.probeSegUrls;
     if (!probeSegUrls || probeSegUrls.length === 0) {
       console.warn(
@@ -1423,7 +1448,7 @@ export async function mintSnapshot(
         const isMmSeg = /moviemaster\.lat/i.test(targetSegUrl);
         const segHeaders: Record<string, string> = {
           'User-Agent': opts.userAgent ? opts.userAgent.replace('HeadlessChrome/', 'Chrome/') : REAL_UA,
-          Range: 'bytes=0-131071',
+          Range: 'bytes=0-32767',
         };
         // Nota: enviar Referer/Origin en segmentos /p/ de api-encrypted.moviemaster.lat devuelve el video señuelo de ReyPelis (517 KB)
         if (!isMmSeg) {
@@ -1449,7 +1474,7 @@ export async function mintSnapshot(
         const reader = segRes.body?.getReader?.();
         if (reader) {
           try {
-            while (bytesRead < 65_536) {
+            while (bytesRead < 32_768) {
               const chunk = await reader.read();
               if (chunk.done) break;
               if (chunk.value && chunk.value.byteLength > 0) {
@@ -1468,7 +1493,7 @@ export async function mintSnapshot(
         if (bytesRead < 8192) {
           return { ok: false, reason: `segmento inválido o truncado (${bytesRead} B)` };
         }
-        const merged = new Uint8Array(Math.min(bytesRead, 65_536));
+        const merged = new Uint8Array(Math.min(bytesRead, 32_768));
         let offset = 0;
         for (const c of chunks) {
           const take = Math.min(c.byteLength, merged.byteLength - offset);

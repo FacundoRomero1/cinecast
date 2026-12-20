@@ -486,13 +486,39 @@ const GAMBLING_SHIELD = `(function(){
 
   var RE = new RegExp('orobet|1xbet|bet365|betano|betway|bwin|codere|caliente[.]mx|1win|mostbet|melbet|22bet|betwinner|linebet|parimatch|pin-?up|stake[.]com|betsson|rivalo|megapari|bc[.]game|casino|apuestas|chromewebstore[.]google[.]com|chrome[.]google[.]com/webstore|live sex|bestporn|chaturbate|stripchat', 'i');
   try {
-    if (!/challenges\.cloudflare|turnstile|recaptcha|hcaptcha|altcha/i.test(location.href)) {
+    if (!/challenges\\.cloudflare|turnstile|recaptcha|hcaptcha|altcha/i.test(location.href)) {
       window.confirm = function(){ return false; };
       window.alert = function(){};
     }
   } catch(_){}
-  var SCARE_RE = /ad\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension|un paso m[aá]s|vaya a captcha|no soy un robot|confirme que no es un robot|disable adblock|desactiva tu adblock|mayor de 18|eres mayor de 18|confirma que eres|clic en "?permitir"?|pulsa permitir|click allow|allow notifications|permitir notificaciones|notificaciones push|confirm you are 18|tu dispositivo est[aá] infectado/i;
-  var SKIP_RE = /^(saltar|skip|omitir|continue|continuar)(\s+(anuncio|ad|video))?$/i;
+  var REAL_CAPTCHA_HOST_RE = /challenges\\.cloudflare\\.com|turnstile|recaptcha|hcaptcha|altcha/i;
+  var IS_REAL_CAPTCHA_HOST = REAL_CAPTCHA_HOST_RE.test(location.href);
+  var FAKE_VERIF_RE = /confirm you'?re not a robot[\\s\\S]{0,180}(?:enter the verification code|resend code\\s*\\d+:\\d+)/i;
+  var SCARE_RE = /ad\\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension|un paso m[aá]s|vaya a captcha|no soy un robot|confirme que no es un robot|disable adblock|desactiva tu adblock|mayor de 18|eres mayor de 18|confirma que eres|clic en "?permitir"?|pulsa permitir|click allow|allow notifications|permitir notificaciones|notificaciones push|confirm you are 18|tu dispositivo est[aá] infectado|confirm you'?re not a robot|enter the verification code|resend code\\s*\\d+:\\d+/i;
+
+  function hasRealCaptchaWidget(el){
+    try {
+      if (!el || !el.querySelector) return false;
+      return Boolean(el.querySelector('iframe[src*="turnstile"],iframe[src*="challenges.cloudflare"],iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="altcha"],.altcha-widget,.cf-turnstile,.g-recaptcha,.h-captcha'));
+    } catch(_){ return false; }
+  }
+
+  window.addEventListener('message', function(ev){
+    try {
+      if (!ev || !ev.data || ev.data.type !== 'cinecast-quarantine-scare-frame') return;
+      var frames = document.querySelectorAll('iframe');
+      for (var fi = 0; fi < frames.length; fi++) {
+        var fr = frames[fi];
+        var fsrc = String(fr.getAttribute('src') || '');
+        if (REAL_CAPTCHA_HOST_RE.test(fsrc)) continue;
+        if (fr.contentWindow === ev.source) {
+          quarantineNode(fr);
+          break;
+        }
+      }
+    } catch(_){}
+  });
+  var SKIP_RE = /^(saltar|skip|omitir|continue|continuar)(\\s+(anuncio|ad|video))?$/i;
 
   // Bloqueo silencioso de spam de notificaciones push / permisos
   try {
@@ -557,7 +583,8 @@ const GAMBLING_SHIELD = `(function(){
 
   function isAdOrScareNode(el){
     try {
-      if (el.id === 'adbd' || (el.className && typeof el.className === 'string' && /\b(overdiv|ad-overlay|popunder|ad-banner|adsbox)\b/i.test(el.className))) {
+      if (IS_REAL_CAPTCHA_HOST || hasRealCaptchaWidget(el)) return false;
+      if (el.id === 'adbd' || (el.className && typeof el.className === 'string' && /\\b(overdiv|ad-overlay|popunder|ad-banner|adsbox)\\b/i.test(el.className))) {
         return true;
       }
       var s = (el.href || el.src || el.getAttribute('data-href') || '') + '';
@@ -571,13 +598,13 @@ const GAMBLING_SHIELD = `(function(){
       }
       var alt = (el.getAttribute && (el.getAttribute('alt') || el.getAttribute('title') || '')) + '';
       if (RE.test(alt)) return true;
-      var txt = (el.innerText || '').slice(0, 500);
-      if (txt && SCARE_RE.test(txt)) return true;
+      var txt = (el.innerText || '').slice(0, 600);
+      if (txt && (SCARE_RE.test(txt) || FAKE_VERIF_RE.test(txt))) return true;
       return false;
     } catch(_){ return false; }
   }
 
-  var DEAD_RE = /unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted|contenido no disponible|no est[a\u00e1] disponible|a[u\u00fa]n no est[a\u00e1] disponible|ninguna opci[o\u00f3]n responde|a[u\u00fa]n no hay opciones|video no encontrado|archivo eliminado|archivo no encontrado|404 not found|file not found|media could not be loaded|error loading media|cannot load m3u8|source not found|this file does not exist|temporarily unavailable|video unavailable|el video ha sido eliminado|no se pudo reproducir|este archivo de video no se puede reproducir|this video file cannot be played|(?:c[o\u00f3]digo de error:|error code:)\s*(?:232011|224003|224002|102630)/i;
+  var DEAD_RE = /unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted|contenido no disponible|no est[a\\u00e1] disponible|a[u\\u00fa]n no est[a\\u00e1] disponible|ninguna opci[o\\u00f3]n responde|a[u\\u00fa]n no hay opciones|video no encontrado|archivo eliminado|archivo no encontrado|404 not found|file not found|media could not be loaded|error loading media|cannot load m3u8|source not found|this file does not exist|temporarily unavailable|video unavailable|el video ha sido eliminado|no se pudo reproducir|este archivo de video no se puede reproducir|this video file cannot be played|(?:c[o\\u00f3]digo de error:|error code:)\\s*(?:232011|224003|224002|102630)/i;
 
   function bindEndMonitor(v) {
     try {
@@ -618,6 +645,19 @@ const GAMBLING_SHIELD = `(function(){
           try { window.top.postMessage({ type: 'cinecast-embed-dead', host: h, reason: 'embed-error-page' }, '*'); } catch(_){}
         }
       }
+      if (!IS_REAL_CAPTCHA_HOST && !hasVideo && window.parent && window.parent !== window) {
+        var fullTxt = (document.body ? document.body.innerText : '').slice(0, 700);
+        if (fullTxt && FAKE_VERIF_RE.test(fullTxt) && !hasRealCaptchaWidget(document.body)) {
+          try {
+            document.documentElement.style.setProperty('display', 'none', 'important');
+            document.documentElement.style.setProperty('opacity', '0', 'important');
+            document.documentElement.style.setProperty('pointer-events', 'none', 'important');
+            document.documentElement.style.setProperty('visibility', 'hidden', 'important');
+          } catch(_){}
+          try { window.parent.postMessage({ type: 'cinecast-quarantine-scare-frame' }, '*'); } catch(_){}
+          return;
+        }
+      }
       var nodes = document.querySelectorAll('a[href], iframe[src], div, section, aside, button');
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i];
@@ -638,15 +678,15 @@ const GAMBLING_SHIELD = `(function(){
         }
         var cs = window.getComputedStyle(el);
         if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
-        var z = parseInt(cs.zIndex, 10) || 0;
-        if (z < 20) continue;
-        var r = el.getBoundingClientRect();
         var clsAndId = ((el.className || '') + ' ' + (el.id || '')).toLowerCase();
-        var isPlayerCtrl = /\b(jw-|vjs-|plyr__|shaka-|art-)/.test(clsAndId);
-        if (!isPlayerCtrl && isAdOrScareNode(el)) {
+        var isPlayerCtrl = /\\b(jw-|vjs-|plyr__|shaka-|art-)/.test(clsAndId);
+        if (!IS_REAL_CAPTCHA_HOST && !isPlayerCtrl && isAdOrScareNode(el)) {
           quarantineNode(el);
           continue;
         }
+        var z = parseInt(cs.zIndex, 10) || 0;
+        if (z < 20) continue;
+        var r = el.getBoundingClientRect();
         // Capa transparente click-jacker sobre el reproductor (sin texto ni botones legítimos, z-index muy alto)
         if (!isPlayerCtrl && hasVideo && z >= 9999 && r.width >= vw * 0.65 && r.height >= vh * 0.65) {
           var cleanTxt = (el.innerText || '').trim();
@@ -672,7 +712,7 @@ const GAMBLING_SHIELD = `(function(){
       if (!a) return;
       var href = String(a.getAttribute('href') || '').trim();
       var tgt = String(a.getAttribute('target') || '').toLowerCase();
-      if (tgt === '_blank' || (/^https?:\/\//i.test(href) && href.indexOf(location.hostname) === -1)) {
+      if (tgt === '_blank' || (/^https?:\\/\\//i.test(href) && href.indexOf(location.hostname) === -1)) {
         ev.preventDefault();
         ev.stopPropagation();
         ev.stopImmediatePropagation();

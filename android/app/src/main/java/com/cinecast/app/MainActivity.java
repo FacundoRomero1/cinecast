@@ -89,7 +89,12 @@ public class MainActivity extends BridgeActivity {
             +
             "try{if(navigator.permissions&&navigator.permissions.query){var _oq=navigator.permissions.query.bind(navigator.permissions);navigator.permissions.query=function(p){if(p&&p.name==='notifications'){return Promise.resolve({state:'denied'});}return _oq(p);};}}catch(_){}"
             +
-            "var RE=/un paso m[aá]s|vaya a captcha|no soy un robot|ad\\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disable adblock|desactiva tu adblock|mayor de 18|eres mayor de 18|confirma que eres|clic en \"?permitir\"?|pulsa permitir|click allow|allow notifications|permitir notificaciones|notificaciones push|confirm you are 18|tu dispositivo est[aá] infectado|live sex|bestporn|orobet|1xbet|betano|bet365|casino|apuestas/i;"
+            "var REAL_CAPTCHA_HOST_RE=/challenges\\.cloudflare\\.com|turnstile|recaptcha|hcaptcha|altcha/i;" +
+            "var IS_REAL_CAPTCHA_HOST=REAL_CAPTCHA_HOST_RE.test(location.href);" +
+            "var FAKE_VERIF_RE=/confirm you'?re not a robot[\\s\\S]{0,180}(?:enter the verification code|resend code\\s*\\d+:\\d+)/i;" +
+            "var RE=/un paso m[aá]s|vaya a captcha|no soy un robot|ad\\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disable adblock|desactiva tu adblock|mayor de 18|eres mayor de 18|confirma que eres|clic en \"?permitir\"?|pulsa permitir|click allow|allow notifications|permitir notificaciones|notificaciones push|confirm you are 18|tu dispositivo est[aá] infectado|live sex|bestporn|orobet|1xbet|betano|bet365|casino|apuestas|confirm you'?re not a robot|enter the verification code|resend code\\s*\\d+:\\d+/i;" +
+            "function hasRealCaptchaWidget(el){try{if(!el||!el.querySelector)return false;return Boolean(el.querySelector('iframe[src*=\"turnstile\"],iframe[src*=\"challenges.cloudflare\"],iframe[src*=\"recaptcha\"],iframe[src*=\"hcaptcha\"],iframe[src*=\"altcha\"],.altcha-widget,.cf-turnstile,.g-recaptcha,.h-captcha'));}catch(_){return false;}}" +
+            "window.addEventListener('message',function(ev){try{if(!ev||!ev.data||ev.data.type!=='cinecast-quarantine-scare-frame')return;var frames=document.querySelectorAll('iframe');for(var fi=0;fi<frames.length;fi++){var fr=frames[fi];var fsrc=String(fr.getAttribute('src')||'');if(REAL_CAPTCHA_HOST_RE.test(fsrc))continue;if(fr.contentWindow===ev.source){quarantine(fr);break;}}}catch(_){}});"
             +
             "var SKIP_RE=/^(saltar|skip|omitir|continue|continuar)(\\s+(anuncio|ad|video))?$/i;" +
             "function getQ(){" +
@@ -140,6 +145,12 @@ public class MainActivity extends BridgeActivity {
             "if(!waitDead&&bodyTxt&&DEAD_RE.test(bodyTxt)){window.__cineDeadSent=true;try{window.top.postMessage({type:'cinecast-embed-dead',host:h,reason:'embed-error-page'},'*');}catch(_){}}"
             +
             "}" +
+            "if(!IS_REAL_CAPTCHA_HOST&&!hasVid&&window.parent&&window.parent!==window){" +
+            "var fullTxt=(document.body?document.body.innerText:'').slice(0,700);" +
+            "if(fullTxt&&FAKE_VERIF_RE.test(fullTxt)&&!hasRealCaptchaWidget(document.body)){" +
+            "try{document.documentElement.style.setProperty('display','none','important');document.documentElement.style.setProperty('opacity','0','important');document.documentElement.style.setProperty('pointer-events','none','important');document.documentElement.style.setProperty('visibility','hidden','important');}catch(_){}" +
+            "try{window.parent.postMessage({type:'cinecast-quarantine-scare-frame'},'*');}catch(_){}" +
+            "return;}}" +
             "var nodes=document.querySelectorAll('div,section,aside,iframe,a,button');" +
             "for(var i=0;i<nodes.length;i++){" +
             "var el=nodes[i];if(!el||el.id==='__cine_ad_quarantine'||(el.closest&&el.closest('#__cine_ad_quarantine')))continue;"
@@ -156,13 +167,12 @@ public class MainActivity extends BridgeActivity {
             "if(el.id==='adbd'){quarantine(el);continue;}" +
             "var cs=window.getComputedStyle(el);" +
             "if(cs.position!=='fixed'&&cs.position!=='absolute')continue;" +
-            "var z=parseInt(cs.zIndex,10)||0;if(z<20)continue;" +
-            "var txt=(el.innerText||'').slice(0,400);" +
-            "if(!window.__cineDeadSent&&txt&&/(?:c[oó]digo de error:\\s*|error code:\\s*)(?:232011|224003|224002|102630)|este archivo de video no se puede reproducir|this video file cannot be played/i.test(txt)){window.__cineDeadSent=true;try{window.top.postMessage({type:'cinecast-embed-dead',host:location.hostname||'',reason:'player-error-code'},'*');}catch(_){}}"
-            +
+            "var txt=(el.innerText||'').slice(0,600);" +
             "var clsId=((el.className||'')+' '+(el.id||'')).toLowerCase();" +
             "var isPlayerCtrl=/\\b(jw-|vjs-|plyr__|shaka-|art-)/.test(clsId);" +
-            "if(!isPlayerCtrl&&txt&&RE.test(txt)){quarantine(el);continue;}" +
+            "if(!IS_REAL_CAPTCHA_HOST&&!isPlayerCtrl&&!hasRealCaptchaWidget(el)&&txt&&(RE.test(txt)||FAKE_VERIF_RE.test(txt))){quarantine(el);continue;}" +
+            "var z=parseInt(cs.zIndex,10)||0;if(z<20)continue;" +
+            "if(!window.__cineDeadSent&&txt&&/(?:c[oó]digo de error:\\s*|error code:\\s*)(?:232011|224003|224002|102630)|este archivo de video no se puede reproducir|this video file cannot be played/i.test(txt)){window.__cineDeadSent=true;try{window.top.postMessage({type:'cinecast-embed-dead',host:location.hostname||'',reason:'player-error-code'},'*');}catch(_){}}" +
             "if(!isPlayerCtrl&&hasVid&&z>=9999){var r=el.getBoundingClientRect();if(r.width>=vw*0.65&&r.height>=vh*0.65&&!txt.trim()&&!el.querySelector('button,input,select')){quarantine(el);continue;}}"
             +
             "if(!isPlayerCtrl&&z>=20){var rc=el.getBoundingClientRect();if(rc.width>=150&&rc.height>=120&&rc.width<vw*0.92&&rc.top<vh*0.85){var hasClose=Boolean(el.querySelector('button,[role=button],.close,[class*=close]'));var hasAdEl=Boolean(el.querySelector('img,a[target=_blank],iframe,svg'));if((hasClose&&hasAdEl)||/ad|promo|popup|modal|banner|vast|scare/.test(clsId)){quarantine(el);}}}"

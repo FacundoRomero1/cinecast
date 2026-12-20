@@ -164,10 +164,15 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
 
     let hasStarted = false;
     let hasReportedVideo = false;
+    let playbackStallTimer: ReturnType<typeof setTimeout> | null = null;
 
     const reportVideo = () => {
       if (hasReportedVideo) return;
       hasReportedVideo = true;
+      if (playbackStallTimer) {
+        clearTimeout(playbackStallTimer);
+        playbackStallTimer = null;
+      }
       console.log('[WebViewPlayer] Evento de carga con video detectado en webview');
       onVideoLoaded?.();
     };
@@ -204,13 +209,13 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
           try {
             function attachVideoListeners(video) {
               const checkVideo = () => {
-                if (video.readyState >= 2 || video.currentTime > 0) {
+                if (video.currentTime > 0.35 || (video.readyState >= 3 && !video.paused && video.videoWidth > 0)) {
                   console.log('[WEBVIEW_VIDEO_LOADED]');
                 }
               };
               video.addEventListener('loadeddata', checkVideo);
               video.addEventListener('timeupdate', () => {
-                if (video.currentTime > 0) console.log('[WEBVIEW_VIDEO_LOADED]');
+                if (video.currentTime > 0.35) console.log('[WEBVIEW_VIDEO_LOADED]');
               });
               video.addEventListener('playing', checkVideo);
               checkVideo();
@@ -251,7 +256,7 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
         const hasVideo = await webview.executeJavaScript(`
           (() => {
             const v = document.querySelector('video');
-            return Boolean(v && (v.readyState >= 2 || v.currentTime > 0));
+            return Boolean(v && (v.currentTime > 0.35 || (v.readyState >= 3 && !v.paused && v.videoWidth > 0)));
           })()
         `).catch(() => false);
         if (hasVideo) {
@@ -276,6 +281,34 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
       }
     }, 10000);
 
+    // Watchdog de 18s: si dom-ready disparó pero el video sigue congelado en 00:00 sin avanzar, rota al siguiente servidor
+    playbackStallTimer = setTimeout(async () => {
+      if (!hasStarted || hasReportedVideo || !webviewRef.current) return;
+      try {
+        const state = await webview.executeJavaScript(`
+          (() => {
+            try {
+              const h = location.href || '';
+              if (/challenges\\.cloudflare|turnstile|recaptcha|hcaptcha|altcha/i.test(h)) return 'captcha';
+              if (document.querySelector('iframe[src*="turnstile"],iframe[src*="challenges.cloudflare"],iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="altcha"],.altcha-widget,.cf-turnstile')) return 'captcha';
+              const bt = (document.body ? document.body.innerText : '').slice(0, 600);
+              if (/just a moment|cloudflare|checking your browser|verificando/i.test(bt)) return 'captcha';
+              if (window.__cineUserPaused) return 'paused';
+              const v = document.querySelector('video');
+              if (v && (v.currentTime > 0.35 || (v.readyState >= 3 && !v.paused && v.videoWidth > 0))) return 'playing';
+              return 'stalled';
+            } catch (_) { return 'unknown'; }
+          })()
+        `).catch(() => 'unknown');
+        if (state === 'playing') {
+          reportVideo();
+        } else if (state === 'stalled') {
+          console.warn('[WebViewPlayer] 18s sin avance de video en webview (00:00 congelado) -> rotando');
+          onTimeout10s?.();
+        }
+      } catch (_) { }
+    }, 18000);
+
     webview.addEventListener('did-fail-load', handleFailLoad);
     webview.addEventListener('dom-ready', handleDomReady);
     webview.addEventListener('console-message', handleConsoleMessage);
@@ -283,6 +316,10 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
 
     return () => {
       clearTimeout(watchdogTimer);
+      if (playbackStallTimer) {
+        clearTimeout(playbackStallTimer);
+        playbackStallTimer = null;
+      }
       clearInterval(pollInterval);
       webview.removeEventListener('did-fail-load', handleFailLoad);
       webview.removeEventListener('dom-ready', handleDomReady);
