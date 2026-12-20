@@ -52,10 +52,10 @@ const NEGATIVE_SERVERS_TTL_MS = 24 * 60 * 60 * 1000; // 24 h (servers: [])
 const DEADLINE_COOLDOWN_TTL_MS = 30 * 1000; // 30 s tras deadline vencido (evita bloquear 10 min por un hipo)
 const SNAPSHOT_TTL_MS = 4 * 60 * 60 * 1000; // 4 h
 const SNAPSHOT_MAX_ENTRIES = 40;
-const HARVEST_TIMEOUT_MS = 6_000; // Deadline duro cosecha: 6 s
+const HARVEST_TIMEOUT_MS = 10_000; // Deadline duro cosecha: 10 s
 const MINT_DEADLINE_MS = 9_500; // Deadline mint: 9.5 s (mirrors tras Cloudflare tardan 3-5 s)
 const SEGMENT_PROBE_TIMEOUT_MS = 4_500; // P10.2: validar primer segmento real (200/206 + bytes reales)
-const SERVERS_FETCH_TIMEOUT_MS = 7_000;
+const SERVERS_FETCH_TIMEOUT_MS = 9_000;
 const MAX_MINT_ATTEMPTS = 3;
 
 const UI_DISK_CACHE_PATH = path.join(os.tmpdir(), 'cinecast-mm-ui-cache-v1.json');
@@ -346,17 +346,19 @@ async function harvestUiViaElectron(
         ? ['*://api.moviemaster.lat/servers*', `${testServersBaseUrlOverride.replace(/\/+$/, '')}/servers*`]
         : ['*://api.moviemaster.lat/servers*'];
 
-      ses.webRequest.onCompleted(
+      ses.webRequest.onBeforeRequest(
         { urls: serverUrlFilters },
-        (details: { url?: string }) => {
+        (details: { url?: string }, cb: (arg: { cancel: boolean }) => void) => {
           try {
-            if (!details?.url) return;
-            const u = new URL(details.url);
-            const ui = u.searchParams.get('ui');
-            if (ui && ui.trim()) {
-              finish(ui.trim(), false);
+            if (details?.url) {
+              const u = new URL(details.url);
+              const ui = u.searchParams.get('ui');
+              if (ui && ui.trim()) {
+                finish(ui.trim(), false);
+              }
             }
           } catch (_) { }
+          cb({ cancel: false });
         }
       );
 
@@ -464,10 +466,14 @@ async function harvestUiViaPlaywright(
 
     return await new Promise<{ ui: string | null; timedOut: boolean }>((resolve) => {
       let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
       const finish = (val: string | null, timedOut = false) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
         if (signal && onAbort) {
           signal.removeEventListener('abort', onAbort);
         }
@@ -483,7 +489,7 @@ async function harvestUiViaPlaywright(
       }
       signal?.addEventListener('abort', onAbort, { once: true });
 
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         finish(null, true);
       }, deadlineMs);
 
@@ -533,7 +539,7 @@ async function harvestUiViaHttp(
   signal?: AbortSignal
 ): Promise<string | null> {
   try {
-    const timeoutSig = AbortSignal.timeout(3_500);
+    const timeoutSig = AbortSignal.timeout(6_500);
     const effectiveSignal = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
     const res = await fetch(embedUrl, {
       method: 'GET',

@@ -1510,6 +1510,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
 
     let mmMintFailed = false;
+    let mmMintedPlayableUrl = false;
     let mmSpanishVerified = false;
     setNoSpanishAudio(false);
     setAllowSubtitled(false);
@@ -1522,7 +1523,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         episode: selectedEpisode,
         includeMmEmbed: mmSpanishVerified,
       }).filter((s) => s.id !== 'direct-hls');
-      const unmintedMm = mmMintFailed
+      const unmintedMm = mmMintFailed || mmMintedPlayableUrl
         ? []
         : generated.filter((s) => (s as any).providerId === 'moviemaster' && !s.url);
       const nonMm = generated.filter(
@@ -1972,9 +1973,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     // Si solo hay subtitulado/EN, se avisa claro y NO se finge Latino.
     const handleMmUnavailable = (reason: string) => {
       mmMintFailed = true;
-      const spanishAlt =
-        altServersResolvedList.find((s) => /latino/i.test(String(s.language || ''))) ||
-        altServersResolvedList.find((s) => /castellano/i.test(String(s.language || '')));
+      if (playbackWinner === 'alt-hls' && !canClaimPlayback()) {
+        setResolvedServers((prev) =>
+          serversEpochRef.current !== epoch ? prev : mergePreservingMovieMaster([], prev || [])
+        );
+        return;
+      }
+      const spanishAlt = pickPreferredSpanishFallback(altServersResolvedList);
       if (spanishAlt?.url) {
         console.log(`[MM] sin acuñado (${reason}) -> usando servidor alternativo "${spanishAlt.name}"`);
         setNoSpanishAudio(false);
@@ -1982,6 +1987,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           serversEpochRef.current !== epoch ? prev : mergePreservingMovieMaster(altServersResolvedList, prev || [])
         );
         setSelectedServerName(spanishAlt.name);
+        if (spanishAlt.type !== 'iframe') setVideoSrc(spanishAlt.url);
         setIsResolving(false);
         setIsPlaying(true);
         setForceShowServerSelector(false);
@@ -2054,11 +2060,41 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     let altServersTriggered = false;
     let altServersResolvedList: StreamServer[] = [];
-    let mmMintedPlayableUrl = false;
+    let playbackWinner: 'alt-hls' | 'mm' | null = null;
+    let activeWinnerKey: string | null = null;
+
+    const isCleanHlsServer = (s?: StreamServer | null): boolean =>
+      Boolean(s?.url) && (s!.type === 'hls' || (s as any).playable === 'hls');
+
+    const pickPreferredCleanHls = (list: StreamServer[]): StreamServer | undefined => {
+      const hlsOnly = list.filter(isCleanHlsServer);
+      return (
+        hlsOnly.find((s) => /latino/i.test(String(s.language || '')) || isLatinoServerMatch(s)) ||
+        hlsOnly.find((s) => /castellano/i.test(String(s.language || '')))
+      );
+    };
+
+    const pickPreferredSpanishFallback = (list: StreamServer[]): StreamServer | undefined =>
+      pickPreferredCleanHls(list) ||
+      list.find((s) => Boolean(s?.url) && (/latino/i.test(String(s.language || '')) || isLatinoServerMatch(s))) ||
+      list.find((s) => Boolean(s?.url) && /castellano/i.test(String(s.language || '')));
+
+    const canClaimPlayback = (): boolean => {
+      if (userInteractedRef.current) return false;
+      if (!playbackWinner) return true;
+      if (allServersExhaustedRef.current) return true;
+      const winnerDeadBeforeFrame = Boolean(
+        activeWinnerKey &&
+        failedServersForEpisodeRef.current.has(activeWinnerKey) &&
+        !firstFrameTimeRef.current &&
+        !hasStartedWatchingRef.current
+      );
+      return winnerDeadBeforeFrame;
+    };
 
     const loadMovieMasterDirect = () => {
-      // Disparamos en paralelo el agregador multi-fuente (PoseidonHD2 + Embed69 + FuegoCine)
-      // para tener siempre espejos alternativos listos y no depender de MovieMaster solo.
+      // Disparamos en paralelo el agregador multi-fuente (PlayLatinSRC + PoseidonHD2 + Embed69 + FuegoCine)
+      // Arquitectura HLS-Primero: si llega un [HLS Limpio] en español antes que MovieMaster, arranca al instante!
       if (!isAnimeContent && tmdbIdToUse > 0 && !altServersTriggered) {
         altServersTriggered = true;
         const altQs = new URLSearchParams({
@@ -2089,16 +2125,28 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               return mergePreservingMovieMaster(incoming, prev || []);
             });
 
-            if (mmMintFailed && !mmMintedPlayableUrl) {
-              const preferredAlt =
-                incoming.find((s) => s.type === 'hls' && /latino/i.test(String(s.language || ''))) ||
-                incoming.find((s) => /latino/i.test(String(s.language || ''))) ||
-                incoming.find((s) => s.type === 'hls' && /castellano/i.test(String(s.language || ''))) ||
-                incoming.find((s) => /castellano/i.test(String(s.language || ''))) ||
-                incoming[0];
+            const preferredCleanHls = pickPreferredCleanHls(incoming);
+            if (preferredCleanHls?.url && canClaimPlayback()) {
+              playbackWinner = 'alt-hls';
+              activeWinnerKey = getServerEpisodeKey(preferredCleanHls);
+              allServersExhaustedRef.current = false;
+              setAllServersExhausted(false);
+              setUnavailableWarning(false);
+              setNoSpanishAudio(false);
+              setSelectedServerName(preferredCleanHls.name);
+              setVideoSrc(preferredCleanHls.url);
+              setIsResolving(false);
+              setIsPlaying(true);
+              setForceShowServerSelector(false);
+              recordPlayerEvent('ALT', `HLS-Primero gana carrera -> "${preferredCleanHls.name}"`);
+            } else if (mmMintFailed && !mmMintedPlayableUrl && canClaimPlayback()) {
+              const preferredAlt = pickPreferredSpanishFallback(incoming) || incoming[0];
               if (preferredAlt?.url) {
                 console.log(`[AltServers] MovieMaster no disponible -> reproduciendo "${preferredAlt.name}"`);
+                allServersExhaustedRef.current = false;
+                setAllServersExhausted(false);
                 setSelectedServerName(preferredAlt.name);
+                if (preferredAlt.type !== 'iframe') setVideoSrc(preferredAlt.url);
                 setIsResolving(false);
                 setIsPlaying(true);
                 setForceShowServerSelector(false);
@@ -2139,15 +2187,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               abortController.signal.removeEventListener('abort', onParentAbort);
               if (!isMounted || serversEpochRef.current !== epoch) return;
               mmMintFailed = true;
-              const preferredSpanishAlt =
-                altServersResolvedList.find((s) => s.type === 'hls' && /latino/i.test(String(s.language || ''))) ||
-                altServersResolvedList.find((s) => /latino/i.test(String(s.language || ''))) ||
-                altServersResolvedList.find((s) => s.type === 'hls' && /castellano/i.test(String(s.language || ''))) ||
-                altServersResolvedList.find((s) => /castellano/i.test(String(s.language || '')));
+              setResolvedServers((prev) =>
+                serversEpochRef.current !== epoch ? prev : mergePreservingMovieMaster([], prev || [])
+              );
+              if (playbackWinner === 'alt-hls' && !canClaimPlayback()) {
+                return;
+              }
+              const preferredSpanishAlt = pickPreferredSpanishFallback(altServersResolvedList);
               if (preferredSpanishAlt?.url) {
                 console.log(`[MM] solo_subtitulado en MM, usando alt-server en español "${preferredSpanishAlt.name}"`);
                 setNoSpanishAudio(false);
                 setSelectedServerName(preferredSpanishAlt.name);
+                if (preferredSpanishAlt.type !== 'iframe') setVideoSrc(preferredSpanishAlt.url);
                 setIsResolving(false);
                 setIsPlaying(true);
                 setForceShowServerSelector(false);
@@ -2240,6 +2291,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
             mmMintedPlayableUrl = true;
             const mintedSrv = mmServers.find((s) => Boolean(s.url)) || mmServers[0];
+            const shouldClaim = canClaimPlayback();
             const traditionalFallbacks = generateServersForMedia({
               tmdbId: tmdbIdToUse,
               title: media.title,
@@ -2248,22 +2300,45 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               episode: selectedEpisode,
             }).filter((s) => s.id !== 'direct-hls' && (s as any).providerId !== 'moviemaster');
 
-            const ranked = applyProviderRanking([...mmServers, ...altServersResolvedList, ...traditionalFallbacks]);
-            if (mmData.lang === 'subtitulado') {
-              setAllowSubtitled(true);
-              setNoSpanishAudio(false);
+            setResolvedServers((prev) => {
+              if (serversEpochRef.current !== epoch) return prev;
+              const prevClean = (prev || []).filter(
+                (s) => !((s as any).providerId === 'moviemaster' && !s.url)
+              );
+              const mergedInput = shouldClaim
+                ? [...mmServers, ...altServersResolvedList, ...prevClean, ...traditionalFallbacks]
+                : [...altServersResolvedList, ...prevClean, ...mmServers, ...traditionalFallbacks];
+              return deduplicateServers(applyProviderRanking(mergedInput), episodeKey);
+            });
+
+            if (shouldClaim) {
+              playbackWinner = 'mm';
+              activeWinnerKey = mintedSrv ? getServerEpisodeKey(mintedSrv) : null;
+              allServersExhaustedRef.current = false;
+              setAllServersExhausted(false);
+              setUnavailableWarning(false);
+              if (mmData.lang === 'subtitulado') {
+                setAllowSubtitled(true);
+                setNoSpanishAudio(false);
+              } else {
+                setNoSpanishAudio(false);
+              }
+              if (mintedSrv) {
+                setSelectedServerName(mintedSrv.name);
+              }
+              setVideoSrc(mmData.manifestUrl);
+              if (typeof mmData.durationSec === 'number' && mmData.durationSec > 0) {
+                setDuration(mmData.durationSec);
+              }
+              setIsResolving(false);
+              setIsPlaying(true);
+              setForceShowServerSelector(false);
+            } else {
+              recordPlayerEvent('MM', 'MovieMaster resuelto en segundo plano como respaldo', {
+                srv: mintedSrv?.name,
+                lang: mmData.lang,
+              });
             }
-            setResolvedServers(deduplicateServers(ranked, episodeKey));
-            if (mintedSrv) {
-              setSelectedServerName(mintedSrv.name);
-            }
-            setVideoSrc(mmData.manifestUrl);
-            if (typeof mmData.durationSec === 'number' && mmData.durationSec > 0) {
-              setDuration(mmData.durationSec);
-            }
-            setIsResolving(false);
-            setIsPlaying(true);
-            setForceShowServerSelector(false);
             return;
           }
 
@@ -3364,12 +3439,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       audioPrefs.getForMedia(mediaKey, selectedSeasonRef.current, selectedEpisodeRef.current)?.audio ||
       audioPrefs.getPreferredLanguage();
 
-    const findNextCandidate = (requirePreferredLang: boolean): number => {
+    const findNextCandidate = (requirePreferredLang: boolean, requireHls: boolean): number => {
       for (let offset = 1; offset <= servers.length; offset++) {
         const candidateIdx = (currentIdx + offset) % servers.length;
         const candidateSrv = servers[candidateIdx];
         if (!candidateSrv) continue;
         if (!candidateSrv.url && (candidateSrv as any)?.providerId === 'moviemaster') {
+          continue;
+        }
+        if (requireHls && candidateSrv.type !== 'hls' && (candidateSrv as any).playable !== 'hls') {
           continue;
         }
         const candidateKey = getServerEpisodeKey(candidateSrv);
@@ -3383,10 +3461,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return -1;
     };
 
-    let nextIdx = findNextCandidate(true);
+    let nextIdx = findNextCandidate(true, true);
     let switchedLangFallback = false;
     if (nextIdx === -1) {
-      nextIdx = findNextCandidate(false);
+      nextIdx = findNextCandidate(false, true);
+      switchedLangFallback = nextIdx !== -1 && prefAudioLang === 'latino';
+    }
+    if (nextIdx === -1) {
+      nextIdx = findNextCandidate(true, false);
+      switchedLangFallback = false;
+    }
+    if (nextIdx === -1) {
+      nextIdx = findNextCandidate(false, false);
       switchedLangFallback = nextIdx !== -1 && prefAudioLang === 'latino';
     }
 
@@ -3486,7 +3572,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return;
     }
 
-    const isHls = activeServer.type === 'hls' || Boolean(videoSrc && (videoSrc.includes('.m3u8') || videoSrc.includes('/m3u8/')));
+    const isHls = activeServer.type === 'hls' || Boolean(videoSrc && (videoSrc.includes('.m3u8') || videoSrc.includes('/m3u8/') || videoSrc.includes('/api/media/hls-proxy')));
 
     // TAREA A & C: En modo HLS nativo, si ocurre un error, verificar si el video avanza
     if (isHls) {
@@ -3676,6 +3762,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         (videoSrc.includes('.m3u8') ||
           videoSrc.includes('/m3u8/') ||
           videoSrc.includes('/api/mm/manifest/') ||
+          videoSrc.includes('/api/media/hls-proxy') ||
           videoSrc.includes('/api/sports/hls-proxy') ||
           videoSrc.includes('moviemaster.lat/video') ||
           curSrv?.type === 'hls' ||
@@ -5312,6 +5399,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       videoSrc.includes('.m3u8') ||
       videoSrc.includes('/m3u8/') ||
       videoSrc.includes('/api/mm/manifest/') ||
+      videoSrc.includes('/api/media/hls-proxy') ||
       videoSrc.includes('/api/sports/hls-proxy') ||
       videoSrc.includes('moviemaster.lat/video') ||
       activeServer?.type === 'hls' ||
@@ -5931,7 +6019,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         <video
           ref={videoRef}
           key={`${corsMode ? 'cors' : 'nocors'}:${selectedSeason}:${selectedEpisode}`}
-          src={(!videoSrc || videoSrc.includes('.m3u8') || videoSrc.includes('/m3u8/') || videoSrc.includes('/api/mm/manifest/') || activeServer?.type === 'hls' || (activeServer as any)?.playable === 'hls') ? undefined : videoSrc}
+          src={(!videoSrc || videoSrc.includes('.m3u8') || videoSrc.includes('/m3u8/') || videoSrc.includes('/api/mm/manifest/') || videoSrc.includes('/api/media/hls-proxy') || activeServer?.type === 'hls' || (activeServer as any)?.playable === 'hls') ? undefined : videoSrc}
           className="relative z-[1] w-full h-full object-contain bg-black"
           crossOrigin={corsMode && !/(mp4upload\.com|sendvid\.com|uqload\.|latanime\.|yourupload\.|zilla-networks\.com|vidcache\.net|moviemaster\.lat|streamwish\.|hgplaycdn\.)/i.test(videoSrc || '') ? 'anonymous' : undefined}
           muted={false}

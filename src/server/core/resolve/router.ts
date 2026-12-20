@@ -10,6 +10,7 @@ import {
 import { getServers as getLatanimeServers } from '../anime/latanime.js';
 import { resolveEmbed69 } from '../extractors/embed69.js';
 import { getFuegoCineMapping, resolveFuegoCine } from '../extractors/fuegocine.js';
+import { resolvePlayLatinSrc } from '../extractors/playlatinsrc.js';
 import { resolvePoseidonHd } from '../extractors/poseidonhd.js';
 import {
   buildMediaHlsProxyUrl,
@@ -806,18 +807,28 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
     };
 
     try {
-      const [poseidonList, embed69List, fuegoList] = await Promise.all([
+      const [playLatinList, poseidonList, embed69List, fuegoList] = await Promise.all([
+        withDeadline(resolvePlayLatinSrc(tmdbId, mediaType, season, episode, imdbId || undefined), [], 7000),
         withDeadline(resolvePoseidonHd(tmdbId, mediaType, season, episode), [], 6500),
         withDeadline(resolveEmbed69(tmdbId, mediaType, season, episode, imdbId || undefined), [], 6500),
         withDeadline(fetchFuegoCineBranch(), [], 6500),
       ]);
 
-      const combined = [...poseidonList, ...embed69List, ...fuegoList];
+      const combined = [...playLatinList, ...poseidonList, ...embed69List, ...fuegoList];
       const langRank = (lang: string) => {
         const l = String(lang || '').toLowerCase();
         if (l.includes('latino')) return 0;
         if (l.includes('castellano')) return 1;
         return 2;
+      };
+      const hostRank = (srv: { providerId?: string; name?: string; url?: string }) => {
+        const meta = `${srv.providerId || ''} ${srv.name || ''} ${srv.url || ''}`.toLowerCase();
+        if (/dropload|dr0pstream/.test(meta)) return 0; // Cloudflare R2 HLS limpio
+        if (/supervideo|superplayer/.test(meta)) return 1; // HLS limpio
+        if (/vidara/.test(meta)) return 2; // API HLS directa
+        if (/playlatinsrc/.test(meta)) return 3;
+        if (/streamwish|hglink|hgplaycdn|vidhide|morencius/.test(meta)) return 4;
+        return 5;
       };
 
       const seenUrls = new Set<string>();
@@ -828,18 +839,23 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
           seenUrls.add(srv.url);
           return true;
         })
-        .sort((a, b) => langRank(a.language) - langRank(b.language));
+        .sort((a, b) => langRank(a.language) - langRank(b.language) || hostRank(a) - hostRank(b));
 
-      // Intentar extraer HLS (.m3u8) nativo y sin anuncios de hasta 4 mirrors StreamWish / VidHide (preferencia Latino/Castellano)
+      // Intentar extraer HLS (.m3u8) nativo y sin anuncios de hasta 6 mirrors (Dropload/SuperVideo/Vidara/StreamWish/VidHide)
       const swCandidates = deduped
-        .filter((srv) => isStreamWishOrVidHideUrl(srv.url) || /streamwish|vidhide|hgplay|hglink/i.test(srv.name))
-        .slice(0, 4);
+        .filter(
+          (srv) =>
+            isStreamWishOrVidHideUrl(srv.url) ||
+            /dropload|dr0pstream|supervideo|superplayer|vidara|streamwish|vidhide|hgplay|hglink/i.test(srv.name)
+        )
+        .sort((a, b) => langRank(a.language) - langRank(b.language) || hostRank(a) - hostRank(b))
+        .slice(0, 6);
 
       if (swCandidates.length > 0) {
-        const upgradeMap = new Map<string, { m3u8Url: string; referer: string }>();
+        const upgradeMap = new Map<string, { m3u8Url: string; referer: string; durationSec?: number }>();
         await Promise.all(
           swCandidates.map(async (srv) => {
-            const direct = await withDeadline(extractDirectStreamWishHls(srv.url), null, 8000);
+            const direct = await withDeadline(extractDirectStreamWishHls(srv.url), null, 8500);
             if (direct?.m3u8Url) {
               upgradeMap.set(srv.url, direct);
             }
@@ -855,6 +871,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
             url: buildMediaHlsProxyUrl(direct.m3u8Url, direct.referer),
             type: 'hls' as const,
             playable: 'hls' as const,
+            ...(direct.durationSec && direct.durationSec > 0 ? { durationSec: direct.durationSec } : {}),
           };
         });
 
@@ -863,7 +880,8 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
           if (lDiff !== 0) return lDiff;
           const aHls = a.playable === 'hls' ? 0 : 1;
           const bHls = b.playable === 'hls' ? 0 : 1;
-          return aHls - bHls;
+          if (aHls !== bHls) return aHls - bHls;
+          return hostRank(a) - hostRank(b);
         });
 
         res.json({
@@ -930,7 +948,9 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
             h.startsWith('#EXT-X-VERSION:') ||
             h.startsWith('#EXT-X-TARGETDURATION:') ||
             h.startsWith('#EXT-X-PLAYLIST-TYPE:') ||
-            h.startsWith('#EXT-X-MEDIA-SEQUENCE:')
+            h.startsWith('#EXT-X-MEDIA-SEQUENCE:') ||
+            h.startsWith('#EXT-X-KEY:') ||
+            h.startsWith('#EXT-X-MAP:')
           ) {
             out.push(h.startsWith('#EXT-X-MEDIA-SEQUENCE:') ? '#EXT-X-MEDIA-SEQUENCE:0' : h);
           }
@@ -1011,6 +1031,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
       const upstreamHeaders: Record<string, string> = {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+        'Accept-Language': 'es-419,es;q=0.9',
         Accept: '*/*',
       };
       if (refererUrl) upstreamHeaders['Referer'] = refererUrl;
@@ -1035,16 +1056,23 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
 
       const ct = (upstream.headers.get('content-type') || '').toLowerCase();
       const finalUrl = upstream.url || targetUrl;
+      const upstreamCl = Number(upstream.headers.get('content-length') || '0');
+      const hasRangeReq = typeof req.headers.range === 'string' && Boolean(req.headers.range.trim());
       const looksLikePlaylist =
         ct.includes('mpegurl') ||
         ct.includes('x-mpegurl') ||
         /\.m3u8(\?|$)/i.test(finalUrl) ||
         /\.txt(\?|$)/i.test(finalUrl) ||
-        req.query.ext === '.m3u8';
+        req.query.ext === '.m3u8' ||
+        (!hasRangeReq &&
+          (upstreamCl === 0 || upstreamCl < 512_000) &&
+          (ct.includes('text/plain') || ct.includes('application/octet-stream')));
 
       if (looksLikePlaylist) {
-        const text = await upstream.text();
-        if (text.trimStart().startsWith('#EXTM3U')) {
+        const rawBuf = Buffer.from(await upstream.arrayBuffer());
+        const headAscii = rawBuf.subarray(0, 64).toString('utf8').trimStart();
+        if (headAscii.startsWith('#EXTM3U')) {
+          const text = rawBuf.toString('utf8');
           const refParam = refererUrl ? Buffer.from(refererUrl, 'utf8').toString('base64url') : '';
           const wrapProxy = (abs: string) => {
             const uEnc = Buffer.from(abs, 'utf8').toString('base64url');
@@ -1087,10 +1115,13 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
           res.status(200).send(outLines.join('\n') + '\n');
           return;
         }
-        // No era playlist real: reenviar como texto plano
+        // No era playlist real (p. ej. segmento binario .ts servido como octet-stream): reenviar bytes intactos
         cleanup();
-        res.setHeader('Content-Type', ct || 'application/octet-stream');
-        res.status(upstream.status).send(text);
+        res.setHeader('Content-Type', ct || 'video/mp2t');
+        const cr = upstream.headers.get('content-range');
+        if (cr) res.setHeader('Content-Range', cr);
+        res.setHeader('Content-Length', String(rawBuf.byteLength));
+        res.status(upstream.status).send(rawBuf);
         return;
       }
 
