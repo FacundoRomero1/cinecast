@@ -839,7 +839,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
         const upgradeMap = new Map<string, { m3u8Url: string; referer: string }>();
         await Promise.all(
           swCandidates.map(async (srv) => {
-            const direct = await withDeadline(extractDirectStreamWishHls(srv.url), null, 4500);
+            const direct = await withDeadline(extractDirectStreamWishHls(srv.url), null, 8000);
             if (direct?.m3u8Url) {
               upgradeMap.set(srv.url, direct);
             }

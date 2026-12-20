@@ -2410,6 +2410,23 @@ ipcMain.handle('control-active-media', async (_event, { action, value }) => {
               return { acted: true, hasMedia: true, isPlaying: !v.paused, currentTime: v.currentTime || 0 };
             }
           }
+          // Botón play centrado con ícono SVG (ej. VidHigh rojo centrado sin texto)
+          const vw = window.innerWidth || 1280;
+          const vh = window.innerHeight || 720;
+          const centerPlayBtn = Array.from(document.querySelectorAll('button, [role="button"], [class*="play" i]')).find((el) => {
+            if (!el || el.disabled || el.offsetParent === null) return false;
+            if (!el.querySelector('svg')) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width < 32 || r.width > 140 || r.height < 32 || r.height > 140) return false;
+            const cx = r.left + r.width / 2;
+            const cy = r.top + r.height / 2;
+            return Math.abs(cx - vw / 2) <= vw * 0.15 && Math.abs(cy - vh / 2) <= vh * 0.15;
+          });
+          if (centerPlayBtn) {
+            centerPlayBtn.click();
+            window.__cinecastAutoCommitted = true;
+            return { acted: true, hasMedia: true, isPlaying: true, currentTime: 0 };
+          }
           return { acted: false, hasMedia: false, isPlaying: false, currentTime: 0 };
         }
 

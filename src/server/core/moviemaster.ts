@@ -936,20 +936,43 @@ async function fetchValidM3u8(
 
 function extractFirstVariantUrl(masterText: string, masterFinalUrl: string): string | null {
   const lines = masterText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const variants: Array<{ url: string; height: number; bandwidth: number }> = [];
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i].startsWith('#EXT-X-STREAM-INF')) {
+    const line = lines[i];
+    if (line.startsWith('#EXT-X-STREAM-INF')) {
+      const resM = line.match(/RESOLUTION=\d+x(\d+)/i);
+      const bwM = line.match(/BANDWIDTH=(\d+)/i);
+      const height = resM ? parseInt(resM[1], 10) : 0;
+      const bandwidth = bwM ? parseInt(bwM[1], 10) : 0;
       for (let j = i + 1; j < lines.length; j++) {
         if (!lines[j].startsWith('#')) {
+          let resolved = lines[j];
           try {
-            return new URL(lines[j], masterFinalUrl).toString();
-          } catch {
-            return lines[j];
-          }
+            resolved = new URL(lines[j], masterFinalUrl).toString();
+          } catch {}
+          variants.push({ url: resolved, height, bandwidth });
+          break;
         }
       }
     }
   }
-  return null;
+  if (variants.length === 0) return null;
+  if (variants.length === 1) return variants[0].url;
+
+  // Preferir la mejor variante HD <= 1080p (por altura y luego bitrate).
+  // Si todas superan 1080p, elegir la menor > 1080p para no saturar decodificadores.
+  const hdOrBelow = variants.filter((v) => v.height > 0 && v.height <= 1080);
+  if (hdOrBelow.length > 0) {
+    hdOrBelow.sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth);
+    return hdOrBelow[0].url;
+  }
+  const aboveHd = variants.filter((v) => v.height > 1080);
+  if (aboveHd.length > 0) {
+    aboveHd.sort((a, b) => a.height - b.height || b.bandwidth - a.bandwidth);
+    return aboveHd[0].url;
+  }
+  variants.sort((a, b) => b.bandwidth - a.bandwidth);
+  return variants[0].url;
 }
 
 function hasSeparateAudioTracks(masterText: string): boolean {

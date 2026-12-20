@@ -5,6 +5,7 @@ const SUPPORTED_HOST_RE =
   /(?:^|\.)(?:streamwish|hglink|hgplaycdn|wishembed|vidhide|morencius|filelions|dhtpre|peytone|earnvid|movearn|wishfast|swdyu|swhoi|awish)\.[a-z]{2,}$/i;
 
 const CACHE_TTL_MS = 15 * 60 * 1000;
+const NEGATIVE_CACHE_TTL_MS = 60 * 1000;
 const CACHE_MAX_ENTRIES = 200;
 
 interface StreamWishHlsCacheEntry {
@@ -187,8 +188,11 @@ export async function extractDirectStreamWishHls(
   if (!embedUrl || !isStreamWishOrVidHideUrl(embedUrl)) return null;
 
   const cached = hlsCache.get(embedUrl);
-  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
-    return cached.value;
+  if (cached) {
+    const ttl = cached.value ? CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
+    if (Date.now() - cached.ts < ttl) {
+      return cached.value;
+    }
   }
 
   let initialOrigin = 'https://hgplaycdn.com';
@@ -196,18 +200,26 @@ export async function extractDirectStreamWishHls(
     initialOrigin = new URL(embedUrl).origin;
   } catch {}
 
-  let page = await fetchEmbedHtml(embedUrl, `${initialOrigin}/`, 5000);
+  // Salto directo a hgplaycdn.com/e/<id> si es streamwish/hglink (evita perder 1-2s en el stub "Loading...")
+  let page: { finalUrl: string; html: string } | null = null;
+  const directSwId = embedUrl.match(/(?:streamwish|hglink)\.[a-z]+\/(?:e|embed)\/([a-z0-9]+)/i)?.[1];
+  if (directSwId) {
+    page = await fetchEmbedHtml(`https://hgplaycdn.com/e/${directSwId}`, 'https://hgplaycdn.com/', 5000);
+  }
+  if (!page) {
+    page = await fetchEmbedHtml(embedUrl, `${initialOrigin}/`, 5000);
+  }
   if (!page) {
     setBounded(embedUrl, null);
     return null;
   }
 
-  // Si devuelve el stub "Loading..." (ej. streamwish.to/e/<id> o hglink.to/e/<id>), saltar directo a hgplaycdn.com/e/<id>
+  // Fallback si todavía devolvió el stub "Loading..."
   const isLoadingStub =
     page.html.length < 2500 &&
     /<title>\s*loading/i.test(page.html) &&
     !page.html.includes('eval(function(p,a,c,k,e,');
-  if (isLoadingStub) {
+  if (isLoadingStub && !directSwId) {
     const idMatch = embedUrl.match(/\/(?:e|embed)\/([a-z0-9]+)/i);
     if (idMatch?.[1]) {
       const hgUrl = `https://hgplaycdn.com/e/${idMatch[1]}`;
@@ -227,11 +239,10 @@ export async function extractDirectStreamWishHls(
   const unpacked = unpackDeanEdwards(page.html);
   const candidates = extractCandidateLinks(unpacked || page.html, embedOrigin);
   if (candidates.length === 0 && unpacked) {
-    // Fallback por si hay links en el HTML plano fuera del packer
     candidates.push(...extractCandidateLinks(page.html, embedOrigin));
   }
 
-  for (const cand of candidates.slice(0, 4)) {
+  const probeCandidate = async (cand: { key: string; url: string }): Promise<{ key: string; m3u8Url: string } | null> => {
     try {
       const r = await fetch(cand.url, {
         method: 'GET',
@@ -246,13 +257,12 @@ export async function extractDirectStreamWishHls(
       });
       if (!r.ok) {
         try { await r.body?.cancel(); } catch {}
-        continue;
+        return null;
       }
       const txt = await r.text();
-      if (!txt.trimStart().startsWith('#EXTM3U')) continue;
+      if (!txt.trimStart().startsWith('#EXTM3U')) return null;
       const masterFinalUrl = r.url || cand.url;
 
-      // Resolver variante si es master playlist (#EXT-X-STREAM-INF) y validar 2 segmentos reales (seg[2] y mitad)
       let mediaText = txt;
       let mediaFinalUrl = masterFinalUrl;
       if (txt.includes('#EXT-X-STREAM-INF')) {
@@ -260,12 +270,12 @@ export async function extractDirectStreamWishHls(
           .split(/\r?\n/)
           .map((l) => l.trim())
           .find((l) => l && !l.startsWith('#'));
-        if (!firstVariantLine) continue;
+        if (!firstVariantLine) return null;
         let variantUrl = firstVariantLine;
         try {
           variantUrl = new URL(firstVariantLine, masterFinalUrl).toString();
         } catch {
-          continue;
+          return null;
         }
         const vr = await fetch(variantUrl, {
           method: 'GET',
@@ -280,10 +290,10 @@ export async function extractDirectStreamWishHls(
         });
         if (!vr.ok) {
           try { await vr.body?.cancel(); } catch {}
-          continue;
+          return null;
         }
         const vt = await vr.text();
-        if (!vt.trimStart().startsWith('#EXTM3U')) continue;
+        if (!vt.trimStart().startsWith('#EXTM3U')) return null;
         mediaText = vt;
         mediaFinalUrl = vr.url || variantUrl;
       }
@@ -292,7 +302,7 @@ export async function extractDirectStreamWishHls(
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter((l) => l && !l.startsWith('#'));
-      if (rawSegs.length === 0) continue;
+      if (rawSegs.length === 0) return null;
 
       const toAbs = (s: string) => {
         try {
@@ -309,19 +319,32 @@ export async function extractDirectStreamWishHls(
         const midPick = toAbs(rawSegs[Math.floor(rawSegs.length / 2)]);
         if (midPick && midPick !== firstPick) probeUrls.push(midPick);
       }
-      if (probeUrls.length === 0) continue;
+      if (probeUrls.length === 0) return null;
 
       const checks = await Promise.all(
         probeUrls.map((su) => probeHlsSegment(su, referer, embedOrigin))
       );
-      if (!checks.every(Boolean)) continue;
+      if (!checks.every(Boolean)) return null;
 
-      const result = { m3u8Url: masterFinalUrl, referer };
-      setBounded(embedUrl, result);
-      return result;
+      return { key: cand.key, m3u8Url: masterFinalUrl };
     } catch {
-      // Probar siguiente candidato
+      return null;
     }
+  };
+
+  // Sondear candidatos en paralelo para que un timeout en hls2 no bloquee a hls3/hls4
+  const probeResults = await Promise.all(candidates.slice(0, 4).map((c) => probeCandidate(c)));
+  const validWinners = probeResults.filter((x): x is { key: string; m3u8Url: string } => Boolean(x));
+  if (validWinners.length > 0) {
+    const rankOrder = ['hls2', 'hls3', 'hls4', 'direct'];
+    validWinners.sort((a, b) => {
+      const ra = rankOrder.indexOf(a.key);
+      const rb = rankOrder.indexOf(b.key);
+      return (ra === -1 ? 99 : ra) - (rb === -1 ? 99 : rb);
+    });
+    const result = { m3u8Url: validWinners[0].m3u8Url, referer };
+    setBounded(embedUrl, result);
+    return result;
   }
 
   setBounded(embedUrl, null);
