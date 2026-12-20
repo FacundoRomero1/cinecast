@@ -499,7 +499,7 @@ const GAMBLING_SHIELD = `(function(){
   var REAL_CAPTCHA_HOST_RE = /challenges\\.cloudflare\\.com|turnstile|recaptcha|hcaptcha|altcha/i;
   var IS_REAL_CAPTCHA_HOST = REAL_CAPTCHA_HOST_RE.test(location.href);
   var FAKE_VERIF_RE = /(?:confirm you'?re not a robot[\\s\\S]{0,180}(?:enter the verification code|resend code\\s*\\d+:\\d+)|comprobando la seguridad de la conexi[oó]n[\\s\\S]{0,220}no soy un robot)/i;
-  var SCARE_RE = /ad\\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension|un paso m[aá]s|vaya a captcha|no soy un robot|confirme que no es un robot|disable adblock|desactiva tu adblock|mayor de 18|eres mayor de 18|confirma que eres|clic en "?permitir"?|pulsa permitir|click allow|allow notifications|permitir notificaciones|notificaciones push|confirm you are 18|tu dispositivo est[aá] infectado|confirm you'?re not a robot|enter the verification code|resend code\\s*\\d+:\\d+/i;
+  var SCARE_RE = /ad\\s*blocker|desbloquear el contenido|instala la extensi[oó]n|agregar extensi[oó]n|disponible en la chrome web store|install.*browser.*extension|un paso m[aá]s|vaya a captcha|no soy un robot|confirme que no es un robot|disable adblock|desactiva tu adblock|mayor de 18|eres mayor de 18|confirma que eres|su pago ha aumentado|pago ha aumentado|date prisa para recuperar|clic en "?permitir"?|pulsa permitir|click allow|allow notifications|permitir notificaciones|notificaciones push|confirm you are 18|tu dispositivo est[aá] infectado|confirm you'?re not a robot|enter the verification code|resend code\\s*\\d+:\\d+/i;
 
   function hasRealCaptchaWidget(el){
     try {
@@ -2319,6 +2319,7 @@ ipcMain.handle('get-real-media-state', async () => {
   let best = null;
   let anyEmbedUnavailable = false;
   let anyEmbedConnecting = false;
+  let hostileInfo = null;
   for (const frame of frames) {
     try {
       const res = await frame.executeJavaScript(`(() => {
@@ -2356,6 +2357,17 @@ ipcMain.handle('get-real-media-state', async () => {
             'has been removed', 'was removed',
             'archivo no encontrado', 'video no disponible', 'vídeo no disponible'
           ];
+          const HOSTILE_MARKERS = [
+            'mayor de 18', 'confirma que eres', 'su pago ha aumentado', 'pago ha aumentado',
+            'date prisa para recuperar', 'solo funciona embebido', 'solo funciona en navegador',
+            'no se puede abrir directo', 'only works in browser', 'leading video hosting service',
+            'tu dispositivo est', 'has ganado', 'ganaste un', 'allow notifications', 'permitir notificaciones',
+            'buy this domain', 'domain is for sale'
+          ];
+          const hostileHit = HOSTILE_MARKERS.find((m) => txt.includes(m));
+          if (hostileHit) {
+            return { found: false, hostile: true, reason: hostileHit, frameUrl: location.href || '' };
+          }
           if (DEAD_MARKERS.some((m) => txt.includes(m))) {
             return { found: false, unavailable: true, frameUrl: location.href || '' };
           }
@@ -2369,6 +2381,8 @@ ipcMain.handle('get-real-media-state', async () => {
         if (!best || res.isPlaying || res.currentTime > best.currentTime) {
           best = res;
         }
+      } else if (res && res.hostile) {
+        hostileInfo = { reason: res.reason, frameUrl: res.frameUrl };
       } else if (res && res.unavailable) {
         anyEmbedUnavailable = true;
       } else if (res && res.connecting) {
@@ -2378,6 +2392,9 @@ ipcMain.handle('get-real-media-state', async () => {
   }
   if (best) {
     return { ...best, detectedTracks: lastDetectedTracks };
+  }
+  if (hostileInfo) {
+    return { found: false, hostile: true, hostileReason: hostileInfo.reason, hostileFrame: hostileInfo.frameUrl, detectedTracks: lastDetectedTracks };
   }
   if (anyEmbedUnavailable) {
     return { found: false, unavailable: true, detectedTracks: lastDetectedTracks };

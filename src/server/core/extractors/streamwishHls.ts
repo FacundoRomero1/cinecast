@@ -205,7 +205,10 @@ async function probeHlsSegment(
     }
     const buf = new Uint8Array(await r.arrayBuffer());
     if (buf.byteLength < 8192) return false;
-    return hasValidMpegTsSync(buf);
+    if (hasValidMpegTsSync(buf)) return true;
+    // fMP4 / CMAF: caja ftyp/styp/moof/moov en los bytes 4-8
+    const box = String.fromCharCode(buf[4], buf[5], buf[6], buf[7]);
+    return /^(ftyp|styp|moof|moov)$/.test(box);
   } catch {
     return false;
   }

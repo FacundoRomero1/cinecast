@@ -336,7 +336,7 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
       title={title}
       partition="persist:videosession"
       style={{ width: '100%', height: '100%', border: 'none', background: '#000' }}
-      allowpopups={true}
+      allowpopups={false}
     />
   );
 };
@@ -1019,6 +1019,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return /\banime\b/i.test(name);
     });
     if (hasExplicitAnimeGenre) return true;
+    // Franquicias de anime conocidas: no depender de que el catalogo traiga genero/idioma de origen.
+    const titleForAnime = String(media.title || (media as any).originalTitle || '');
+    if (/\b(dragon ball|naruto|one piece|bleach|saint seiya|digimon|pokemon|pok[eé]mon|fairy tail|hunter x hunter|jujutsu kaisen|demon slayer|attack on titan|shingeki|my hero academia|boku no hero|black clover|yu-?gi-?oh|sailor moon|fullmetal|death note|tokyo ghoul)\b/i.test(titleForAnime) && !/live.?action/i.test(titleForAnime)) return true;
     const hasAnimationGenre = rawGenres.some((g: any) => {
       if (typeof g === 'number') return g === 16;
       const name = typeof g === 'string' ? g : String(g?.name || '');
@@ -1112,6 +1115,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const resolveMs = Math.max(0, resTime - mount);
       const frameMs = Math.max(0, firstFrameTimeRef.current - resTime);
       const totalMs = Math.max(0, firstFrameTimeRef.current - mount);
+      recordPlayerEvent('TTFF', `primer frame (${source})`, { totalMs, resolveMs, frameMs, srv: activeServerRef.current?.name });
       console.log(`[PlaybackTiming] PRIMER_FRAME source="${source}" totalMs=${totalMs} resolveMs=${resolveMs} frameMs=${frameMs} replacedAfterWatching=${replacedAfterWatchingCountRef.current}`);
     }
 
@@ -1951,7 +1955,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }
             }
             if (preferredAudioLang === 'latino' && !mmLatinoServer && !mmEmbedLatino && !hasAnimeLatino) {
-              triggerSignalToast('Este episodio no está disponible en Latino · Reproduciendo en Sub Español');
+              triggerSignalToast('Sin doblaje Latino disponible por ahora · Reproduciendo en Sub Español');
             }
             setIsResolving(false);
             setIsPlaying(true);
@@ -2161,7 +2165,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const deadlineTimer = setTimeout(() => {
         deadlineExpired = true;
         mmDeadlineController.abort();
-      }, 20000);
+      }, 9000);
       const onParentAbort = () => mmDeadlineController.abort();
       abortController.signal.addEventListener('abort', onParentAbort, { once: true });
 
@@ -2398,6 +2402,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const autoSkipCountRef = useRef<number>(0);
   const consecutiveUnavailableCountRef = useRef<number>(0);
   const iframeLoadedAtRef = useRef<number>(Date.now());
+  // Prueba de reproduccion real en iframes (Electron): suma de avance de currentTime por servidor
+  const iframeProofRef = useRef<{ key: string; lastT: number; accum: number }>({ key: '', lastT: -1, accum: 0 });
 
   const [subtitlesEnabled, setSubtitlesEnabled] = useState<boolean>(() => {
     try {
@@ -2694,7 +2700,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const budgetMs = unavailableWarning
       ? 6000
       : waitingForEmbedFrame
-        ? 8000
+        ? 10000
         : 20000;
 
     const timer = setTimeout(() => {
@@ -2704,7 +2710,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const causeLabel = unavailableWarning
         ? 'Aún no está disponible (presupuesto 6s agotado)'
         : waitingForEmbedFrame
-          ? 'Timeout de embed sin frame (>8s)'
+          ? 'Timeout de embed sin frame (>10s)'
           : 'Timeout de estado de espera (>20s)';
       console.warn(`[VideoPlayer] [WATCHDOG] ${causeLabel}. Liberando estados y rotando servidor...`);
       setIsResolving(false);
@@ -3012,6 +3018,84 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       });
     } catch (_) { }
   }, [isIframeMode]);
+
+  // Watchdog de audio: video que avanza pero sin audio decodificado (Chromium/Electron).
+  // 1) reintenta volumen; 2) si persiste ~15s, rota de servidor. Si la API no existe, no hace nada.
+  useEffect(() => {
+    if (isIframeMode) return;
+    let lastT = -1;
+    let silentTicks = 0;
+    let remedied = false;
+    let audioOkLogged = false;
+    const id = setInterval(() => {
+      const v = videoRef.current as any;
+      if (!v || v.paused || v.ended || v.currentTime < 3 || mediaRef.current?.category === 'live_tv') { silentTicks = 0; lastT = -1; return; }
+      const advancing = lastT >= 0 && v.currentTime > lastT + 1;
+      lastT = v.currentTime;
+      const dec = v.webkitAudioDecodedByteCount;
+      if (typeof dec !== 'number' || !advancing) return;
+      const shouldBeAudible = !audioSettingsRef.current?.isMuted && Number(audioSettingsRef.current?.volume ?? 100) > 0;
+      if (!shouldBeAudible || dec > 0) {
+        silentTicks = 0;
+        if (dec > 0 && !audioOkLogged) { audioOkLogged = true; recordPlayerEvent('AUDIO', 'audio ok (bytes decodificados)', { dec, srv: activeServerRef.current?.name }); }
+        return;
+      }
+      silentTicks++;
+      if (silentTicks === 2 && !remedied) {
+        remedied = true;
+        recordPlayerEvent('AUDIO', 'sin audio decodificado: reintentando volumen', { muted: v.muted, vol: v.volume, dec });
+        try { applyVolumeToElement(v); } catch (_) { }
+      } else if (silentTicks >= 5) {
+        silentTicks = 0;
+        recordPlayerEvent('AUDIO', 'sin pista de audio -> rotando servidor', { dec });
+        advanceToNextServerRef.current?.('Sin audio en este servidor');
+      }
+    }, 3000);
+    return () => clearInterval(id);
+  }, [isIframeMode, videoSrc, applyVolumeToElement]);
+
+  // Telemetria de carteles y del boton de play central (para el resumen automatico del grabador)
+  useEffect(() => {
+    const active: Array<[string, boolean]> = [
+      ['Sin audio Latino/Castellano (cartel)', noSpanishAudio],
+      ['Contenido no disponible en este servidor', unavailableWarning],
+      ['Cloudflare/verificacion', cfWarning],
+      ['Captcha requerido', captchaRequired],
+      ['Señal caida', tvSignalDown],
+      ['Ningun servidor respondio', allServersExhausted],
+    ];
+    for (const [txt, on] of active) {
+      if (on) recordPlayerEvent('OVERLAY', txt, { srv: activeServerRef.current?.name });
+    }
+  }, [noSpanishAudio, unavailableWarning, cfWarning, captchaRequired, tvSignalDown, allServersExhausted]);
+
+  const playBtnVisible = !isPlaying && !isIframeMode && !isResolving && !isVideoBuffering;
+  useEffect(() => {
+    recordPlayerEvent('PLAY_BTN', playBtnVisible ? 'boton play central visible' : 'boton play central oculto', { visible: playBtnVisible, srv: activeServerRef.current?.name });
+  }, [playBtnVisible]);
+
+  // Regla de las 60 s: si en 60 s desde que se abre el titulo/episodio no hubo ninguna reproduccion real,
+  // se corta la rotacion y se muestra el aviso con acciones claras (reintentar / siguiente / volver).
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (allServersExhaustedRef.current) return;
+      const v = videoRef.current;
+      const nativePlaying = Boolean(v && !v.paused && v.currentTime > 0.5 && v.readyState >= 3);
+      const nativePausedByUser = Boolean(v && v.paused && v.currentTime > 0.5);
+      if (nativePlaying || nativePausedByUser) return;
+      // En iframes sin puente Electron (web/Android) no hay forma de saber si reproduce: no cortar a ciegas.
+      const onIframe = (activeServerRef.current as any)?.type === 'iframe';
+      if (onIframe && (!(window as any).electronAPI || firstFrameTimeRef.current > 0)) return;
+      recordPlayerEvent('RULE_VIOLATION', 'R60: sin reproduccion real en 60s, mostrando aviso', { srv: activeServerRef.current?.name });
+      allServersExhaustedRef.current = true;
+      setAllServersExhausted(true);
+      setIsResolving(false);
+      setIsGhostExtracting(false);
+      setCaptchaRequired(false);
+      setForceShowServerSelector(true);
+    }, 60000);
+    return () => clearTimeout(t);
+  }, [media.id, selectedSeason, selectedEpisode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Motor de audio: init sin destruir grafo en mismo <video> ────────────
   useEffect(() => {
@@ -3476,7 +3560,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       switchedLangFallback = nextIdx !== -1 && prefAudioLang === 'latino';
     }
 
-    if (autoAdvanceCountRef.current >= 6 || nextIdx === -1 || servers.length <= 1) {
+    if (autoAdvanceCountRef.current >= Math.max(6, servers.length) || nextIdx === -1 || servers.length <= 1) {
       console.warn(`[AutoAdvance] Ciclo cerrado (${autoAdvanceCountRef.current} intentos, ${servers.length} servidores). Sin servidores disponibles.`);
       allServersExhaustedRef.current = true;
       setShowControls(true);
@@ -3773,10 +3857,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           let isHlsSettled = false;
           let manifestTimer: ReturnType<typeof setTimeout> | null = null;
           let hardLimitTimer: ReturnType<typeof setTimeout> | null = null;
+          let proofTimer: ReturnType<typeof setInterval> | null = null;
 
           const markHlsSuccess = (source: string) => {
             if (isHlsSettled || isCancelled) return;
             isHlsSettled = true;
+            if (proofTimer) { clearInterval(proofTimer); proofTimer = null; }
             if (hlsErrorTimeoutRef.current) {
               clearTimeout(hlsErrorTimeoutRef.current);
               hlsErrorTimeoutRef.current = null;
@@ -3852,6 +3938,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
               console.warn(`[VideoPlayer] Video HLS congelado en ${currentVideo?.currentTime ?? 0}s (readyState=${currentVideo?.readyState ?? 0}) tras 5s: confirmando fallo por "${reason}".`);
               isHlsSettled = true;
+              if (proofTimer) { clearInterval(proofTimer); proofTimer = null; }
               if (manifestTimer) { clearTimeout(manifestTimer); manifestTimer = null; }
               if (hardLimitTimer) { clearTimeout(hardLimitTimer); hardLimitTimer = null; }
 
@@ -3895,6 +3982,28 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           }, 12000);
 
           hlsSuccessCallbackRef.current = markHlsSuccess;
+
+          // PRUEBA REAL de reproduccion: el HLS solo se da por sano cuando el video AVANZA >= 2 s
+          // (no al llegar metadata ni al bufferear el primer fragmento, que no garantizan imagen).
+          {
+            let proofAccum = 0;
+            let proofLastT = -1;
+            proofTimer = setInterval(() => {
+              if (isCancelled || isHlsSettled) { if (proofTimer) { clearInterval(proofTimer); proofTimer = null; } return; }
+              const pv = videoRef.current;
+              if (!pv) return;
+              const t = pv.currentTime;
+              if (!pv.paused && pv.readyState >= 3 && proofLastT >= 0) {
+                const dt = t - proofLastT;
+                if (dt > 0 && dt < 1.5) proofAccum += dt;
+              }
+              proofLastT = t;
+              if (proofAccum >= 2) {
+                recordPlayerEvent('PROOF', 'reproduccion real confirmada', { srv: activeServerRef.current?.name, t: Number(t.toFixed(1)) });
+                markHlsSuccess('proof');
+              }
+            }, 500);
+          }
 
           const reseekStart = pendingMmReseekTimeRef.current > 0 ? pendingMmReseekTimeRef.current : -1;
           const isLiveStream = mediaRef.current?.category === 'live_tv';
@@ -4043,7 +4152,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           });
           // Requisito 3: Éxito en FRAG_BUFFERED o en loadedmetadata
           hlsInstance.on(Hls.Events.FRAG_BUFFERED, () => {
-            markHlsSuccess('FRAG_BUFFERED');
+            // El exito ya no se declara aqui: lo confirma la prueba de avance (proofTimer).
           });
           // Requisito 3: Fallo en ERROR fatal o fragmentos fallidos
           hlsInstance.on(Hls.Events.ERROR, (_e, data) => {
@@ -4393,9 +4502,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const st = await api.getEmbedStatus();
       if (cancelled || !st?.ok) return;
 
-      if ((st as any).readyState >= 2 || (typeof st.currentTime === 'number' && st.currentTime > 0.5)) {
-        recordFirstFrame('embed-status-ready');
-      }
+      // (sin recordFirstFrame aqui: readyState/currentTime sueltos no prueban reproduccion; lo hace el sondeo de avance)
 
       if (st.contentUnavailable) {
         setUnavailableWarning(true);
@@ -5136,6 +5243,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
       // Si el embed cayó en "Ninguna opción responde", "video bloqueado por derechos de autor" (ok.ru),
       // "temporarily unavailable" (sendvid) o archivo borrado, rotar automáticamente al siguiente espejo.
+      // Overlay hostil dentro del embed (popup +18, estafa de pago, landing de hosting, "solo funciona en navegador"): rotar ya.
+      if (isIframeMode && (realState as any)?.hostile && !allServersExhaustedRef.current && Date.now() - iframeLoadedAtRef.current > 1500) {
+        const curSrv = availableServersRef.current[activeServerIndexRef.current];
+        const curKey = curSrv ? getServerEpisodeKey(curSrv) : '';
+        if (curKey && !failedServersForEpisodeRef.current.has(curKey)) {
+          failedServersForEpisodeRef.current.add(curKey);
+          recordPlayerEvent('OVERLAY', 'cartel hostil en embed -> rotando', { reason: (realState as any).hostileReason, frame: String((realState as any).hostileFrame || '').slice(0, 120), srv: curSrv?.name });
+          advanceToNextServerRef.current('Cartel hostil en el reproductor: ' + ((realState as any).hostileReason || 'popup'));
+          return;
+        }
+      }
       if (isIframeMode && (realState as any)?.unavailable && !allServersExhaustedRef.current) {
         const curSrv = availableServersRef.current[activeServerIndexRef.current];
         const curKey = curSrv ? getServerEpisodeKey(curSrv) : '';
@@ -5174,8 +5292,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }
         setIsPlaying(realState.isPlaying);
 
-        if (realState.isPlaying && (realState.currentTime > 0.5 || (realState as any).readyState >= 2)) {
-          recordFirstFrame('iframe-realstate-frame');
+        // Prueba real: el video del embed debe AVANZAR >= 2 s (no basta con tener metadata o readyState).
+        {
+          const pr = iframeProofRef.current;
+          const pkey = String(activeServerRef.current?.url || activeEmbedUrl || '');
+          if (pr.key !== pkey) { pr.key = pkey; pr.lastT = -1; pr.accum = 0; }
+          if (realState.isPlaying && (realState as any).readyState >= 3 && pr.lastT >= 0) {
+            const dt = realState.currentTime - pr.lastT;
+            if (dt > 0 && dt < 2.5) pr.accum += dt;
+          }
+          pr.lastT = realState.currentTime;
+          if (pr.accum >= 2) {
+            if (!firstFrameTimeRef.current) recordPlayerEvent('PROOF', 'iframe reproduce de verdad', { srv: activeServerRef.current?.name, t: Number(realState.currentTime.toFixed(1)) });
+            recordFirstFrame('iframe-realstate-frame');
+          }
         }
 
         // Si el video está en play y avanza, descartar el cartel pegajoso de "Reanudando en..."
@@ -5431,7 +5561,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [isPlaying]);
 
   useEffect(() => {
-    if (!showControls || isTopBarHidden || !isPlaying || isPointerOverPanel || showSettingsMenu || isVideoBuffering) {
+    if (!showControls || isTopBarHidden || !isPlaying || isPointerOverPanel || showSettingsMenu || (isVideoBuffering && !isIframeMode)) {
       if (controlsTimeoutRef.current) {
         clearTimeout(controlsTimeoutRef.current);
         controlsTimeoutRef.current = null;
@@ -5447,7 +5577,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         controlsTimeoutRef.current = null;
       }
     };
-  }, [showControls, isTopBarHidden, isPlaying, isPointerOverPanel, showSettingsMenu, isVideoBuffering, isMobilePhone, scheduleAutoHide]);
+  }, [showControls, isTopBarHidden, isPlaying, isPointerOverPanel, showSettingsMenu, isVideoBuffering, isIframeMode, isMobilePhone, scheduleAutoHide]);
 
   const handleMouseMove = useCallback(() => {
     panelGracePendingRef.current = false;
@@ -6085,6 +6215,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             handleTimeUpdate();
             const v = videoRef.current;
             if (v && v.currentTime > 0) {
+              // Si el video avanza de verdad, el estado visual debe reflejarlo (evita play central clavado)
+              if (!v.paused) setIsPlaying(true);
               setIsVideoBuffering(false);
               lastRealTimeRef.current = v.currentTime;
               if (hlsErrorTimeoutRef.current) {
@@ -6121,7 +6253,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               advanceToNextServerRef.current('Clip corto anti-hotlink detectado');
               return;
             }
-            hlsSuccessCallbackRef.current?.('loadedmetadata');
+            if (isTestDirectMeta) hlsSuccessCallbackRef.current?.('loadedmetadata');
             recordFirstFrame('loadedmetadata');
             console.log(`[VideoPlayer] loadedmetadata recibido para "${activeServer.name}" (id=${(activeServer as any).id})`);
             if (videoRef.current) setDuration(videoRef.current.duration);

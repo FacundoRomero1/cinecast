@@ -48,14 +48,14 @@ const REAL_ACCEPT_LANG = 'es-419,es;q=0.9';
 
 const UI_TTL_MS = 6 * 60 * 60 * 1000; // 6 h
 const SERVERS_CACHE_TTL_MS = 4 * 60 * 1000; // 4 min (lista positiva)
-const NEGATIVE_SERVERS_TTL_MS = 24 * 60 * 60 * 1000; // 24 h (servers: [])
+const NEGATIVE_SERVERS_TTL_MS = 30 * 60 * 1000; // 30 min (lista vacia puede ser transitoria) (servers: [])
 const DEADLINE_COOLDOWN_TTL_MS = 30 * 1000; // 30 s tras deadline vencido (evita bloquear 10 min por un hipo)
 const SNAPSHOT_TTL_MS = 4 * 60 * 60 * 1000; // 4 h
 const SNAPSHOT_MAX_ENTRIES = 40;
-const HARVEST_TIMEOUT_MS = 10_000; // Deadline duro cosecha: 10 s
-const MINT_DEADLINE_MS = 9_500; // Deadline mint: 9.5 s (mirrors tras Cloudflare tardan 3-5 s)
+const HARVEST_TIMEOUT_MS = 6_000; // Deadline duro cosecha: 6 s
+const MINT_DEADLINE_MS = 6_500; // Deadline mint: 9.5 s (mirrors tras Cloudflare tardan 3-5 s)
 const SEGMENT_PROBE_TIMEOUT_MS = 4_500; // P10.2: validar primer segmento real (200/206 + bytes reales)
-const SERVERS_FETCH_TIMEOUT_MS = 9_000;
+const SERVERS_FETCH_TIMEOUT_MS = 5_000;
 const MAX_MINT_ATTEMPTS = 3;
 
 const UI_DISK_CACHE_PATH = path.join(os.tmpdir(), 'cinecast-mm-ui-cache-v1.json');
@@ -539,7 +539,7 @@ async function harvestUiViaHttp(
   signal?: AbortSignal
 ): Promise<string | null> {
   try {
-    const timeoutSig = AbortSignal.timeout(6_500);
+    const timeoutSig = AbortSignal.timeout(3_500);
     const effectiveSignal = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
     const res = await fetch(embedUrl, {
       method: 'GET',
@@ -1313,8 +1313,8 @@ export async function mintSnapshot(
   });
 
   const mintDeadlineMs = opts.mintDeadlineMs ?? MINT_DEADLINE_MS;
-  const overallBudgetMs = opts.mintDeadlineMs ?? 14_000;
-  const maxAttempts = Math.min(opts.serverName ? 2 : 8, candidates.length);
+  const overallBudgetMs = opts.mintDeadlineMs ?? 8_000;
+  const maxAttempts = Math.min(opts.serverName ? 2 : 4, candidates.length);
   const selectedCandidates = candidates.slice(0, maxAttempts);
   let refreshedListOn410 = false;
   let hadTimeoutAbort = false;

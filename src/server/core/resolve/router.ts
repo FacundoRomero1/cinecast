@@ -773,7 +773,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
       return;
     }
 
-    const withDeadline = <T,>(promise: Promise<T>, fallback: T, ms = 6500): Promise<T> =>
+    const withDeadline = <T,>(promise: Promise<T>, fallback: T, ms = 4500): Promise<T> =>
       Promise.race([
         promise.catch(() => fallback),
         new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
@@ -808,10 +808,10 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
 
     try {
       const [playLatinList, poseidonList, embed69List, fuegoList] = await Promise.all([
-        withDeadline(resolvePlayLatinSrc(tmdbId, mediaType, season, episode, imdbId || undefined), [], 7000),
-        withDeadline(resolvePoseidonHd(tmdbId, mediaType, season, episode), [], 6500),
-        withDeadline(resolveEmbed69(tmdbId, mediaType, season, episode, imdbId || undefined), [], 6500),
-        withDeadline(fetchFuegoCineBranch(), [], 6500),
+        withDeadline(resolvePlayLatinSrc(tmdbId, mediaType, season, episode, imdbId || undefined), [], 5000),
+        withDeadline(resolvePoseidonHd(tmdbId, mediaType, season, episode), [], 4500),
+        withDeadline(resolveEmbed69(tmdbId, mediaType, season, episode, imdbId || undefined), [], 4500),
+        withDeadline(fetchFuegoCineBranch(), [], 4500),
       ]);
 
       const combined = [...playLatinList, ...poseidonList, ...embed69List, ...fuegoList];
@@ -846,7 +846,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
         .filter(
           (srv) =>
             isStreamWishOrVidHideUrl(srv.url) ||
-            /dropload|dr0pstream|supervideo|superplayer|vidara|streamwish|vidhide|hgplay|hglink/i.test(srv.name)
+            /dropload|dr0pstream|supervideo|superplayer|vidara|streamwish|vidhide|hgplay|hglink|dood/i.test(srv.name + " " + srv.url)
         )
         .sort((a, b) => langRank(a.language) - langRank(b.language) || hostRank(a) - hostRank(b))
         .slice(0, 6);
@@ -855,7 +855,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
         const upgradeMap = new Map<string, { m3u8Url: string; referer: string; durationSec?: number }>();
         await Promise.all(
           swCandidates.map(async (srv) => {
-            const direct = await withDeadline(extractDirectStreamWishHls(srv.url), null, 8500);
+            const direct = await withDeadline(extractDirectStreamWishHls(srv.url), null, 5500);
             if (direct?.m3u8Url) {
               upgradeMap.set(srv.url, direct);
             }

@@ -93,6 +93,8 @@ export async function resolveAnimeServers(
   console.log(`[AnimeOrchestrator] Consultando fuentes de anime para "${title}" (tmdbId=${tmdbId}, ep=${episode}, T${season}E${localEpisode ?? episode}, runtime=${expectedRuntimeMinutes}m)...`);
 
   // Consultar en paralelo a JKAnime, AnimeAV1, AnimeFLV (3.5s), AnimeLatinoHD, Latanime y TioAnime (6s)
+  const dl = <T,>(p: Promise<T[]>, ms = 7000): Promise<T[]> =>
+    Promise.race<T[]>([p.catch(() => [] as T[]), new Promise<T[]>((r) => setTimeout(() => r([] as T[]), ms))]);
   const animeFlvWithDeadline = Promise.race<AnimeServer[]>([
     getAnimeFLVServers(title, episode),
     new Promise<AnimeServer[]>((resolve) => setTimeout(() => resolve([]), 3500)),
@@ -102,11 +104,11 @@ export async function resolveAnimeServers(
     new Promise<AnimeServer[]>((resolve) => setTimeout(() => resolve([]), 6000)),
   ]);
   const [jkSettled, av1Settled, flvSettled, latinoSettled, latanimeSettled, tioSettled] = await Promise.allSettled([
-    getJKAnimeServers(title, episode),
-    getAnimeAV1Servers(title, episode),
+    dl(getJKAnimeServers(title, episode)),
+    dl(getAnimeAV1Servers(title, episode)),
     animeFlvWithDeadline,
-    getAnimeLatinoServers(title, episode, tmdbId),
-    getLatanimeServers(title, episode, tmdbId, season, localEpisode),
+    dl(getAnimeLatinoServers(title, episode, tmdbId)),
+    dl(getLatanimeServers(title, episode, tmdbId, season, localEpisode)),
     tioAnimeWithDeadline,
   ]);
 
