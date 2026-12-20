@@ -174,7 +174,7 @@ export const AppRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   // Limpiar cachés/penalizaciones de servidores al instalar una actualización (conserva sesión, perfiles e historial)
   useEffect(() => {
     try {
-      const CURRENT_CLIENT_VER = '1.2.28';
+      const CURRENT_CLIENT_VER = '1.2.29';
       const lastVer = localStorage.getItem('cinecast_last_app_version');
       if (lastVer !== CURRENT_CLIENT_VER) {
         const keysToRemove: string[] = [];

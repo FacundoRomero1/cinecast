@@ -3069,6 +3069,57 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [noSpanishAudio, unavailableWarning, cfWarning, captchaRequired, tvSignalDown, allServersExhausted]);
 
+  // Auto-reporte: cuando sale la pantalla "ningun servidor respondio", el episodio se marca como caido
+  // (panel local + panel de licencias) una sola vez por titulo/temporada/episodio.
+  const autoReportedKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!allServersExhausted) return;
+    if (mediaRef.current?.category === 'live_tv') return;
+    const sNum = isSeriesOrAnime ? selectedSeasonRef.current : undefined;
+    const eNum = isSeriesOrAnime ? selectedEpisodeRef.current : undefined;
+    const key = `${tmdbIdToUse || media.id}|${sNum ?? '-'}|${eNum ?? '-'}`;
+    if (autoReportedKeyRef.current === key) return;
+    autoReportedKeyRef.current = key;
+    try {
+      const srv = activeServerRef.current;
+      const repSession = getSession();
+      const repCached = getCachedStatus();
+      const repDevice = getDeviceInfo();
+      const platform = repDevice.platform || repDevice.name || undefined;
+      fetch('/api/report-broken', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tmdbId: tmdbIdToUse || null,
+          title: media.title,
+          type: resolveType,
+          season: sNum,
+          episode: eNum,
+          serverName: srv?.name || '',
+          serverUrl: srv?.url || '',
+          reason: 'auto_ningun_servidor_respondio',
+          buildMarker: (window as any).__cinecastBuild || undefined,
+          username: repCached?.username || repSession?.username || undefined,
+          platform,
+        }),
+      }).catch(() => {});
+      submitLicenseClientReport({
+        kind: 'broken',
+        category: 'broken_media',
+        message: `Auto: ningun servidor respondio (${srv?.name || 'sin servidor'})`,
+        title: media.title,
+        tmdbId: tmdbIdToUse || null,
+        season: sNum,
+        episode: eNum,
+        serverName: srv?.name || '',
+        serverUrl: srv?.url || '',
+        buildId: (window as any).__cinecastBuild || undefined,
+        platform,
+      });
+      recordPlayerEvent('REPORT', 'Episodio marcado como caido automaticamente', { key });
+    } catch { /* nunca romper el reproductor por un reporte */ }
+  }, [allServersExhausted]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const playBtnVisible = !isPlaying && !isIframeMode && !isResolving && !isVideoBuffering;
   useEffect(() => {
     recordPlayerEvent('PLAY_BTN', playBtnVisible ? 'boton play central visible' : 'boton play central oculto', { visible: playBtnVisible, srv: activeServerRef.current?.name });
