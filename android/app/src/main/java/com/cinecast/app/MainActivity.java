@@ -403,7 +403,7 @@ public class MainActivity extends BridgeActivity {
                                         String crCheck = conn.getHeaderField("Content-Range");
                                         long clCheck = conn.getContentLengthLong();
                                         boolean isReyPelisDecoy = (etag != null
-                                                && etag.toLowerCase(Locale.ROOT).contains("6b25f06e-7e388"))
+                                                && etag.toLowerCase(java.util.Locale.ROOT).contains("6b25f06e-7e388"))
                                                 || clCheck == 517000L
                                                 || (crCheck != null && crCheck.trim().endsWith("/517000"));
                                         if (isReyPelisDecoy) {
