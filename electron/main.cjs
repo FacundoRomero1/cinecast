@@ -221,7 +221,7 @@ const GAMBLING_BASES = [
 const GAMBLING_TLDS = ['com', 'net', 'org', 'tv', 'co', 'info', 'bet', 'xyz', 'mx', 'pe', 'ar', 'cl', 'es', 'io', 'site', 'online', 'club', 'live'];
 const GAMBLING_HOSTS = GAMBLING_BASES.flatMap((b) => GAMBLING_TLDS.map((t) => `${b}.${t}`));
 const GAMBLING_HOST_RE = /orobet|1xbet|bet365|betano|betway|bwin|codere|1win|mostbet|melbet|22bet|betwinner|linebet|parimatch|pin-?up|betsson|rivalo|megapari|casino/i;
-const HIJACK_SHOP_HOST_RE = /(?:^|\.)(?:aliexpress|temu|shein|shopee|mercadolibre|mercadolivre|alibaba|dhgate|opera|operagx|avast|mcafee|norton|totalav|nordvpn|expressvpn|surfshark)\.[a-z]{2,}|chromewebstore\.google\.com|play\.google\.com|apps\.apple\.com/i;
+const HIJACK_SHOP_HOST_RE = /(?:^|\.)(?:aliexpress|temu|shein|shopee|mercadolibre|mercadolivre|alibaba|dhgate|yahoo|msn|taboola|outbrain|mgid|opera|operagx|avast|mcafee|norton|totalav|nordvpn|expressvpn|surfshark)\.[a-z]{2,}|chromewebstore\.google\.com|play\.google\.com|apps\.apple\.com/i;
 
 function isGamblingUrl(rawUrl) {
   try {
@@ -2368,6 +2368,17 @@ ipcMain.handle('control-active-media', async (_event, { action, value }) => {
             return { acted: false, hasMedia: false, isPlaying: false, currentTime: 0, unavailable: true };
           }
           if (location.hostname.includes('moviemaster.lat')) {
+            if (bodyTxt.includes('la sesión caducó') || bodyTxt.includes('la sesion caduco')) {
+              const retryBtn = Array.from(document.querySelectorAll('button, [role="button"], a')).find((el) => {
+                const t = (el.innerText || el.textContent || '').trim().toLowerCase();
+                return (t === 'reintentar' || t.includes('reintentar')) && !el.disabled && el.offsetParent !== null;
+              });
+              if (retryBtn) {
+                window.__cinecastAutoCommitted = false;
+                retryBtn.click();
+                return { acted: false, hasMedia: false, isPlaying: false, currentTime: 0, pending: true };
+              }
+            }
             if (bodyTxt.includes('cargando') || bodyTxt.includes('anuncio') || bodyTxt.includes('saltar en')) {
               window.__cinecastAutoCommitted = true;
               return { acted: true, hasMedia: true, isPlaying: true, currentTime: 0, alreadyCommitted: true };

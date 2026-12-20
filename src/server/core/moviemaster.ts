@@ -44,6 +44,7 @@ const requireModule =
 
 const REAL_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+const REAL_ACCEPT_LANG = 'es-419,es;q=0.9';
 
 const UI_TTL_MS = 6 * 60 * 60 * 1000; // 6 h
 const SERVERS_CACHE_TTL_MS = 4 * 60 * 1000; // 4 min (lista positiva)
@@ -901,10 +902,8 @@ async function fetchValidM3u8(
       'User-Agent': cleanUa,
       Accept: '*/*',
       Referer: 'https://api.moviemaster.lat/',
+      'Accept-Language': acceptLanguage || REAL_ACCEPT_LANG,
     };
-    if (acceptLanguage) {
-      headers['Accept-Language'] = acceptLanguage;
-    }
     const res = await fetch(url, {
       method: 'GET',
       redirect: 'follow',
@@ -1407,9 +1406,7 @@ export async function mintSnapshot(
         if (!isMmSeg) {
           segHeaders['Origin'] = 'http://127.0.0.1:3000';
         }
-        if (opts.acceptLanguage) {
-          segHeaders['Accept-Language'] = opts.acceptLanguage;
-        }
+        segHeaders['Accept-Language'] = opts.acceptLanguage || REAL_ACCEPT_LANG;
         const segRes = await fetch(targetSegUrl, {
           method: 'GET',
           headers: segHeaders,
@@ -1664,13 +1661,8 @@ export function createMovieMasterRouter(): Router {
         : undefined;
       const simulateFirstServer502 = Boolean(b.simulateFirstServer502);
 
-      const reqAcceptLanguage =
-        typeof req.headers['accept-language'] === 'string' && req.headers['accept-language'].trim()
-          ? req.headers['accept-language'].trim()
-          : undefined;
-
-      // Acuñar SIEMPRE con REAL_UA para coincidir 1:1 con el User-Agent que envía /api/mm/seg
-      // (evita HTTP 403 cuando Electron 44 usa Chrome/152 y el proxy envía REAL_UA).
+      // Acuñar SIEMPRE con REAL_UA y REAL_ACCEPT_LANG para coincidir 1:1 con /api/mm/seg
+      // (MovieMaster firma los tokens /p/ contra User-Agent + Accept-Language; cualquier diferencia devuelve HTTP 403).
       const snap = await mintSnapshot(tmdb, rawType, season, episode, {
         serverName,
         lang,
@@ -1678,7 +1670,7 @@ export function createMovieMasterRouter(): Router {
         forceRefresh,
         simulateFirstServer502,
         userAgent: REAL_UA,
-        acceptLanguage: reqAcceptLanguage,
+        acceptLanguage: REAL_ACCEPT_LANG,
       });
 
       if (!snap) {
@@ -1808,6 +1800,7 @@ export function createMovieMasterRouter(): Router {
     try {
       const upstreamHeaders: Record<string, string> = {
         'User-Agent': REAL_UA,
+        'Accept-Language': REAL_ACCEPT_LANG,
         Accept: '*/*',
       };
       const range = req.headers.range;
