@@ -2165,7 +2165,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const deadlineTimer = setTimeout(() => {
         deadlineExpired = true;
         mmDeadlineController.abort();
-      }, 9000);
+      }, isCapacitorNative() ? 18000 : 9000);
       const onParentAbort = () => mmDeadlineController.abort();
       abortController.signal.addEventListener('abort', onParentAbort, { once: true });
 
@@ -6134,10 +6134,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       const centerX = Math.round(rect.left + rect.width / 2);
                       const centerY = Math.round(rect.top + rect.height / 2);
                       window.electronAPI.simulatePlayClick({ x: centerX, y: centerY });
-                    } else if (isTvDevice) {
-                      try {
-                        (window as any).CineCastAndroid?.tapScreenCenter?.();
-                      } catch (_) { }
+                    } else if (isTvDevice || isCapacitorNative()) {
+                      // Toque nativo real al centro (TV y celular): inicia el play propio del embed (el triangulo azul/rojo).
+                      const tapOnce = () => { try { (window as any).CineCastAndroid?.tapScreenCenter?.(); } catch (_) { } };
+                      tapOnce();
+                      // Reintento unico si el embed sigue sin reproducir a los 6 s
+                      setTimeout(() => {
+                        if (!userPausedEmbedRef.current && !algoReproduciendoRegisteredRef.current && !firstFrameTimeRef.current) tapOnce();
+                      }, 4200);
                     }
                   }, 1800);
                 }
