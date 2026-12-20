@@ -12,7 +12,7 @@ import type { StreamServer } from '../../types.ts';
 
 export const SPORTS_M3U_URL = 'https://iptv-org.github.io/iptv/categories/sports.m3u';
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hora para descarga cruda de iptv-org
-const SPORTS_VALIDATOR_VERSION = 7;
+const SPORTS_VALIDATOR_VERSION = 8;
 
 let deadUrlsSet: Set<string> | null = null;
 export function getDeadSportsUrls(): Set<string> {
@@ -708,6 +708,8 @@ export interface TudeporteLiveMatch {
   time: string;
   timeLocal: string;
   status: 'en_vivo' | 'pronto' | 'finalizado' | string;
+  homeLogo?: string;
+  awayLogo?: string;
   channels: TudeporteChannel[];
 }
 
@@ -1055,6 +1057,158 @@ export async function extractStreamTpM3u8(
 let inMemoryTudeporteAgendaCache: TudeporteLiveMatch[] | null = null;
 let lastTudeporteAgendaTime = 0;
 
+const TEAM_LOGOS_TTL_MS = 24 * 60 * 60 * 1000;
+const ESPN_TEAM_LEAGUES = [
+  'soccer/eng.1',
+  'soccer/eng.2',
+  'soccer/esp.1',
+  'soccer/esp.2',
+  'soccer/ita.1',
+  'soccer/ita.2',
+  'soccer/ger.1',
+  'soccer/ger.2',
+  'soccer/fra.1',
+  'soccer/ned.1',
+  'soccer/por.1',
+  'soccer/arg.1',
+  'soccer/bra.1',
+  'soccer/mex.1',
+  'soccer/usa.1',
+  'soccer/col.1',
+  'soccer/chi.1',
+  'basketball/nba',
+  'football/nfl',
+  'hockey/nhl',
+];
+
+const TEAM_LOGO_ALIASES: Record<string, string> = {
+  koln: 'fc cologne',
+  colonia: 'fc cologne',
+  psg: 'paris saint germain',
+  parissg: 'paris saint germain',
+  inter: 'internazionale',
+  intermilan: 'internazionale',
+  mancity: 'manchester city',
+  manutd: 'manchester united',
+  manunited: 'manchester united',
+  bayern: 'bayern munich',
+  betis: 'real betis',
+  athleticbilbao: 'athletic club',
+  barca: 'barcelona',
+  atleticomadrid: 'atletico madrid',
+  atleti: 'atletico madrid',
+  river: 'river plate',
+  boca: 'boca juniors',
+  brighton: 'brighton hove albion',
+  nottinghamforest: 'nottingham forest',
+  crystalpalace: 'crystal palace',
+  ipswichtown: 'ipswich town',
+  rayovallecano: 'rayo vallecano',
+  malaga: 'malaga',
+  venezia: 'venezia',
+  monza: 'monza',
+  albacete: 'albacete',
+  mallorca: 'mallorca',
+  sunderland: 'sunderland',
+  everton: 'everton',
+  torino: 'torino',
+  cagliari: 'cagliari',
+  feyenoord: 'feyenoord',
+  twente: 'twente',
+  freiburg: 'sc freiburg',
+  stuttgart: 'vfb stuttgart',
+};
+
+let teamLogosIndexCache: Map<string, string> | null = null;
+let lastTeamLogosFetchTime = 0;
+
+function normalizeTeamKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’&.-]/g, ' ')
+    .replace(/\b(fc|cf|sc|ac|ca|cd|ud|rcd|club|de|del|la|el|los|las|and|the|afc|ssc|vfb|vfl|tsg|sv|fk|bk|sk|rb|as|us|ss|rc|sd|ad|cp|ec|se)\b/g, ' ')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+async function getTeamLogosIndex(): Promise<Map<string, string>> {
+  const now = Date.now();
+  if (teamLogosIndexCache && teamLogosIndexCache.size > 0 && now - lastTeamLogosFetchTime < TEAM_LOGOS_TTL_MS) {
+    return teamLogosIndexCache;
+  }
+
+  const index = new Map<string, string>();
+  const register = (label: string | undefined, logo: string) => {
+    if (!label || !logo) return;
+    const key = normalizeTeamKey(label);
+    if (key.length >= 2 && !index.has(key)) {
+      index.set(key, logo);
+    }
+  };
+
+  await Promise.allSettled(
+    ESPN_TEAM_LEAGUES.map(async (league) => {
+      try {
+        const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${league}/teams?limit=100`, {
+          headers: {
+            'User-Agent': DEFAULT_SPORTS_UA,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(4500),
+        });
+        if (!res.ok) return;
+        const json: any = await res.json();
+        const teams = json?.sports?.[0]?.leagues?.[0]?.teams;
+        if (!Array.isArray(teams)) return;
+        for (const item of teams) {
+          const t = item?.team;
+          if (!t) continue;
+          const logo =
+            t?.logos?.[0]?.href ||
+            (Array.isArray(t?.logos) ? t.logos.find((l: any) => typeof l?.href === 'string')?.href : '');
+          if (typeof logo !== 'string' || !logo.startsWith('https://')) continue;
+          register(t.displayName, logo);
+          register(t.shortDisplayName, logo);
+          register(t.name, logo);
+          register(t.nickname, logo);
+          register(t.location, logo);
+        }
+      } catch (_) {}
+    })
+  );
+
+  if (index.size > 0) {
+    teamLogosIndexCache = index;
+    lastTeamLogosFetchTime = now;
+  }
+  return index;
+}
+
+function lookupTeamLogo(rawTeamName: string, index: Map<string, string>): string | undefined {
+  if (!rawTeamName || index.size === 0) return undefined;
+  const key = normalizeTeamKey(rawTeamName);
+  if (!key) return undefined;
+  const direct = index.get(key);
+  if (direct) return direct;
+
+  const aliasTarget = TEAM_LOGO_ALIASES[key];
+  if (aliasTarget) {
+    const aliasKey = normalizeTeamKey(aliasTarget);
+    const aliasLogo = index.get(aliasKey);
+    if (aliasLogo) return aliasLogo;
+  }
+
+  if (key.length >= 5) {
+    for (const [k, logo] of index.entries()) {
+      if (k.length >= 5 && (k.startsWith(key) || key.startsWith(k))) {
+        return logo;
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
  * Obtiene la agenda en vivo de tudeporte.lat, limpia los enlaces y agrupa canales por evento
  */
@@ -1334,6 +1488,25 @@ export async function fetchTudeporteAgenda(cacheDir?: string, forceRefresh = fal
           return aHls - bHls;
         });
     }
+
+    // Adjuntar escudos oficiales desde ESPN (cache 24h, deadline 4.5s)
+    try {
+      const logoIndex = await getTeamLogosIndex();
+      if (logoIndex.size > 0) {
+        for (const match of matches) {
+          const noPrefix = match.title.includes(':')
+            ? match.title.slice(match.title.indexOf(':') + 1)
+            : match.title;
+          const parts = noPrefix.split(/\s+vs\.?\s+/i);
+          if (parts.length === 2) {
+            const homeLogo = lookupTeamLogo(parts[0]!.trim(), logoIndex);
+            const awayLogo = lookupTeamLogo(parts[1]!.trim(), logoIndex);
+            if (homeLogo) match.homeLogo = homeLogo;
+            if (awayLogo) match.awayLogo = awayLogo;
+          }
+        }
+      }
+    } catch (_) {}
 
     inMemoryTudeporteAgendaCache = matches;
     lastTudeporteAgendaTime = now;

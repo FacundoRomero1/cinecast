@@ -4,6 +4,27 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+
+const REYPELIS_DECOY_ETAG = '6b25f06e-7e388';
+const REYPELIS_DECOY_BYTES = 517000;
+
+function isReyPelisDecoyHeaders(headers: { get(name: string): string | null }): boolean {
+  const etag = (headers.get('etag') || '').toLowerCase();
+  if (etag.includes(REYPELIS_DECOY_ETAG)) return true;
+  const cl = Number(headers.get('content-length') || '');
+  if (Number.isFinite(cl) && cl === REYPELIS_DECOY_BYTES) return true;
+  const cr = headers.get('content-range') || '';
+  if (new RegExp(`/${REYPELIS_DECOY_BYTES}$`).test(cr.trim())) return true;
+  return false;
+}
+
+function rewriteMmSegProxyUrl(absUrl: string): string {
+  if (/^https:\/\/[a-z0-9.-]*moviemaster\.lat\/p\//i.test(absUrl)) {
+    return `/api/mm/seg?u=${Buffer.from(absUrl, 'utf8').toString('base64url')}`;
+  }
+  return absUrl;
+}
 
 const requireModule =
   typeof require === 'function'
@@ -989,13 +1010,14 @@ function rewriteMasterForSpanishAudio(masterText: string, masterFinalUrl: string
 function normalizeAndMeasureVariantM3u8(
   rawText: string,
   variantFinalUrl: string
-): { text: string; durationSec: number; segs: number } {
+): { text: string; durationSec: number; segs: number; firstRawSegUrl: string } {
   const rawLines = rawText.split(/\r?\n/);
   const outLines: string[] = [];
   let hasMediaSequence = false;
   let hasEndlist = false;
   let totalDur = 0;
   let segs = 0;
+  let firstRawSegUrl = '';
 
   for (const rawLine of rawLines) {
     const line = rawLine.trim();
@@ -1025,7 +1047,8 @@ function normalizeAndMeasureVariantM3u8(
     if (line.startsWith('#EXT-X-KEY:') || line.startsWith('#EXT-X-MAP:')) {
       const rewritten = line.replace(/URI="([^"]+)"/i, (_m, uri) => {
         try {
-          return `URI="${new URL(uri, variantFinalUrl).toString()}"`;
+          const absUrl = new URL(uri, variantFinalUrl).toString();
+          return `URI="${rewriteMmSegProxyUrl(absUrl)}"`;
         } catch {
           return `URI="${uri}"`;
         }
@@ -1037,8 +1060,11 @@ function normalizeAndMeasureVariantM3u8(
     if (!line.startsWith('#')) {
       segs += 1;
       try {
-        outLines.push(new URL(line, variantFinalUrl).toString());
+        const absUrl = new URL(line, variantFinalUrl).toString();
+        if (!firstRawSegUrl) firstRawSegUrl = absUrl;
+        outLines.push(rewriteMmSegProxyUrl(absUrl));
       } catch {
+        if (!firstRawSegUrl) firstRawSegUrl = line;
         outLines.push(line);
       }
       continue;
@@ -1060,6 +1086,7 @@ function normalizeAndMeasureVariantM3u8(
     text: outLines.join('\n') + '\n',
     durationSec: Math.round(totalDur),
     segs,
+    firstRawSegUrl,
   };
 }
 
@@ -1268,10 +1295,7 @@ export async function mintSnapshot(
 
     // P10.2: Validar el primer segmento real con mismo UA/Accept-Language antes de devolver 200.
     // Descarta mirrors 403/404/sin CORS o que envían headers 200 y se cuelgan sin entregar bytes (ej. andromedans).
-    const firstSegUrl = normalized.text
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .find((l) => l && !l.startsWith('#'));
+    const firstSegUrl = normalized.firstRawSegUrl;
     if (!firstSegUrl) {
       console.warn(
         `[MM] Intento ${attemptIdx + 1}/${maxAttempts} descartado en "${srv.name}" (${srv.lang}): sin URL de segmento`
@@ -1306,6 +1330,9 @@ export async function mintSnapshot(
       });
       if (segRes.status !== 200 && segRes.status !== 206) {
         probeReason = `HTTP ${segRes.status}`;
+        try { await segRes.body?.cancel(); } catch (_) {}
+      } else if (isReyPelisDecoyHeaders(segRes.headers)) {
+        probeReason = 'reypelis_decoy_517k';
         try { await segRes.body?.cancel(); } catch (_) {}
       } else {
         let bytesRead = 0;
@@ -1625,6 +1652,108 @@ export function createMovieMasterRouter(): Router {
 
     res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
     res.status(200).send(snap.text);
+  });
+
+  // GET /api/mm/seg?u=<base64url> — Proxy limpio sin Referer/Origin/Sec-Fetch-* para evitar el señuelo ReyPelis (517 KB)
+  router.get('/mm/seg', async (req: Request, res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, Accept');
+    const encoded = String(req.query.u || '').trim();
+    if (!encoded) {
+      res.status(400).json({ error: 'parametro u requerido' });
+      return;
+    }
+    let targetUrl = '';
+    try {
+      targetUrl = Buffer.from(encoded, 'base64url').toString('utf8').trim();
+    } catch {
+      res.status(400).json({ error: 'parametro u invalido' });
+      return;
+    }
+    if (!/^https:\/\/[a-z0-9.-]*moviemaster\.lat\/p\//i.test(targetUrl)) {
+      res.status(403).json({ error: 'destino no permitido' });
+      return;
+    }
+
+    const ac = new AbortController();
+    let cleaned = false;
+    const timeout = setTimeout(() => ac.abort(), 20_000);
+    const onClose = () => {
+      if (!res.writableEnded) ac.abort();
+      cleanup();
+    };
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearTimeout(timeout);
+      req.off('close', onClose);
+      res.off('finish', cleanup);
+      res.off('close', cleanup);
+    };
+    req.on('close', onClose);
+    res.on('finish', cleanup);
+    res.on('close', cleanup);
+
+    try {
+      const upstreamHeaders: Record<string, string> = {
+        'User-Agent': REAL_UA,
+        Accept: '*/*',
+      };
+      const range = req.headers.range;
+      if (typeof range === 'string' && range.trim()) {
+        upstreamHeaders['Range'] = range.trim();
+      }
+      const upstream = await fetch(targetUrl, {
+        method: 'GET',
+        headers: upstreamHeaders,
+        redirect: 'follow',
+        signal: ac.signal,
+      });
+
+      if (upstream.status !== 200 && upstream.status !== 206) {
+        try { await upstream.body?.cancel(); } catch (_) {}
+        cleanup();
+        if (!res.headersSent) res.status(upstream.status).end();
+        return;
+      }
+
+      if (isReyPelisDecoyHeaders(upstream.headers)) {
+        console.warn('[MM] /mm/seg señuelo ReyPelis bloqueado:', targetUrl.slice(0, 96));
+        try { await upstream.body?.cancel(); } catch (_) {}
+        cleanup();
+        if (!res.headersSent) res.status(502).json({ error: 'reypelis_decoy_blocked' });
+        return;
+      }
+
+      res.status(upstream.status);
+      const ct = upstream.headers.get('content-type') || 'video/mp2t';
+      res.setHeader('Content-Type', ct.includes('html') ? 'video/mp2t' : ct);
+      const cl = upstream.headers.get('content-length');
+      if (cl) res.setHeader('Content-Length', cl);
+      const cr = upstream.headers.get('content-range');
+      if (cr) res.setHeader('Content-Range', cr);
+      const ar = upstream.headers.get('accept-ranges');
+      if (ar) res.setHeader('Accept-Ranges', ar);
+      res.setHeader('Cache-Control', 'private, max-age=1800');
+
+      if (!upstream.body) {
+        cleanup();
+        res.end();
+        return;
+      }
+
+      const nodeStream = Readable.fromWeb(upstream.body as any);
+      nodeStream.on('error', () => {
+        cleanup();
+        if (!res.writableEnded) res.end();
+      });
+      nodeStream.pipe(res);
+    } catch (err: any) {
+      cleanup();
+      if (!res.headersSent) {
+        res.status(err?.name === 'AbortError' ? 504 : 502).json({ error: 'seg_proxy_error' });
+      }
+    }
   });
 
   // Endpoint auxiliar para pruebas de expiración de snapshot (G8-4)

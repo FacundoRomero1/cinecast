@@ -17,8 +17,40 @@ export interface TudeporteLiveMatch {
   time: string;
   timeLocal: string;
   status: 'en_vivo' | 'pronto' | 'finalizado' | string;
+  homeLogo?: string;
+  awayLogo?: string;
   channels: TudeporteChannel[];
 }
+
+const TeamCrestBadge: React.FC<{
+  name: string;
+  logo?: string;
+  fallbackClassName: string;
+}> = ({ name, logo, fallbackClassName }) => {
+  const [failed, setFailed] = useState(false);
+
+  if (logo && !failed) {
+    return (
+      <div className="w-10 h-10 rounded-full bg-zinc-950/90 border border-zinc-700/70 flex items-center justify-center p-1.5 shrink-0 shadow-inner">
+        <img
+          src={logo}
+          alt={name}
+          onError={() => setFailed(true)}
+          className="w-full h-full object-contain drop-shadow"
+          loading="lazy"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`w-10 h-10 rounded-full border flex items-center justify-center text-xs font-black shrink-0 ${fallbackClassName}`}
+    >
+      {teamMonogram(name)}
+    </div>
+  );
+};
 
 export interface TudeporteReplay {
   id: string;
@@ -753,11 +785,11 @@ export const SportsMatchesTab: React.FC<SportsMatchesTabProps> = ({
                       {parsed.home && parsed.away ? (
                         <div className="flex items-center justify-between gap-2.5">
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                            <div
-                              className={`w-9 h-9 rounded-full border flex items-center justify-center text-xs font-black shrink-0 ${accent.badge}`}
-                            >
-                              {teamMonogram(parsed.home)}
-                            </div>
+                            <TeamCrestBadge
+                              name={parsed.home}
+                              logo={m.homeLogo}
+                              fallbackClassName={accent.badge}
+                            />
                             <span className="text-sm font-extrabold text-white leading-tight line-clamp-2">
                               {parsed.home}
                             </span>
@@ -771,11 +803,11 @@ export const SportsMatchesTab: React.FC<SportsMatchesTabProps> = ({
                             <span className="text-sm font-extrabold text-white leading-tight line-clamp-2">
                               {parsed.away}
                             </span>
-                            <div
-                              className={`w-9 h-9 rounded-full border flex items-center justify-center text-xs font-black shrink-0 ${accent.badge}`}
-                            >
-                              {teamMonogram(parsed.away)}
-                            </div>
+                            <TeamCrestBadge
+                              name={parsed.away}
+                              logo={m.awayLogo}
+                              fallbackClassName={accent.badge}
+                            />
                           </div>
                         </div>
                       ) : (

@@ -311,6 +311,14 @@ public class CineCastPlayerPlugin extends Plugin {
             conn.setRequestProperty("Accept", "*/*");
             int status = conn.getResponseCode();
             if (status != 200 && status != 206) return false;
+            String etag = conn.getHeaderField("ETag");
+            String cr = conn.getHeaderField("Content-Range");
+            long cl = conn.getContentLengthLong();
+            if ((etag != null && etag.toLowerCase(Locale.ROOT).contains("6b25f06e-7e388"))
+                    || cl == 517000L
+                    || (cr != null && cr.trim().endsWith("/517000"))) {
+                return false;
+            }
             String ct = conn.getContentType();
             if (ct != null) {
                 String lowerCt = ct.toLowerCase(Locale.ROOT);

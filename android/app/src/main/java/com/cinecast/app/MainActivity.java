@@ -398,6 +398,23 @@ public class MainActivity extends BridgeActivity {
                                 }
                                 int code = conn.getResponseCode();
                                 if (code == 200 || code == 206) {
+                                    if (isMovieMasterStream) {
+                                        String etag = conn.getHeaderField("ETag");
+                                        String crCheck = conn.getHeaderField("Content-Range");
+                                        long clCheck = conn.getContentLengthLong();
+                                        boolean isReyPelisDecoy = (etag != null
+                                                && etag.toLowerCase(Locale.ROOT).contains("6b25f06e-7e388"))
+                                                || clCheck == 517000L
+                                                || (crCheck != null && crCheck.trim().endsWith("/517000"));
+                                        if (isReyPelisDecoy) {
+                                            conn.disconnect();
+                                            Map<String, String> decoyHeaders = new HashMap<>();
+                                            decoyHeaders.put("Access-Control-Allow-Origin", "*");
+                                            return new WebResourceResponse("text/plain", "utf-8", 502,
+                                                    "Bad Gateway", decoyHeaders,
+                                                    new java.io.ByteArrayInputStream(new byte[0]));
+                                        }
+                                    }
                                     String ct = conn.getContentType();
                                     String mime = (lower.contains(".m3u8") || lower.contains("/m3u8/")
                                             || (isMovieMasterStream

@@ -1252,12 +1252,12 @@ function createWindow() {
         headers['Origin'] = 'https://www.yourupload.com';
       } else if (urlObj.hostname.includes('moviemaster.lat')) {
         if (urlObj.pathname.startsWith('/p/')) {
-          // Omitir Referer/Origin en segmentos /p/ para evitar el video señuelo de ReyPelis (517 KB)
-          delete headers['Referer'];
-          delete headers['referer'];
-          delete headers['Origin'];
-          delete headers['origin'];
-          delete headers['Sec-Fetch-Site'];
+          // Omitir Referer/Origin/Sec-Fetch-* (case-insensitive) en segmentos /p/ para evitar el video señuelo de ReyPelis (517 KB)
+          for (const key of Object.keys(headers)) {
+            if (/^(referer|origin|sec-fetch-)/i.test(key)) {
+              delete headers[key];
+            }
+          }
         } else {
           headers['Referer'] = 'https://api.moviemaster.lat/';
           headers['Origin'] = 'https://api.moviemaster.lat';

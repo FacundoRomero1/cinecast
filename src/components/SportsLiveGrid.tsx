@@ -13,6 +13,34 @@ interface SportsLiveGridProps {
   showCastButton?: boolean;
 }
 
+type ChannelContentCategory = 'all' | 'futbol' | 'deportes' | 'noticias' | 'entretenimiento';
+
+function getChannelContentCategory(ch: LiveSportsChannel): Exclude<ChannelContentCategory, 'all'> {
+  const hay = `${ch.name || ''} ${ch.category || ''}`.toLowerCase();
+  if (/crónica|cronica|c5n|noticias|news|3cat info|12tv|8ntv|8 la marina|5tv corrientes/.test(hay)) {
+    return 'noticias';
+  }
+  if (/telemundo|universo|tv pública|tv publica|net tv|entretenimiento|series|novelas|cine|variedad/.test(hay)) {
+    return 'entretenimiento';
+  }
+  if (
+    /fútbol|futbol|laliga|hypermotion|dazn|champions|libertadores|liga mx|tnt sports|win\+|win sports|golperu|l1 max|futv|espn premium|showsport|tyc sports|dsports|tudn|pack fútbol/.test(
+      hay
+    )
+  ) {
+    return 'futbol';
+  }
+  return 'deportes';
+}
+
+const CONTENT_CATEGORY_META: Array<{ id: ChannelContentCategory; label: string }> = [
+  { id: 'all', label: '📺 Todas' },
+  { id: 'futbol', label: '⚽ Fútbol' },
+  { id: 'deportes', label: '🏀 Deportes & Motor' },
+  { id: 'noticias', label: '📰 Noticias & Aire' },
+  { id: 'entretenimiento', label: '🎬 TV & Entretenimiento' },
+];
+
 export const SportsLiveGrid: React.FC<SportsLiveGridProps> = ({
   onPlayChannel,
   onCastChannel,
@@ -25,7 +53,8 @@ export const SportsLiveGrid: React.FC<SportsLiveGridProps> = ({
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [selectedCountry, setSelectedCountry] = useState<string>('AR');
+  const [selectedCategory, setSelectedCategory] = useState<ChannelContentCategory>('all');
+  const [selectedCountry, setSelectedCountry] = useState<string>('all');
   const [imgErrors, setImgErrors] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -62,6 +91,20 @@ export const SportsLiveGrid: React.FC<SportsLiveGridProps> = ({
     }
   }, []);
 
+  const categoryCounts = useMemo(() => {
+    const counts: Record<ChannelContentCategory, number> = {
+      all: channels.length,
+      futbol: 0,
+      deportes: 0,
+      noticias: 0,
+      entretenimiento: 0,
+    };
+    for (const ch of channels) {
+      counts[getChannelContentCategory(ch)] += 1;
+    }
+    return counts;
+  }, [channels]);
+
   const countriesList = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const ch of channels) {
@@ -69,12 +112,15 @@ export const SportsLiveGrid: React.FC<SportsLiveGridProps> = ({
       counts[c] = (counts[c] || 0) + 1;
     }
     const top = Object.keys(counts).filter((c) => counts[c] >= 1 && c !== 'AR');
-    return ['AR', 'all', ...top];
+    return ['all', 'AR', ...top];
   }, [channels]);
 
   const filteredChannels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return channels.filter((ch) => {
+      if (selectedCategory !== 'all' && getChannelContentCategory(ch) !== selectedCategory) {
+        return false;
+      }
       if (selectedCountry !== 'all' && ch.country !== selectedCountry) {
         return false;
       }
@@ -86,7 +132,7 @@ export const SportsLiveGrid: React.FC<SportsLiveGridProps> = ({
       }
       return true;
     });
-  }, [channels, searchQuery, selectedCountry]);
+  }, [channels, searchQuery, selectedCategory, selectedCountry]);
 
   const handleImageError = (id: string) => {
     setImgErrors((prev) => ({ ...prev, [id]: true }));
@@ -114,6 +160,10 @@ export const SportsLiveGrid: React.FC<SportsLiveGridProps> = ({
         return '🇺🇾 Uruguay';
       case 'PE':
         return '🇵🇪 Perú';
+      case 'US':
+        return '🇺🇸 EE.UU.';
+      case 'INT':
+        return '🌍 Internacional';
       default:
         return code;
     }
@@ -138,10 +188,10 @@ export const SportsLiveGrid: React.FC<SportsLiveGridProps> = ({
               </span>
             </div>
             <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center gap-2">
-              <span>⚽ Deportes y Fútbol en Vivo</span>
+              <span>📺 Canales en Vivo · TV & Deportes</span>
             </h2>
             <p className="text-sm text-zinc-300 mt-1 max-w-2xl">
-              Canales deportivos en español transmitiendo en vivo: LaLiga, Liga MX, Torneo Argentino, Copa Libertadores, Fórmula 1 y polideportivo.
+              Señales organizadas por categoría: fútbol internacional, ligas europeas, básquetbol, motor, noticias y televisión en vivo en español.
             </p>
             {channels.length > 0 && channels.every((c) => c.unverified) && (
               <p data-testid="sports-unverified-note" className="text-xs text-amber-300 mt-2 max-w-2xl">
@@ -190,6 +240,35 @@ export const SportsLiveGrid: React.FC<SportsLiveGridProps> = ({
         <div className="text-xs font-semibold text-zinc-400 self-center">
           Mostrando <span className="text-white font-bold">{filteredChannels.length}</span> canales activos
         </div>
+      </div>
+
+      {/* Category Filter Chips */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+        {CONTENT_CATEGORY_META.map((cat) => {
+          const isActive = selectedCategory === cat.id;
+          const count = categoryCounts[cat.id];
+          return (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setSelectedCategory(cat.id)}
+              className={`px-4 py-2 rounded-2xl text-xs font-extrabold whitespace-nowrap transition-all border shrink-0 flex items-center gap-1.5 ${
+                isActive
+                  ? 'bg-red-600 text-white border-red-500 shadow-lg shadow-red-900/30'
+                  : 'bg-zinc-900/90 text-zinc-200 border-zinc-800 hover:bg-zinc-800 hover:text-white'
+              }`}
+            >
+              <span>{cat.label}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                  isActive ? 'bg-black/25 text-white' : 'bg-zinc-800 text-zinc-400'
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Country Filter Chips */}
@@ -267,6 +346,7 @@ export const SportsLiveGrid: React.FC<SportsLiveGridProps> = ({
               type="button"
               onClick={() => {
                 setSearchQuery('');
+                setSelectedCategory('all');
                 setSelectedCountry('all');
               }}
               className="px-4 py-2 bg-red-600 text-white text-xs font-bold rounded-xl hover:bg-red-500 transition cursor-pointer"
