@@ -11,6 +11,7 @@ import { getServers as getLatanimeServers } from '../anime/latanime.js';
 import { resolveEmbed69 } from '../extractors/embed69.js';
 import { getFuegoCineMapping, resolveFuegoCine } from '../extractors/fuegocine.js';
 import { resolvePlayLatinSrc } from '../extractors/playlatinsrc.js';
+import { resolvePelisJuanita } from '../extractors/pelisjuanita.js';
 import { resolvePoseidonHd } from '../extractors/poseidonhd.js';
 import {
   buildMediaHlsProxyUrl,
@@ -807,14 +808,32 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
     };
 
     try {
-      const [playLatinList, poseidonList, embed69List, fuegoList] = await Promise.all([
+      const pelisJuanitaBranch = async () => {
+        const pj = await resolvePelisJuanita(tmdbId, mediaType, season, episode);
+        if (!pj) return [];
+        return [
+          {
+            id: `pj-${tmdbId}-${season}-${episode}`,
+            providerId: 'pelisjuanita',
+            name: 'PelisJuanita · Vimeos (Latino) [HLS Limpio]',
+            url: buildMediaHlsProxyUrl(pj.m3u8Url, pj.referer, pj.headers),
+            type: 'hls' as const,
+            playable: 'hls' as const,
+            language: 'Latino',
+            audioLangs: ['latino'],
+            validated: true,
+          },
+        ];
+      };
+      const [playLatinList, poseidonList, embed69List, fuegoList, pelisJuanitaList] = await Promise.all([
         withDeadline(resolvePlayLatinSrc(tmdbId, mediaType, season, episode, imdbId || undefined), [], 5000),
         withDeadline(resolvePoseidonHd(tmdbId, mediaType, season, episode), [], 4500),
         withDeadline(resolveEmbed69(tmdbId, mediaType, season, episode, imdbId || undefined), [], 4500),
         withDeadline(fetchFuegoCineBranch(), [], 4500),
+        tmdbId ? withDeadline(pelisJuanitaBranch(), [], 4500) : Promise.resolve([]),
       ]);
 
-      const combined = [...playLatinList, ...poseidonList, ...embed69List, ...fuegoList];
+      const combined = [...pelisJuanitaList, ...playLatinList, ...poseidonList, ...embed69List, ...fuegoList];
       const langRank = (lang: string) => {
         const l = String(lang || '').toLowerCase();
         if (l.includes('latino')) return 0;
@@ -823,6 +842,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
       };
       const hostRank = (srv: { providerId?: string; name?: string; url?: string }) => {
         const meta = `${srv.providerId || ''} ${srv.name || ''} ${srv.url || ''}`.toLowerCase();
+        if (/pelisjuanita/.test(meta)) return 0; // catalogo por tmdb, HLS limpio verificado
         if (/dropload|dr0pstream/.test(meta)) return 0; // Cloudflare R2 HLS limpio
         if (/supervideo|superplayer/.test(meta)) return 1; // HLS limpio
         if (/vidara/.test(meta)) return 2; // API HLS directa
@@ -965,6 +985,19 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
 
     const rawU = String(req.query.u || '').trim();
     const rawRef = String(req.query.ref || '').trim();
+    const rawXh = String(req.query.xh || '').trim();
+    // Headers extra permitidos (lista blanca) que el proveedor exige en manifest/variantes/segmentos.
+    const extraUpstream: Record<string, string> = {};
+    if (rawXh) {
+      try {
+        const parsed = JSON.parse(Buffer.from(rawXh, 'base64url').toString('utf8'));
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (/^x-xvs-playback$/i.test(k) && typeof v === 'string' && /^[0-9a-f]{32,128}$/i.test(v)) {
+            extraUpstream['X-XVS-Playback'] = v;
+          }
+        }
+      } catch { /* xh invalido: se ignora */ }
+    }
     if (!rawU) {
       res.status(400).json({ error: 'parametro u requerido' });
       return;
@@ -1034,6 +1067,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
         'Accept-Language': 'es-419,es;q=0.9',
         Accept: '*/*',
       };
+      Object.assign(upstreamHeaders, extraUpstream);
       if (refererUrl) upstreamHeaders['Referer'] = refererUrl;
       if (refererOrigin) upstreamHeaders['Origin'] = refererOrigin;
       if (typeof req.headers.range === 'string' && req.headers.range.trim()) {
@@ -1077,7 +1111,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
           const wrapProxy = (abs: string) => {
             const uEnc = Buffer.from(abs, 'utf8').toString('base64url');
             const isM3 = /\.m3u8(\?|$)/i.test(abs) || /master\.txt(\?|$)/i.test(abs);
-            return `/api/media/hls-proxy?u=${uEnc}${refParam ? `&ref=${refParam}` : ''}${isM3 ? '&ext=.m3u8' : ''}`;
+            return `/api/media/hls-proxy?u=${uEnc}${refParam ? `&ref=${refParam}` : ''}${rawXh && Object.keys(extraUpstream).length ? `&xh=${rawXh}` : ''}${isM3 ? '&ext=.m3u8' : ''}`;
           };
 
           const rawLines = text

@@ -44,10 +44,13 @@ export function isStreamWishOrVidHideUrl(rawUrl: string): boolean {
   }
 }
 
-export function buildMediaHlsProxyUrl(m3u8Url: string, referer: string): string {
+export function buildMediaHlsProxyUrl(m3u8Url: string, referer: string, extraHeaders?: Record<string, string>): string {
   const u = Buffer.from(m3u8Url, 'utf8').toString('base64url');
   const ref = Buffer.from(referer, 'utf8').toString('base64url');
-  return `/api/media/hls-proxy?u=${u}&ref=${ref}&ext=.m3u8`;
+  const xh = extraHeaders && Object.keys(extraHeaders).length
+    ? `&xh=${Buffer.from(JSON.stringify(extraHeaders), 'utf8').toString('base64url')}`
+    : '';
+  return `/api/media/hls-proxy?u=${u}&ref=${ref}${xh}&ext=.m3u8`;
 }
 
 /**

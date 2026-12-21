@@ -2042,6 +2042,27 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               });
               return;
             }
+            // MovieMaster no tiene el episodio. Si ademas ninguna fuente alternativa (PelisJuanita, Embed69, Poseidon,
+            // PlayLatin, FuegoCine) lo tiene, no probar iframes a ciegas: avisar al instante (y se auto-reporta como caido).
+            if (!isAnimeContent && !mmMintedPlayableUrl) {
+              Promise.race([altDone, new Promise<void>((r) => setTimeout(r, 6000))]).then(() => {
+                if (!isMounted || serversEpochRef.current !== epoch) return;
+                if (altFinished && altServersResolvedList.length === 0 && !userInteractedRef.current) {
+                  recordPlayerEvent('ALT', 'Sin fuentes: MovieMaster vacio y alt-servers vacio -> no disponible');
+                  allServersExhaustedRef.current = true;
+                  setAllServersExhausted(true);
+                  setIsResolving(false);
+                  setIsGhostExtracting(false);
+                  setForceShowServerSelector(true);
+                  triggerSignalToast('Este episodio no está disponible en Latino por ahora');
+                  return;
+                }
+                mmSpanishVerified = true;
+                triggerSignalToast('Buscando otra señal disponible...');
+                loadTraditionalServers();
+              });
+              return;
+            }
             // Lista vacia por error/timeout de red: permitir fallback embed Latino en vez de mentir que es solo ingles
             mmSpanishVerified = true;
             triggerSignalToast('Buscando otra señal disponible...');
@@ -2064,6 +2085,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     let altServersTriggered = false;
     let altServersResolvedList: StreamServer[] = [];
+    // Se completa cuando /api/media/alt-servers termino (con o sin servidores): permite decidir "no existe en ninguna fuente".
+    let altFinished = false;
+    let resolveAltDone: () => void = () => { };
+    const altDone = new Promise<void>((r) => { resolveAltDone = r; });
     let playbackWinner: 'alt-hls' | 'mm' | null = null;
     let activeWinnerKey: string | null = null;
 
@@ -2115,6 +2140,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           .then((altData) => {
             if (!isMounted || serversEpochRef.current !== epoch) return;
             const incoming: StreamServer[] = Array.isArray(altData?.servers) ? altData.servers : [];
+            altFinished = true;
+            resolveAltDone();
             if (incoming.length === 0) return;
             altServersResolvedList = incoming;
             recordPlayerEvent('ALT', `/api/media/alt-servers devolvió ${incoming.length} servidores`, {
@@ -2157,7 +2184,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }
             }
           })
-          .catch(() => { });
+          .catch(() => { resolveAltDone(); });
       }
 
       const mmDeadlineController = new AbortController();
