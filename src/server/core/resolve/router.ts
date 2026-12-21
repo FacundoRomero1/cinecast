@@ -11,7 +11,7 @@ import { getServers as getLatanimeServers } from '../anime/latanime.js';
 import { resolveEmbed69 } from '../extractors/embed69.js';
 import { getFuegoCineMapping, resolveFuegoCine } from '../extractors/fuegocine.js';
 import { resolvePlayLatinSrc } from '../extractors/playlatinsrc.js';
-import { resolvePelisJuanita } from '../extractors/pelisjuanita.js';
+import { resolvePelisJuanita, probeVimeosMaster } from '../extractors/pelisjuanita.js';
 import { resolveCinecalidad } from '../extractors/cinecalidad.js';
 import { resolvePoseidonHd } from '../extractors/poseidonhd.js';
 import {
@@ -810,7 +810,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
 
     try {
       const pelisJuanitaBranch = async () => {
-        const pj = await resolvePelisJuanita(tmdbId, mediaType, season, episode);
+        const pj = await probeVimeosMaster(await resolvePelisJuanita(tmdbId, mediaType, season, episode));
         if (!pj) return [];
         return [
           {

@@ -6,7 +6,7 @@
  * Se verifica el tmdb con el embed videoapp.zip/e/tv/{tmdb}/... de la misma pagina para no mezclar series homonimas.
  * Solo lectura de paginas publicas, sin saltar ninguna proteccion.
  */
-import { extractVimeosHls, type PelisJuanitaHls } from './pelisjuanita.js';
+import { extractVimeosHls, probeVimeosMaster, type PelisJuanitaHls } from './pelisjuanita.js';
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
@@ -106,7 +106,7 @@ export async function resolveCinecalidad(
 
     const embed = html.match(/data-option="(https:\/\/vimeos\.net\/embed-[^"]+)"/i)?.[1];
     if (!embed) return done(null);
-    const hls = await extractVimeosHls(embed, `${BASE}/`);
+    const hls = await probeVimeosMaster(await extractVimeosHls(embed, `${BASE}/`));
     return done(hls);
   } catch {
     return done(null);

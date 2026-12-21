@@ -137,3 +137,20 @@ export async function resolvePelisJuanita(
   cache.set(key, { ts: Date.now(), value, ttl: value ? POS_TTL : NEG_TTL });
   return value;
 }
+
+/** Verifica que el master.m3u8 sea alcanzable desde ESTE servidor/red (algunos nodos sNN.vimeos.net no responden). */
+export async function probeVimeosMaster(hls: PelisJuanitaHls | null, ms = 3500): Promise<PelisJuanitaHls | null> {
+  if (!hls) return null;
+  try {
+    const r = await timedFetch(
+      hls.m3u8Url,
+      { headers: { 'User-Agent': UA, Origin: 'https://vimeos.net', Referer: hls.referer, ...hls.headers } },
+      ms
+    );
+    if (!r.ok) return null;
+    const txt = await r.text();
+    return txt.startsWith('#EXTM3U') ? hls : null;
+  } catch {
+    return null;
+  }
+}

@@ -6219,8 +6219,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               onVideoLoaded={() => {
                 setCaptchaRequired(false);
                 setForceVisibleIframeForCaptcha(false);
-                markAlgoReproduciendo('webview-video-loaded');
-                recordFirstFrame('webview-video-loaded');
+                // Que exista un <video> NO es reproduccion (puede quedar en 'Loading'/play rojo). La prueba real
+                // (video avanzando >=2s) la registra el polling de getRealMediaState; si no llega en 25s se rota.
+                recordPlayerEvent('VIDEO', 'embed con <video> detectado, esperando prueba de avance');
+                const provenKey = String(activeServerRef.current?.url || '');
+                setTimeout(() => {
+                  if (firstFrameTimeRef.current > 0 || userPausedEmbedRef.current) return;
+                  if (String(activeServerRef.current?.url || '') !== provenKey) return;
+                  recordPlayerEvent('ROTATE', 'Embed con video que no avanza (>25s)', { srv: activeServerRef.current?.name });
+                  advanceToNextServerRef.current('Embed con video que no avanza (>25s)');
+                }, 25000);
               }}
               onDomReady={() => {
                 window.electronAPI?.controlActiveMedia?.({
