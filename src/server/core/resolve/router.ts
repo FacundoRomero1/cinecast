@@ -12,6 +12,7 @@ import { resolveEmbed69 } from '../extractors/embed69.js';
 import { getFuegoCineMapping, resolveFuegoCine } from '../extractors/fuegocine.js';
 import { resolvePlayLatinSrc } from '../extractors/playlatinsrc.js';
 import { resolvePelisJuanita } from '../extractors/pelisjuanita.js';
+import { resolveCinecalidad } from '../extractors/cinecalidad.js';
 import { resolvePoseidonHd } from '../extractors/poseidonhd.js';
 import {
   buildMediaHlsProxyUrl,
@@ -825,15 +826,34 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
           },
         ];
       };
-      const [playLatinList, poseidonList, embed69List, fuegoList, pelisJuanitaList] = await Promise.all([
+      const cinecalidadBranch = async () => {
+        if (mediaType !== 'tv' || !title) return [];
+        const cc = await resolveCinecalidad(tmdbId, title, season, episode);
+        if (!cc) return [];
+        return [
+          {
+            id: `cc-${tmdbId}-${season}-${episode}`,
+            providerId: 'cinecalidad',
+            name: 'Cinecalidad · Vimeos (Latino) [HLS Limpio]',
+            url: buildMediaHlsProxyUrl(cc.m3u8Url, cc.referer, cc.headers),
+            type: 'hls' as const,
+            playable: 'hls' as const,
+            language: 'Latino',
+            audioLangs: ['latino'],
+            validated: true,
+          },
+        ];
+      };
+      const [playLatinList, poseidonList, embed69List, fuegoList, pelisJuanitaList, cinecalidadList] = await Promise.all([
         withDeadline(resolvePlayLatinSrc(tmdbId, mediaType, season, episode, imdbId || undefined), [], 5000),
         withDeadline(resolvePoseidonHd(tmdbId, mediaType, season, episode), [], 4500),
         withDeadline(resolveEmbed69(tmdbId, mediaType, season, episode, imdbId || undefined), [], 4500),
         withDeadline(fetchFuegoCineBranch(), [], 4500),
         tmdbId ? withDeadline(pelisJuanitaBranch(), [], 4500) : Promise.resolve([]),
+        tmdbId ? withDeadline(cinecalidadBranch(), [], 6500) : Promise.resolve([]),
       ]);
 
-      const combined = [...pelisJuanitaList, ...playLatinList, ...poseidonList, ...embed69List, ...fuegoList];
+      const combined = [...pelisJuanitaList, ...cinecalidadList, ...playLatinList, ...poseidonList, ...embed69List, ...fuegoList];
       const langRank = (lang: string) => {
         const l = String(lang || '').toLowerCase();
         if (l.includes('latino')) return 0;
@@ -842,7 +862,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
       };
       const hostRank = (srv: { providerId?: string; name?: string; url?: string }) => {
         const meta = `${srv.providerId || ''} ${srv.name || ''} ${srv.url || ''}`.toLowerCase();
-        if (/pelisjuanita/.test(meta)) return 0; // catalogo por tmdb, HLS limpio verificado
+        if (/pelisjuanita|cinecalidad/.test(meta)) return 0; // catalogo por tmdb, HLS limpio verificado
         if (/dropload|dr0pstream/.test(meta)) return 0; // Cloudflare R2 HLS limpio
         if (/supervideo|superplayer/.test(meta)) return 1; // HLS limpio
         if (/vidara/.test(meta)) return 2; // API HLS directa
