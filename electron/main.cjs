@@ -1790,6 +1790,55 @@ function createWindow() {
       contents.on('dom-ready', runClickScript);
       contents.on('did-frame-finish-load', runClickScript);
 
+      // Clic NATIVO (isTrusted) de respaldo: los reproductores tipo VidHide/JWPlayer ignoran el
+      // clic sintetico del clickScript y dejan el boton de play rojo clavado en el centro.
+      // Mientras ningun frame tenga un <video> avanzando, se hace clic real en el centro (max 5).
+      let nativeAssistTimer = null;
+      let nativeAssistClicks = 0;
+      let nativeAssistTicks = 0;
+      const stopNativeAssist = () => { if (nativeAssistTimer) { clearInterval(nativeAssistTimer); nativeAssistTimer = null; } };
+      const PROBE = `(() => {
+        try {
+          if (window.__cineUserPaused) return 'userpaused';
+          const v = document.querySelector('video');
+          if (v && !v.paused && v.currentTime > 0.5) return 'playing';
+          if (v && v.currentTime > 1 && v.paused) return 'paused-after-play';
+          return 'idle:' + window.innerWidth + 'x' + window.innerHeight;
+        } catch (_) { return 'err'; }
+      })()`;
+      const startNativeAssist = () => {
+        if (nativeAssistTimer || isDiagnosticMode) return;
+        nativeAssistClicks = 0;
+        nativeAssistTicks = 0;
+        nativeAssistTimer = setInterval(async () => {
+          try {
+            if (!contents || contents.isDestroyed()) { stopNativeAssist(); return; }
+            nativeAssistTicks++;
+            if (nativeAssistTicks > 22 || nativeAssistClicks >= 5) { stopNativeAssist(); return; }
+            let state = 'idle';
+            let w = 0, h = 0;
+            for (const f of contents.mainFrame.framesInSubtree) {
+              const r = await f.executeJavaScript(PROBE, false).catch(() => 'err');
+              if (r === 'playing' || r === 'userpaused' || r === 'paused-after-play') { stopNativeAssist(); return; }
+              if (typeof r === 'string' && r.startsWith('idle:') && f === contents.mainFrame) {
+                const m = /idle:(\d+)x(\d+)/.exec(r);
+                if (m) { w = +m[1]; h = +m[2]; }
+              }
+            }
+            if (state !== 'idle') return;
+            if (!w || !h) { const b = contents.getOwnerBrowserWindow?.()?.getContentBounds?.(); w = (b && b.width) || 800; h = (b && b.height) || 450; }
+            const x = Math.round(w / 2), y = Math.round(h / 2);
+            nativeAssistClicks++;
+            contents.sendInputEvent({ type: 'mouseMove', x, y });
+            contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+            contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+          } catch (_) {}
+        }, 2500);
+      };
+      contents.on('dom-ready', () => { setTimeout(startNativeAssist, 1500); });
+      contents.on('did-start-navigation', (_e, _u, _ip, isMainFrame) => { if (isMainFrame) { stopNativeAssist(); } });
+      contents.on('destroyed', stopNativeAssist);
+
       const runBetShield = async () => {
         if (isDiagnosticMode || !contents || contents.isDestroyed()) return;
         try {

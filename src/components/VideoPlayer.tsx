@@ -4106,14 +4106,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           // Requisito 3: Fallo si no hubo MANIFEST_PARSED a los 6s
           manifestTimer = setTimeout(() => {
             manifestTimer = null;
-            markHlsFailure('sin MANIFEST_PARSED a los 6s');
-          }, 6000);
+            markHlsFailure('sin MANIFEST_PARSED a los 10s');
+          }, 10000);
 
           // Requisito 3: Tope duro de 12s igual
           hardLimitTimer = setTimeout(() => {
             hardLimitTimer = null;
-            markHlsFailure('tope duro 12s sin reproducción HLS');
-          }, 12000);
+            markHlsFailure('tope duro 20s sin reproducción HLS');
+          }, 20000);
 
           hlsSuccessCallbackRef.current = markHlsSuccess;
 
@@ -4230,8 +4230,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               clearTimeout(hardLimitTimer);
               hardLimitTimer = setTimeout(() => {
                 hardLimitTimer = null;
-                markHlsFailure('tope duro 12s sin reproducción HLS');
-              }, 12000);
+                markHlsFailure('tope duro 20s sin reproducción HLS');
+              }, 20000);
             }
             isHlsLoadingManifest = false;
             isHlsBuffering = false;
