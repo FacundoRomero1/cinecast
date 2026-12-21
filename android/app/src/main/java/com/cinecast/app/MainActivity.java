@@ -35,6 +35,9 @@ import java.util.List;
 import java.util.Map;
 
 public class MainActivity extends BridgeActivity {
+    // Contador de peticiones tipo segmento de video (.ts/.m4s/.mp4...) vistas por el WebView.
+    // Sirve de prueba de reproduccion real dentro de iframes cross-origin (no se puede mirar su DOM).
+    private static volatile int mediaSegHits = 0;
     private boolean isLandscapeLocked = false;
     private boolean webViewConfigured = false;
     private boolean preLoadConfigured = false;
@@ -370,6 +373,19 @@ public class MainActivity extends BridgeActivity {
                                     new ByteArrayInputStream(new byte[0]));
                         }
                         String lower = urlStr.toLowerCase();
+                        try {
+                            int q = lower.indexOf('?');
+                            String pth = q >= 0 ? lower.substring(0, q) : lower;
+                            Map<String, String> hdrs = request.getRequestHeaders();
+                            boolean hasRange = hdrs != null && (hdrs.containsKey("Range") || hdrs.containsKey("range"));
+                            if (pth.endsWith(".ts") || pth.endsWith(".m4s") || pth.endsWith(".mp4")
+                                    || pth.endsWith(".aac") || pth.endsWith(".m4a") || pth.contains("/seg")
+                                    || pth.contains("segment") || pth.contains("/frag") || (hasRange && !pth.endsWith(".js")
+                                    && !pth.endsWith(".css") && !pth.endsWith(".jpg") && !pth.endsWith(".png"))) {
+                                mediaSegHits++;
+                            }
+                        } catch (Exception ignored) {
+                        }
                         boolean isUqloadStream = lower.contains("uqload.")
                                 && (lower.contains(".m3u8") || lower.contains(".ts") || lower.contains("/hls")
                                         || lower.contains(".mp4"));
@@ -651,6 +667,11 @@ public class MainActivity extends BridgeActivity {
     }
 
     private class AndroidBridge {
+        @JavascriptInterface
+        public int getMediaHits() {
+            return mediaSegHits;
+        }
+
         @JavascriptInterface
         public void tapScreenCenter() {
             tapScreenCenterNative();

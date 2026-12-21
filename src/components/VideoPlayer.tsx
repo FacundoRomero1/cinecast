@@ -3136,7 +3136,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (nativePlaying || nativePausedByUser) return;
       // En iframes sin puente Electron (web/Android) no hay forma de saber si reproduce: no cortar a ciegas.
       const onIframe = (activeServerRef.current as any)?.type === 'iframe';
-      if (onIframe && (!(window as any).electronAPI || firstFrameTimeRef.current > 0)) return;
+      const hasAndroidSniff = typeof (window as any).CineCastAndroid?.getMediaHits === 'function';
+      if (onIframe && ((!(window as any).electronAPI && !hasAndroidSniff) || firstFrameTimeRef.current > 0)) return;
+      // Si ya reprodujo de verdad (currentTime avanzo), un atasco posterior lo maneja el watchdog de stall, no este corte.
+      if (v && v.currentTime > 2) return;
       recordPlayerEvent('RULE_VIOLATION', 'R60: sin reproduccion real en 60s, mostrando aviso', { srv: activeServerRef.current?.name });
       allServersExhaustedRef.current = true;
       setAllServersExhausted(true);
@@ -3147,6 +3150,59 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }, 60000);
     return () => clearTimeout(t);
   }, [media.id, selectedSeason, selectedEpisode]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Android/TV: prueba de reproduccion de iframes por trafico de segmentos de video (el DOM del iframe es inaccesible).
+  // 3+ segmentos pedidos => reproduce. Sin trafico en 25 s (captcha, +18, play trabado) => rotar.
+  useEffect(() => {
+    const bridge = (window as any).CineCastAndroid;
+    if (!isIframeMode || typeof bridge?.getMediaHits !== 'function') return;
+    const srvName = activeServerRef.current?.name;
+    let base = 0;
+    try { base = Number(bridge.getMediaHits()) || 0; } catch { return; }
+    const startedAt = Date.now();
+    let proven = false;
+    const id = setInterval(() => {
+      let hits = 0;
+      try { hits = Number(bridge.getMediaHits()) || 0; } catch { return; }
+      if (!proven && hits - base >= 3) {
+        proven = true;
+        recordPlayerEvent('PROOF', 'iframe: trafico de segmentos de video detectado', { srv: srvName, hits: hits - base });
+        recordFirstFrame('iframe-android-media-traffic');
+        clearInterval(id);
+        return;
+      }
+      if (!proven && Date.now() - startedAt > 25000) {
+        clearInterval(id);
+        if (firstFrameTimeRef.current > 0 || userPausedEmbedRef.current) return;
+        recordPlayerEvent('ROTATE', 'iframe sin trafico de video en 25s (captcha / +18 / play trabado)', { srv: srvName });
+        advanceToNextServerRef.current('Iframe sin video (>25s)');
+      }
+    }, 1500);
+    return () => clearInterval(id);
+  }, [isIframeMode, activeServer?.url, iframeReloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Atasco en mitad de la reproduccion HLS (waiting sin avanzar): tras 15 s rotar al siguiente servidor reanudando el minuto.
+  useEffect(() => {
+    if (isIframeMode || isResolving || !videoSrc) return;
+    if (mediaRef.current?.category === 'live_tv') return;
+    const v = videoRef.current;
+    if (!v) return;
+    let lastT = -1;
+    let stuckSince = 0;
+    const id = setInterval(() => {
+      if (v.paused || v.ended || v.seeking || isAdvancingEpisodeRef.current) { stuckSince = 0; return; }
+      const frozen = v.currentTime > 0.5 && Math.abs(v.currentTime - lastT) < 0.1 && v.readyState < 3;
+      if (!frozen) { stuckSince = 0; lastT = v.currentTime; return; }
+      if (!stuckSince) stuckSince = Date.now();
+      if (Date.now() - stuckSince >= 15000) {
+        stuckSince = 0;
+        pendingMmReseekTimeRef.current = v.currentTime;
+        recordPlayerEvent('ROTATE', 'atasco a mitad de reproduccion >15s', { srv: activeServerRef.current?.name, t: Math.round(v.currentTime) });
+        advanceToNextServerRef.current('Buffer estancado >15s');
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [isIframeMode, isResolving, videoSrc]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Motor de audio: init sin destruir grafo en mismo <video> ────────────
   useEffect(() => {
