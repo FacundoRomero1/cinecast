@@ -177,6 +177,10 @@ const SPINOFF_TOKENS = new Set([
   'especial', 'recap', 'summary', 'vs',
 ]);
 
+const MOVIE_ALLOWED_TOKENS = new Set([
+  'movie', 'pelicula', 'special', 'especial', 'vs',
+]);
+
 const HARMLESS_NOISE_TOKENS = new Set([
   'latino', 'castellano', 'sub', 'subtitulado', 'espanol', 'esp',
   'tv', 'hd', '1080p', '720p', 'season', 'temporada', 'part', 'parte',
@@ -224,12 +228,19 @@ export function checkExtraQualifierTokens(
     }
   }
 
+  const isMovie = seasonMeta?.mediaType === 'movie';
   const candTokens = tokenizeAnimeText(candidateText, true).filter(
-    (t) => !HARMLESS_NOISE_TOKENS.has(t) && !/^(?:19|20)\d{2}$/.test(t)
+    (t) =>
+      !HARMLESS_NOISE_TOKENS.has(t) &&
+      !(isMovie && MOVIE_ALLOWED_TOKENS.has(t)) &&
+      !/^(?:19|20)\d{2}$/.test(t)
   );
 
   // 2) Tokens de spin-off / película / OVA
+  //    En películas (`mediaType === 'movie'`), permitir `movie`, `pelicula`, `special`, `especial`, `vs`.
+  //    En cualquier caso, un token SOLO se rechaza si NO está presente en el título esperado de TMDB.
   for (const tok of candTokens) {
+    if (isMovie && MOVIE_ALLOWED_TOKENS.has(tok)) continue;
     if (SPINOFF_TOKENS.has(tok) && !allowedTokens.has(tok)) {
       return { ok: false, reason: `extra_qualifier:${tok}` };
     }
@@ -277,8 +288,17 @@ export function scoreAnimeCandidate(
   }
 
   // Descartar películas/OVAs/especiales cuando buscamos episodios de serie
-  if (/(?:^|-)(?:movie|pelicula|ova|oad|special|especial|recap|summary)(?:-|$)/i.test(slugCand)) {
-    return -1;
+  // (en películas `mediaType === 'movie'`, no rechazar `movie`/`pelicula`/`special`/`especial`).
+  const excludedMediaRe =
+    seasonMeta?.mediaType === 'movie'
+      ? /(?:^|-)(?:ova|oad|recap|summary)(?:-|$)/i
+      : /(?:^|-)(?:movie|pelicula|ova|oad|special|especial|recap|summary)(?:-|$)/i;
+  if (excludedMediaRe.test(slugCand)) {
+    const allowedInTitle = tokenizeAnimeText(`${baseTitle} ${seasonMeta?.originalTitle || ''}`, false);
+    const matched = slugCand.match(excludedMediaRe)?.[0]?.replace(/^-|-$/g, '') || '';
+    if (!matched || !allowedInTitle.includes(matched)) {
+      return -1;
+    }
   }
 
   // Rechazo fuerte por metadatos estructurados de año y cantidad de episodios cuando ambos existen

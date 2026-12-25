@@ -23,6 +23,7 @@ export interface AnimeSeasonMeta {
   originalTitle?: string;
   seasonYear?: number;
   episodeCount?: number;
+  mediaType?: 'tv' | 'movie';
 }
 
 export interface QualityScoreRecord {
