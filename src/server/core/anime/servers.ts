@@ -4,6 +4,8 @@ import {
   unpackDeanEdwards,
 } from '../extractors/streamwishHls.js';
 import { extractDoodOrMxdrop } from './extractors/doodMxdrop.js';
+import { recordHealthRateLimited } from './healthIndex.js';
+import { withHostSlot } from './hostLimiter.js';
 
 export type ServerLang = 'latino' | 'sub' | 'es';
 export type EmbedType = 'hls' | 'mp4' | 'iframe';
@@ -61,16 +63,18 @@ async function fetchPageForValidation(
 ): Promise<{ status: number; finalUrl: string; html: string; latencyMs: number } | null> {
   const t0 = Date.now();
   try {
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': UA,
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'es-419,es;q=0.9,en;q=0.8',
-        ...(referer ? { Referer: referer } : {}),
-      },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const res = await withHostSlot(url, () =>
+      fetch(url, {
+        headers: {
+          'User-Agent': UA,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'es-419,es;q=0.9,en;q=0.8',
+          ...(referer ? { Referer: referer } : {}),
+        },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+    );
     const html = await res.text();
     return { status: res.status, finalUrl: res.url || url, html, latencyMs: Date.now() - t0 };
   } catch {
@@ -98,7 +102,7 @@ export async function verifyStream200(
   referer: string | undefined,
   expectedType: 'hls' | 'mp4',
   timeoutMs = 4500
-): Promise<{ ok: boolean; contentType: string }> {
+): Promise<{ ok: boolean; contentType: string; rateLimited?: boolean }> {
   try {
     const headers: Record<string, string> = {
       'User-Agent': UA,
@@ -108,13 +112,19 @@ export async function verifyStream200(
     if (expectedType === 'mp4') {
       headers['Range'] = 'bytes=0-1023';
     }
-    const r = await fetch(streamUrl, {
-      method: 'GET',
-      headers,
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const r = await withHostSlot(streamUrl, () =>
+      fetch(streamUrl, {
+        method: 'GET',
+        headers,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+    );
     const ct = (r.headers.get('content-type') || '').toLowerCase();
+    if (r.status === 429) {
+      try { await r.body?.cancel(); } catch {}
+      return { ok: false, contentType: ct, rateLimited: true };
+    }
     if (expectedType === 'hls') {
       if (r.status !== 200) {
         try { await r.body?.cancel(); } catch {}
@@ -173,15 +183,18 @@ function decodeVoeJsonPayload(html: string): string | null {
 export async function extractMp4UploadDirect(
   embedUrl: string,
   referer = 'https://latanime.org/'
-): Promise<{ mp4Url: string | null; deleted: boolean; latencyMs: number }> {
+): Promise<{ mp4Url: string | null; deleted: boolean; rateLimited?: boolean; latencyMs: number }> {
   const isCloudRender = Boolean(process.env.RENDER || process.env.CINECAST_CLOUD_SERVER);
   const t0 = Date.now();
   try {
-    const res = await fetch(embedUrl, {
-      headers: { 'User-Agent': UA, Referer: referer },
-      signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
-    });
+    const res = await withHostSlot(embedUrl, () =>
+      fetch(embedUrl, {
+        headers: { 'User-Agent': UA, Referer: referer },
+        signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
+      })
+    );
     const latencyMs = Date.now() - t0;
+    if (res.status === 429) return { mp4Url: null, deleted: false, rateLimited: true, latencyMs };
     if (!res.ok) return { mp4Url: null, deleted: true, latencyMs };
     const html = await res.text();
     if (DEAD_HTML_RE.test(html) || REAL_CAPTCHA_RE.test(html)) {
@@ -191,6 +204,9 @@ export async function extractMp4UploadDirect(
     const mp4Url = html.match(/https?:\/\/[a-z0-9.-]*mp4upload\.com(?::\d+)?\/d\/[^"'\s<>]+\.mp4[^"'\s<>]*/i)?.[0];
     if (!mp4Url) return { mp4Url: null, deleted: false, latencyMs };
     const v = await verifyStream200(mp4Url, 'https://www.mp4upload.com/', 'mp4', 4500);
+    if (v.rateLimited) {
+      return { mp4Url: null, deleted: false, rateLimited: true, latencyMs: Date.now() - t0 };
+    }
     if (v.ok) {
       return { mp4Url, deleted: false, latencyMs: Date.now() - t0 };
     }
@@ -207,24 +223,30 @@ async function submitEmbedPost(
   timeoutMs = 4500
 ): Promise<{ status: number; finalUrl: string; html: string } | null> {
   try {
-    const res = await fetch(actionUrl, {
-      method: 'POST',
-      headers: {
-        'User-Agent': UA,
-        Referer: referer,
-        Origin: new URL(actionUrl).origin,
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'Accept-Language': 'es-419,es;q=0.9,en;q=0.8',
-      },
-      body: new URLSearchParams(fields).toString(),
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const res = await withHostSlot(actionUrl, () =>
+      fetch(actionUrl, {
+        method: 'POST',
+        headers: {
+          'User-Agent': UA,
+          Referer: referer,
+          Origin: new URL(actionUrl).origin,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Accept-Language': 'es-419,es;q=0.9,en;q=0.8',
+        },
+        body: new URLSearchParams(fields).toString(),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+    );
     const html = await res.text();
     return { status: res.status, finalUrl: res.url || actionUrl, html };
   } catch {
     return null;
   }
+}
+
+function makeRateLimitedResult(url: string, type: EmbedType, referer: string, latencyMs: number): ExtractedStream {
+  return { url, type, referer, ok: false, deadReason: 'rate_limited', latencyMs };
 }
 
 /**
@@ -260,6 +282,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
       } catch { }
 
       const page = await fetchPageForValidation(url, ref, 4500);
+      if (page?.status === 429) return makeRateLimitedResult(url, 'hls', ref, page.latencyMs);
       if (!page || page.status >= 400) return null;
       if (DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) return null;
 
@@ -281,11 +304,13 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
           page.finalUrl,
           4500
         );
+        if (postRes?.status === 429) return makeRateLimitedResult(url, 'hls', ref, Date.now() - t0);
         if (postRes && postRes.status < 400 && !DEAD_HTML_RE.test(postRes.html) && !REAL_CAPTCHA_RE.test(postRes.html)) {
           const unpacked = unpackDeanEdwards(postRes.html) || postRes.html;
           const m3u8 = unpacked.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i)?.[0];
           if (m3u8) {
             const v = await verifyStream200(m3u8, `${origin}/`, 'hls', 4500);
+            if (v.rateLimited) return makeRateLimitedResult(url, 'hls', ref, Date.now() - t0);
             if (v.ok) {
               return {
                 url: buildMediaHlsProxyUrl(m3u8, `${origin}/`),
@@ -303,10 +328,14 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
       //    (si devuelve 404 video record missing o /playback devuelve 403 automated access blocked, NO evadir)
       if (code && /\/assets\/index-[^"]+\.js/i.test(page.html)) {
         try {
-          const detailsRes = await fetch(`${origin}/api/videos/${encodeURIComponent(code)}/embed/details`, {
-            headers: { 'User-Agent': UA, Referer: page.finalUrl },
-            signal: AbortSignal.timeout(4000),
-          });
+          const detailsUrl = `${origin}/api/videos/${encodeURIComponent(code)}/embed/details`;
+          const detailsRes = await withHostSlot(detailsUrl, () =>
+            fetch(detailsUrl, {
+              headers: { 'User-Agent': UA, Referer: page.finalUrl },
+              signal: AbortSignal.timeout(4000),
+            })
+          );
+          if (detailsRes.status === 429) return makeRateLimitedResult(url, 'hls', ref, Date.now() - t0);
           if (!detailsRes.ok) return null;
         } catch {
           return null;
@@ -327,6 +356,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
       const t0 = Date.now();
       const ref = defaultRefererFor(url, referer);
       let page = await fetchPageForValidation(url, ref, 5000);
+      if (page?.status === 429) return makeRateLimitedResult(url, 'hls', ref, page.latencyMs);
       if (!page || page.status >= 400) return null;
       if (DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) return null;
 
@@ -334,6 +364,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
       const redirM = page.html.match(/window\.location\.href\s*=\s*['"](https?:\/\/[^'"]+)['"]/i)?.[1];
       if (redirM && redirM !== page.finalUrl) {
         const nextPage = await fetchPageForValidation(redirM, defaultRefererFor(page.finalUrl, ref), 5500);
+        if (nextPage?.status === 429) return makeRateLimitedResult(url, 'hls', ref, Date.now() - t0);
         if (!nextPage || nextPage.status >= 400) return null;
         if (DEAD_HTML_RE.test(nextPage.html) || REAL_CAPTCHA_RE.test(nextPage.html)) return null;
         page = nextPage;
@@ -363,6 +394,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
 
       if (!hlsUrl) return null;
       const verified = await verifyStream200(hlsUrl, mirrorOrigin, 'hls', 4500);
+      if (verified.rateLimited) return makeRateLimitedResult(url, 'hls', ref, Date.now() - t0);
       if (!verified.ok) return null;
       return {
         url: buildMediaHlsProxyUrl(hlsUrl, mirrorOrigin),
@@ -410,6 +442,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
       const ref = defaultRefererFor(url, referer);
       const page = await fetchPageForValidation(url, ref, 2500);
+      if (page?.status === 429) return makeRateLimitedResult(url, 'iframe', ref, page.latencyMs);
       if (!page || page.status >= 400 || DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) {
         return null;
       }
@@ -417,6 +450,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
       const hls = unpacked.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i)?.[0];
       if (!hls) return null;
       const v = await verifyStream200(hls, defaultRefererFor(page.finalUrl, ref), 'hls', 4500);
+      if (v.rateLimited) return makeRateLimitedResult(url, 'iframe', ref, page.latencyMs);
       if (!v.ok) return null;
       return {
         url: buildMediaHlsProxyUrl(hls, defaultRefererFor(page.finalUrl, ref)),
@@ -448,6 +482,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
       const ref = defaultRefererFor(url, referer);
       const page = await fetchPageForValidation(url, ref, 4500);
+      if (page?.status === 429) return makeRateLimitedResult(url, 'hls', ref, page.latencyMs);
       if (!page || page.status >= 400 || DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) {
         return null;
       }
@@ -455,6 +490,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
       const hls = unpacked.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i)?.[0];
       if (!hls) return null;
       const v = await verifyStream200(hls, defaultRefererFor(page.finalUrl, ref), 'hls', 4500);
+      if (v.rateLimited) return makeRateLimitedResult(url, 'hls', ref, page.latencyMs);
       if (!v.ok) return null;
       return {
         url: buildMediaHlsProxyUrl(hls, defaultRefererFor(page.finalUrl, ref)),
@@ -476,6 +512,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
       const ref = defaultRefererFor(url, referer);
       const page = await fetchPageForValidation(url, ref, 2500);
+      if (page?.status === 429) return makeRateLimitedResult(url, 'hls', ref, page.latencyMs);
       if (
         !page ||
         page.status >= 400 ||
@@ -489,6 +526,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
       const hls = unpacked.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i)?.[0];
       if (!hls) return null;
       const v = await verifyStream200(hls, defaultRefererFor(page.finalUrl, ref), 'hls', 4500);
+      if (v.rateLimited) return makeRateLimitedResult(url, 'hls', ref, page.latencyMs);
       if (!v.ok) return null;
       return {
         url: buildMediaHlsProxyUrl(hls, defaultRefererFor(page.finalUrl, ref)),
@@ -509,6 +547,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
       const ref = defaultRefererFor(url, referer);
       const page = await fetchPageForValidation(url, ref, 5500);
+      if (page?.status === 429) return makeRateLimitedResult(url, 'hls', ref, page.latencyMs);
       if (!page || page.status >= 400) return null;
       if (DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) return null;
       const unpacked = unpackDeanEdwards(page.html) || page.html;
@@ -520,6 +559,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
       if (!directUrl) return null;
       const kind: 'hls' | 'mp4' = directUrl.includes('.m3u8') ? 'hls' : 'mp4';
       const v = await verifyStream200(directUrl, undefined, kind, 4500);
+      if (v.rateLimited) return makeRateLimitedResult(url, kind, ref, page.latencyMs);
       if (!v.ok) return null;
       return {
         url: directUrl,
@@ -540,6 +580,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
       const ref = defaultRefererFor(url, referer);
       const page = await fetchPageForValidation(url, ref, 5000);
+      if (page?.status === 429) return makeRateLimitedResult(url, 'mp4', ref, page.latencyMs);
       if (!page || page.status >= 400) return null;
       if (DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) return null;
       const src =
@@ -548,6 +589,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
       if (!src || !src.startsWith('http')) return null;
       const kind: 'hls' | 'mp4' = src.includes('.m3u8') ? 'hls' : 'mp4';
       const v = await verifyStream200(src, 'https://sendvid.com/', kind, 4500);
+      if (v.rateLimited) return makeRateLimitedResult(url, kind, ref, page.latencyMs);
       if (!v.ok) return null;
       return {
         url: src,
@@ -570,6 +612,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
       const httpsUrl = url.replace(/^http:\/\//i, 'https://');
       const ref = defaultRefererFor(httpsUrl, referer);
       const page = await fetchPageForValidation(httpsUrl, ref, 5500);
+      if (page?.status === 429) return makeRateLimitedResult(httpsUrl, 'mp4', ref, Date.now() - t0);
       if (!page || page.status >= 400) return null;
       const isDead =
         DEAD_HTML_RE.test(page.html) ||
@@ -630,6 +673,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
       const okRef = 'https://ok.ru/';
       for (const hlsUrl of hlsCandidates) {
         const v = await verifyStream200(hlsUrl, okRef, 'hls', 5000);
+        if (v.rateLimited) return makeRateLimitedResult(httpsUrl, 'hls', okRef, Date.now() - t0);
         if (v.ok) {
           return {
             url: buildMediaHlsProxyUrl(hlsUrl, okRef),
@@ -643,6 +687,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
 
       for (const mp4Url of mp4Candidates) {
         const v = await verifyStream200(mp4Url, okRef, 'mp4', 5000);
+        if (v.rateLimited) return makeRateLimitedResult(httpsUrl, 'mp4', okRef, Date.now() - t0);
         if (v.ok) {
           return {
             url: mp4Url,
@@ -667,6 +712,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
       const ref = defaultRefererFor(url, referer);
       const ext = await extractMp4UploadDirect(url, ref);
+      if (ext.rateLimited) return makeRateLimitedResult(url, 'mp4', ref, ext.latencyMs);
       if (ext.deleted || !ext.mp4Url) return null;
       return {
         url: ext.mp4Url,
@@ -688,6 +734,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
       const t0 = Date.now();
       const ref = 'https://www.yourupload.com/';
       let page = await fetchPageForValidation(url, ref || referer, 4500);
+      if (page?.status === 429) return makeRateLimitedResult(url, 'mp4', ref, Date.now() - t0);
       if (!page || page.status >= 400) return null;
       if (DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) return null;
 
@@ -698,6 +745,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
         const actionM = html.match(/<form[^>]*action=["']([^"']+)["']/i)?.[1];
         const postUrl = actionM ? new URL(actionM, page.finalUrl).toString() : page.finalUrl;
         const postRes = await submitEmbedPost(postUrl, { op: 'embed', id: idM }, page.finalUrl, 4500);
+        if (postRes?.status === 429) return makeRateLimitedResult(url, 'mp4', ref, Date.now() - t0);
         if (postRes && postRes.status < 400 && !DEAD_HTML_RE.test(postRes.html) && !REAL_CAPTCHA_RE.test(postRes.html)) {
           html = postRes.html;
         }
@@ -708,6 +756,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
         html.match(/property=["']og:video["'][^>]*content=["'](https?:\/\/[^"']+)["']/i)?.[1];
       if (!mp4 || !mp4.startsWith('http')) return null;
       const v = await verifyStream200(mp4, ref, 'mp4', 4500);
+      if (v.rateLimited) return makeRateLimitedResult(url, 'mp4', ref, Date.now() - t0);
       if (!v.ok) return null;
       return {
         url: mp4,
@@ -758,11 +807,22 @@ export function getServerPriorityForUrl(rawUrl: string): number {
  */
 export async function extractViaRegistry(
   rawUrl: string,
-  referer?: string
+  referer?: string,
+  healthContext?: { source: string; lang?: string }
 ): Promise<{ entry: ServerEntry; stream: ExtractedStream } | null> {
   const entry = matchServerEntry(rawUrl);
   if (!entry) return null;
   const stream = await entry.extract(rawUrl, referer);
-  if (!stream || !stream.ok) return null;
+  if (!stream) return null;
+  if (!stream.ok) {
+    if (stream.deadReason === 'rate_limited') {
+      recordHealthRateLimited(
+        healthContext?.source || 'registry',
+        entry.id,
+        healthContext?.lang || entry.lang
+      );
+    }
+    return null;
+  }
   return { entry, stream };
 }

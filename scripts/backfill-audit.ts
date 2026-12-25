@@ -97,6 +97,7 @@ async function main() {
     const servers = await resolveEpisode(target.tmdbId, target.season, target.episode, target.lang, {
       title: target.title || String(target.tmdbId),
       recordPendingIfEmpty: false,
+      probeAll: true,
     });
     const elapsedMs = Date.now() - t0;
     const nowIso = new Date().toISOString();

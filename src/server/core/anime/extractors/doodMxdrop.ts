@@ -1,4 +1,5 @@
 import { unpackDeanEdwards } from '../../extractors/streamwishHls.js';
+import { withHostSlot } from '../hostLimiter.js';
 import type { ExtractedStream } from '../servers.js';
 
 const UA =
@@ -23,19 +24,25 @@ async function verifyVideoOrHls(
   streamUrl: string,
   referer: string,
   timeoutMs = 4500
-): Promise<{ ok: boolean; type: 'hls' | 'mp4'; contentType: string }> {
+): Promise<{ ok: boolean; type: 'hls' | 'mp4'; contentType: string; rateLimited?: boolean }> {
   try {
-    const r = await fetch(streamUrl, {
-      method: 'GET',
-      headers: {
-        'User-Agent': UA,
-        Referer: referer,
-        Range: 'bytes=0-1023',
-        Accept: '*/*',
-      },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const r = await withHostSlot(streamUrl, () =>
+      fetch(streamUrl, {
+        method: 'GET',
+        headers: {
+          'User-Agent': UA,
+          Referer: referer,
+          Range: 'bytes=0-1023',
+          Accept: '*/*',
+        },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+    );
+    if (r.status === 429) {
+      try { await r.body?.cancel(); } catch {}
+      return { ok: false, type: 'mp4', contentType: '', rateLimited: true };
+    }
     if (r.status !== 200 && r.status !== 206) {
       try { await r.body?.cancel(); } catch {}
       return { ok: false, type: 'mp4', contentType: '' };
@@ -80,15 +87,27 @@ export async function extractDoodOrMxdrop(
   const ref = referer || `${initialOrigin}/`;
 
   try {
-    const pageRes = await fetch(embedUrl, {
-      headers: {
-        'User-Agent': UA,
-        Referer: ref,
-        'Accept-Language': 'es-419,es;q=0.9,en;q=0.8',
-      },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(5000),
-    });
+    const pageRes = await withHostSlot(embedUrl, () =>
+      fetch(embedUrl, {
+        headers: {
+          'User-Agent': UA,
+          Referer: ref,
+          'Accept-Language': 'es-419,es;q=0.9,en;q=0.8',
+        },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(5000),
+      })
+    );
+    if (pageRes.status === 429) {
+      return {
+        url: embedUrl,
+        type: 'mp4',
+        referer: ref,
+        ok: false,
+        deadReason: 'rate_limited',
+        latencyMs: Date.now() - t0,
+      };
+    }
     if (!pageRes.ok) return null;
     const finalUrl = pageRes.url || embedUrl;
     const html = await pageRes.text();
@@ -102,19 +121,42 @@ export async function extractDoodOrMxdrop(
         html.match(/[?&]token=([a-zA-Z0-9_-]+)/i) ||
         passM[1].match(/\/pass_md5\/[^/]+\/([a-zA-Z0-9_-]+)/);
       const token = tokenM?.[1] || '';
-      const passRes = await fetch(`${origin}${passM[1]}`, {
-        headers: {
-          'User-Agent': UA,
-          Referer: finalUrl,
-          'Accept-Language': 'es-419,es;q=0.9,en;q=0.8',
-        },
-        signal: AbortSignal.timeout(4500),
-      });
+      const passUrl = `${origin}${passM[1]}`;
+      const passRes = await withHostSlot(passUrl, () =>
+        fetch(passUrl, {
+          headers: {
+            'User-Agent': UA,
+            Referer: finalUrl,
+            'Accept-Language': 'es-419,es;q=0.9,en;q=0.8',
+          },
+          signal: AbortSignal.timeout(4500),
+        })
+      );
+      if (passRes.status === 429) {
+        return {
+          url: embedUrl,
+          type: 'mp4',
+          referer: ref,
+          ok: false,
+          deadReason: 'rate_limited',
+          latencyMs: Date.now() - t0,
+        };
+      }
       if (passRes.ok) {
         const baseVideoUrl = (await passRes.text()).trim();
         if (baseVideoUrl.startsWith('http')) {
           const signedUrl = `${baseVideoUrl}${randomAlnum(10)}?token=${encodeURIComponent(token)}&expiry=${Date.now()}`;
           const verified = await verifyVideoOrHls(signedUrl, `${origin}/`, 4500);
+          if (verified.rateLimited) {
+            return {
+              url: embedUrl,
+              type: 'mp4',
+              referer: ref,
+              ok: false,
+              deadReason: 'rate_limited',
+              latencyMs: Date.now() - t0,
+            };
+          }
           if (verified.ok) {
             return {
               url: signedUrl,
@@ -136,6 +178,16 @@ export async function extractDoodOrMxdrop(
         const directUrl = wurlM.startsWith('//') ? `https:${wurlM}` : wurlM;
         if (directUrl.startsWith('http')) {
           const verified = await verifyVideoOrHls(directUrl, `${origin}/`, 4500);
+          if (verified.rateLimited) {
+            return {
+              url: embedUrl,
+              type: 'mp4',
+              referer: ref,
+              ok: false,
+              deadReason: 'rate_limited',
+              latencyMs: Date.now() - t0,
+            };
+          }
           if (verified.ok) {
             return {
               url: directUrl,

@@ -43,7 +43,10 @@ const EPISODE_CACHE_TTL_MS = 20 * 60 * 1000;
 async function enrichLatanimeCandidate(
   srv: AnimeServer
 ): Promise<{ server: AnimeServer; priority: number } | null> {
-  const result = await extractViaRegistry(srv.url, 'https://latanime.org/');
+  const result = await extractViaRegistry(srv.url, 'https://latanime.org/', {
+    source: 'latanime',
+    lang: srv.language,
+  });
   if (!result) {
     return null;
   }

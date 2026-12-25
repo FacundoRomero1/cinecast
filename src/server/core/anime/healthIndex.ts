@@ -53,6 +53,7 @@ export interface HealthRecord {
   checkedAtMs: number;
   consecutiveFailures: number;
   cooldownUntil: number;
+  lastDeadReason?: string;
 }
 
 export interface HealthStatusView {
@@ -60,10 +61,12 @@ export interface HealthStatusView {
   latencyMs: number;
   inCooldown: boolean;
   consecutiveFailures: number;
+  lastDeadReason?: string;
 }
 
 export const AUDIT_TTL_MS = 24 * 60 * 60 * 1000;
 export const COOLDOWN_MS = 30 * 60 * 1000;
+export const RATE_LIMIT_COOLDOWN_MS = 10 * 60 * 1000;
 export const MAX_CONSECUTIVE_FAILURES = 3;
 
 const DEFAULT_AUDIT_PATH = path.join(process.cwd(), 'audit', 'audit.json');
@@ -144,9 +147,10 @@ export function getHealthStatus(
   const inCooldown = rec.cooldownUntil > now;
   const expiredCooldown = rec.cooldownUntil > 0 && now >= rec.cooldownUntil;
   if (expiredCooldown) {
-    // El cooldown de 30 min expiró: permitir reintento limpio
+    // El cooldown expiró: permitir reintento limpio
     rec.cooldownUntil = 0;
     rec.consecutiveFailures = 0;
+    rec.lastDeadReason = undefined;
   }
   const isStale = rec.checkedAtMs > 0 && now - rec.checkedAtMs > AUDIT_TTL_MS;
   return {
@@ -154,6 +158,39 @@ export function getHealthStatus(
     latencyMs: isStale ? 99999 : rec.latencyMs,
     inCooldown,
     consecutiveFailures: rec.consecutiveFailures,
+    lastDeadReason: rec.lastDeadReason,
+  };
+}
+
+/**
+ * Registra un HTTP 429 (`rate_limited`): aplica cooldown de 10 min SIN marcar el host como `dead`
+ * ni incrementar el contador de fallos consecutivos.
+ */
+export function recordHealthRateLimited(
+  source: string,
+  server: string,
+  lang: string,
+  now: number = Date.now()
+): HealthStatusView {
+  const key = makeHealthKey(source, server, lang);
+  const rec: HealthRecord = healthMap.get(key) || {
+    status: 'unknown',
+    latencyMs: 99999,
+    checkedAtMs: now,
+    consecutiveFailures: 0,
+    cooldownUntil: 0,
+  };
+  rec.cooldownUntil = Math.max(rec.cooldownUntil || 0, now + RATE_LIMIT_COOLDOWN_MS);
+  rec.lastDeadReason = 'rate_limited';
+  rec.checkedAtMs = now;
+  // NO se incrementa consecutiveFailures y NO se cambia rec.status a 'dead'
+  healthMap.set(key, rec);
+  return {
+    status: rec.status,
+    latencyMs: rec.latencyMs,
+    inCooldown: rec.cooldownUntil > now,
+    consecutiveFailures: rec.consecutiveFailures,
+    lastDeadReason: rec.lastDeadReason,
   };
 }
 
@@ -207,6 +244,7 @@ export function recordHealthSuccess(
   };
   rec.consecutiveFailures = 0;
   rec.cooldownUntil = 0;
+  rec.lastDeadReason = undefined;
   rec.status = 'ok';
   rec.checkedAtMs = now;
   if (typeof latencyMs === 'number' && Number.isFinite(latencyMs) && latencyMs >= 0) {

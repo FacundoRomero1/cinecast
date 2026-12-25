@@ -174,7 +174,10 @@ export async function getServers(
               const matched = matchServerEntry(entry.url);
               if (!matched) return entry;
               try {
-                const ext = await extractViaRegistry(entry.url, 'https://jkanime.net/');
+                const ext = await extractViaRegistry(entry.url, 'https://jkanime.net/', {
+                  source: 'jkanime',
+                  lang: entry.language,
+                });
                 if (ext && ext.stream.ok) {
                   return {
                     ...entry,

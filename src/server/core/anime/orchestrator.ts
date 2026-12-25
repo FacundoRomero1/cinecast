@@ -12,6 +12,7 @@ import {
   MAX_CONSECUTIVE_FAILURES,
   getHealthStatus,
   recordHealthFailure,
+  recordHealthRateLimited,
   recordHealthSuccess,
   recordPendingDeadEpisode,
 } from './healthIndex.js';
@@ -157,6 +158,18 @@ export function reportAnimeSuccess(
   return rec.score;
 }
 
+export function reportAnimeRateLimited(
+  providerId: string,
+  serverUrlOrId?: string,
+  lang: string = 'latino',
+  now: number = Date.now()
+): void {
+  const srvId = serverUrlOrId
+    ? (serverUrlOrId.includes('://') ? getServerIdFromUrl(serverUrlOrId) : serverUrlOrId)
+    : providerId;
+  recordHealthRateLimited(providerId, srvId, lang, now);
+}
+
 export function getAllAnimeQualityScores(): Record<string, QualityScoreRecord> {
   const obj: Record<string, QualityScoreRecord> = {};
   for (const [k, v] of qualityScores.entries()) {
@@ -167,11 +180,12 @@ export function getAllAnimeQualityScores(): Record<string, QualityScoreRecord> {
 
 /**
  * Ordenamiento determinístico único basado exclusivamente en:
- * 1) No en cooldown (30 min TTL)
- * 2) Estado en healthIndex: ok (0) > unknown (1) > dead (2)
- * 3) Prioridad explícita del registro servers.ts (filemoon < voe < ... < doodstream)
- * 4) Menor latencyMs conocida
- * 5) Desempate determinístico por URL
+ * 1) No en cooldown (30 min fallo / 10 min rate_limited)
+ * 2) Stream directo verificado (hls/mp4 sin anuncios) SIEMPRE delante de iframe
+ * 3) Estado en healthIndex: ok (0) > unknown (1) > dead (2)
+ * 4) Prioridad explícita del registro servers.ts (filemoon < voe < ... < doodstream < listeamed < lulu)
+ * 5) Menor latencyMs conocida
+ * 6) Desempate determinístico por URL
  *
  * Cero regexes de orden aquí.
  */
@@ -197,6 +211,7 @@ export function rankServersDeterministic(
     };
   });
 
+  const directRank = (t?: AnimeServer['type']): number => (t === 'hls' || t === 'mp4' ? 0 : 1);
   const statusRank = (s?: 'ok' | 'dead' | 'unknown'): number =>
     s === 'ok' ? 0 : s === 'unknown' ? 1 : 2;
 
@@ -204,6 +219,9 @@ export function rankServersDeterministic(
     const cdA = a.inCooldown ? 1 : 0;
     const cdB = b.inCooldown ? 1 : 0;
     if (cdA !== cdB) return cdA - cdB;
+
+    const dDiff = directRank(a.type) - directRank(b.type);
+    if (dDiff !== 0) return dDiff;
 
     const stDiff = statusRank(a.healthStatus) - statusRank(b.healthStatus);
     if (stDiff !== 0) return stDiff;
@@ -226,6 +244,8 @@ export interface ResolveEpisodeOptions {
   expectedRuntimeMinutes?: number;
   seasonMeta?: AnimeSeasonMeta;
   recordPendingIfEmpty?: boolean;
+  /** Cuando es true (ej. audit:backfill), sondea TODOS los proveedores sin cortar por first-ok-wins. */
+  probeAll?: boolean;
 }
 
 const BLOCKED_ANIME_HOST_RE = /animeav1\.uns\.bio|uns\.bio\/|hqq\.tv/i;
@@ -304,7 +324,10 @@ export async function resolveEpisode(
     const settled = await Promise.allSettled(
       filtered.map(async (m): Promise<AnimeServer | null> => {
         if (raceController.signal.aborted) return null;
-        const ext = await extractViaRegistry(m.url, 'https://embed69.org/');
+        const ext = await extractViaRegistry(m.url, 'https://embed69.org/', {
+          source: 'embed69',
+          lang: mapEmbed69Lang(m.language),
+        });
         if (!ext || !ext.stream.ok) return null;
         const mappedLang = mapEmbed69Lang(m.language);
         return {
@@ -339,14 +362,14 @@ export async function resolveEpisode(
     return verified;
   };
 
-  const branches: Array<{ name: string; promise: Promise<AnimeServer[]> }> = [
-    { name: 'latanime', promise: dl(getLatanimeServers(title, effectiveEp, tmdbId, season, episode, seasonMeta), 7000) },
-    { name: 'embed69', promise: dl(getVerifiedEmbed69Servers(), 7000) },
-    { name: 'animelatinohd', promise: dl(getAnimeLatinoServers(title, effectiveEp, tmdbId, season, episode), 5000) },
-    { name: 'animeav1', promise: dl(getAnimeAV1Servers(title, effectiveEp, season, episode, seasonMeta), 5000) },
-    { name: 'tioanime', promise: dl(getTioAnimeServers(title, effectiveEp, season, episode, seasonMeta), 5000) },
-    { name: 'jkanime', promise: dl(getJKAnimeServers(title, effectiveEp, season, episode, seasonMeta), 7000) },
-    { name: 'animeflv', promise: dl(getAnimeFLVServers(title, effectiveEp, season, episode, seasonMeta), 3500) },
+  const branches: Array<{ name: string; bestPriority: number; promise: Promise<AnimeServer[]> }> = [
+    { name: 'latanime', bestPriority: 10, promise: dl(getLatanimeServers(title, effectiveEp, tmdbId, season, episode, seasonMeta), 7000) },
+    { name: 'embed69', bestPriority: 75, promise: dl(getVerifiedEmbed69Servers(), 7000) },
+    { name: 'animelatinohd', bestPriority: 10, promise: dl(getAnimeLatinoServers(title, effectiveEp, tmdbId, season, episode), 5000) },
+    { name: 'animeav1', bestPriority: 60, promise: dl(getAnimeAV1Servers(title, effectiveEp, season, episode, seasonMeta), 5000) },
+    { name: 'tioanime', bestPriority: 90, promise: dl(getTioAnimeServers(title, effectiveEp, season, episode, seasonMeta), 5000) },
+    { name: 'jkanime', bestPriority: lang === 'latino' ? 100 : 10, promise: dl(getJKAnimeServers(title, effectiveEp, season, episode, seasonMeta), 7000) },
+    { name: 'animeflv', bestPriority: 90, promise: dl(getAnimeFLVServers(title, effectiveEp, season, episode, seasonMeta), 3500) },
   ];
 
   const now = Date.now();
@@ -384,30 +407,46 @@ export async function resolveEpisode(
   };
 
   let scoredServers: AnimeServer[] = [];
-  if (lang && lang !== 'all') {
-    // First-ok-wins con cancelación: en cuanto un proveedor devuelve >=1 stream verificado para el idioma pedido,
-    // abortar el resto sin esperar a que venzan los deadlines paralelos.
+  if (lang && lang !== 'all' && !opts.probeAll) {
+    // First-ok-wins respetando prioridad: abortar el resto SOLO si el mejor ok encontrado
+    // tiene prioridad <= la mejor prioridad posible de los proveedores que siguen en curso.
+    // Nunca abortar a un host mejor porque uno peor contestó rápido.
     const winner = await new Promise<AnimeServer[]>((resolve) => {
-      let remaining = branches.length;
+      const pending = new Set(branches);
+      const collected: AnimeServer[] = [];
+      let bestFoundPriority = Infinity;
       let resolved = false;
+
+      const maybeFinish = () => {
+        if (resolved) return;
+        const hasBetterPending = Array.from(pending).some((p) => p.bestPriority < bestFoundPriority);
+        if (collected.length > 0 && !hasBetterPending) {
+          resolved = true;
+          raceController.abort();
+          resolve(collected);
+        } else if (pending.size === 0) {
+          resolved = true;
+          resolve(collected);
+        }
+      };
+
       for (const b of branches) {
         b.promise
           .then(async (list) => {
             if (resolved || list.length === 0) return;
             const valid = await filterAndNormalize(list);
             if (!resolved && valid.length > 0) {
-              resolved = true;
-              raceController.abort();
-              resolve(valid);
+              collected.push(...valid);
+              for (const s of valid) {
+                const p = typeof s.priority === 'number' ? s.priority : 999;
+                if (p < bestFoundPriority) bestFoundPriority = p;
+              }
             }
           })
           .catch(() => {})
           .finally(() => {
-            remaining -= 1;
-            if (!resolved && remaining === 0) {
-              resolved = true;
-              resolve([]);
-            }
+            pending.delete(b);
+            maybeFinish();
           });
       }
     });
