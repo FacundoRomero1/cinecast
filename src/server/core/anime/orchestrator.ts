@@ -7,6 +7,8 @@ import { getServers as getAnimeLatinoServers } from './animelatinohd.js';
 import { getServers as getLatanimeServers } from './latanime.js';
 import { getServers as getTioAnimeServers } from './tioanime.js';
 import { resolveEmbed69, resolveImdbId } from '../extractors/embed69.js';
+import { probeVimeosMaster, resolvePelisJuanita } from '../extractors/pelisjuanita.js';
+import { buildMediaHlsProxyUrl } from '../extractors/streamwishHls.js';
 import {
   COOLDOWN_MS,
   MAX_CONSECUTIVE_FAILURES,
@@ -362,8 +364,43 @@ export async function resolveEpisode(
     return verified;
   };
 
+  const getVerifiedPelisJuanitaServers = async (): Promise<AnimeServer[]> => {
+    if (raceController.signal.aborted || lang === 'sub') return [];
+    const numTmdb = Number(tmdbId);
+    if (!Number.isFinite(numTmdb) || numTmdb <= 0) return [];
+    const resolvedUrl = `https://videoapp.mov/e/tv/${numTmdb}/${season}/${episode}`;
+    const rawHls = await resolvePelisJuanita(String(numTmdb), 'tv', season, episode).catch(() => null);
+    if (raceController.signal.aborted) return [];
+    const pj = rawHls ? await probeVimeosMaster(rawHls, 3500).catch(() => null) : null;
+    if (raceController.signal.aborted) return [];
+    console.log('[pelisjuanita] resolved', JSON.stringify({
+      tmdbId: numTmdb,
+      season,
+      episode,
+      resolvedUrl,
+      ok: Boolean(pj),
+    }));
+    if (!pj) return [];
+    return [
+      {
+        provider: 'pelisjuanita',
+        serverId: 'vimeos',
+        priority: 15,
+        name: 'PelisJuanita · Vimeos (Latino)',
+        url: buildMediaHlsProxyUrl(pj.m3u8Url, pj.referer, pj.headers),
+        type: 'hls',
+        language: 'latino',
+        referrer: pj.referer,
+        audioLangs: ['latino'],
+        resolvedTitle: title,
+        resolvedUrl,
+      },
+    ];
+  };
+
   const branches: Array<{ name: string; bestPriority: number; promise: Promise<AnimeServer[]> }> = [
     { name: 'latanime', bestPriority: 10, promise: dl(getLatanimeServers(title, effectiveEp, tmdbId, season, episode, seasonMeta), 7000) },
+    { name: 'pelisjuanita', bestPriority: 15, promise: dl(getVerifiedPelisJuanitaServers(), 6500) },
     { name: 'embed69', bestPriority: 75, promise: dl(getVerifiedEmbed69Servers(), 7000) },
     { name: 'animelatinohd', bestPriority: 10, promise: dl(getAnimeLatinoServers(title, effectiveEp, tmdbId, season, episode), 5000) },
     { name: 'animeav1', bestPriority: 60, promise: dl(getAnimeAV1Servers(title, effectiveEp, season, episode, seasonMeta), 5000) },

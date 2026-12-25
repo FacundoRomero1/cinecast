@@ -3,12 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   buildSeasonQueries,
+  checkExtraQualifierTokens,
   getExplicitSeasonNumber,
   getMappedLatanimeSeason,
   getSeasonArcKeywords,
   normalizeAnimeText,
   tokenizeAnimeText,
 } from './matchHelper.js';
+import { withHostSlot } from './hostLimiter.js';
 import {
   extractMp4UploadDirect,
   extractViaRegistry,
@@ -33,6 +35,61 @@ export interface LatanimeSlugEntry {
 let cachedSlugs: LatanimeSlugEntry[] | null = null;
 const searchCache = new Map<string, { slugs: string[]; at: number }>();
 const SEARCH_CACHE_TTL_MS = 30 * 60 * 1000;
+interface LatanimeAnimeMeta {
+  h1: string;
+  year?: number;
+  episodeCount?: number;
+}
+
+const animeMetaCache = new Map<string, { meta: LatanimeAnimeMeta | null; at: number }>();
+const ANIME_META_TTL_MS = 60 * 60 * 1000;
+
+async function fetchLatanimeAnimeMeta(slug: string): Promise<LatanimeAnimeMeta | null> {
+  const cleanSlug = (slug || '').trim().toLowerCase();
+  if (!cleanSlug) return null;
+  const cached = animeMetaCache.get(cleanSlug);
+  if (cached && Date.now() - cached.at < ANIME_META_TTL_MS) {
+    return cached.meta;
+  }
+  try {
+    const metaUrl = `https://latanime.org/anime/${cleanSlug}`;
+    const res = await withHostSlot(metaUrl, () =>
+      fetch(metaUrl, {
+        headers: {
+          'User-Agent': UA,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
+        },
+        signal: AbortSignal.timeout(4000),
+      })
+    );
+    if (!res.ok) {
+      animeMetaCache.set(cleanSlug, { meta: null, at: Date.now() });
+      return null;
+    }
+    const html = await res.text();
+    const $ = cheerio.load(html);
+    const h1 = $('h1, h2').first().text().replace(/\s+/g, ' ').trim();
+    const bodyTxt = $('body').text().replace(/\s+/g, ' ');
+    const yearM = bodyTxt.match(/\b(19\d{2}|20\d{2})\b/);
+    const year = yearM ? Number(yearM[1]) : undefined;
+    const epLinks = new Set<string>();
+    $(`a[href*="/ver/${cleanSlug}-episodio-"]`).each((_, el) => {
+      const href = $(el).attr('href') || '';
+      if (href) epLinks.add(href);
+    });
+    const meta: LatanimeAnimeMeta = {
+      h1,
+      year,
+      episodeCount: epLinks.size > 0 ? epLinks.size : undefined,
+    };
+    animeMetaCache.set(cleanSlug, { meta, at: Date.now() });
+    return meta;
+  } catch {
+    return null;
+  }
+}
+
 const episodeServerCache = new Map<string, { servers: AnimeServer[]; at: number }>();
 const EPISODE_CACHE_TTL_MS = 20 * 60 * 1000;
 
@@ -182,6 +239,10 @@ function pickSeasonSlugs(allSlugs: string[], baseSlug: string, season: number, s
     .filter((slug) => {
       // Excluir castellano explícito si vamos por Latino; mantener latino o neutro
       if (slug.includes('castellano')) return false;
+      // Rechazar spin-offs ("El Anime"), sufijos de arco (-hen) y tokens extra no pedidos
+      if (!checkExtraQualifierTokens(slug.replace(/-/g, ' '), baseSlug.replace(/-/g, ' '), season, seasonMeta).ok) {
+        return false;
+      }
       const matchesArc = arcKeywords.some((kw) => slug.includes(kw));
       const matchesBase = baseWords.length > 0 && baseWords.every((w) => slug.includes(w));
       const matchesOrig = origWords.length > 0 && origWords.every((w) => slug.includes(w));
@@ -324,10 +385,18 @@ export function verifyResolvedTitleMatch(
   slug: string,
   expectedTitle: string,
   season: number,
-  seasonMeta?: AnimeSeasonMeta
+  seasonMeta?: AnimeSeasonMeta,
+  animeMeta?: { h1?: string; year?: number; episodeCount?: number } | null
 ): { ok: boolean; reason?: string } {
-  const normResolved = normalizeAnimeText(`${resolvedTitle} ${slug.replace(/-/g, ' ')}`);
+  const combinedLabel = `${resolvedTitle} ${slug.replace(/-/g, ' ')}`;
+  const normResolved = normalizeAnimeText(combinedLabel);
   if (!normResolved) return { ok: false, reason: 'empty_resolved_title' };
+
+  // 1) Rechazar spin-offs ("El Anime"), sufijos de arco (`-hen`) y tokens extra no pedidos
+  const qualCheck = checkExtraQualifierTokens(combinedLabel, expectedTitle, season, seasonMeta);
+  if (!qualCheck.ok) {
+    return { ok: false, reason: qualCheck.reason };
+  }
 
   const baseClean = (expectedTitle || '').split(':')[0]?.trim() || expectedTitle;
   const baseTokens = tokenizeAnimeText(baseClean, false);
@@ -358,16 +427,29 @@ export function verifyResolvedTitleMatch(
     return { ok: false, reason: `season_mismatch (got=${explicitSeason}, expected=${season})` };
   }
 
+  // 2) Verificación estricta de año (preferir ficha /anime/<slug> sobre texto inline)
   if (seasonMeta?.seasonYear && seasonMeta.seasonYear >= 1960) {
-    const ym =
+    const inlineYm =
       resolvedTitle.match(/\b((?:19|20)\d{2})\b/) ||
       slug.match(/(?:^|-)((?:19|20)\d{2})(?:-|$)/);
-    if (ym) {
-      const gotYear = Number(ym[1]);
-      if (Math.abs(gotYear - seasonMeta.seasonYear) >= 2) {
-        return { ok: false, reason: `year_mismatch (got=${gotYear}, expected=${seasonMeta.seasonYear})` };
-      }
+    const gotYear = animeMeta?.year ?? (inlineYm ? Number(inlineYm[1]) : undefined);
+    if (gotYear && gotYear >= 1960 && Math.abs(gotYear - seasonMeta.seasonYear) > 1) {
+      return { ok: false, reason: `year_mismatch (got=${gotYear}, expected=${seasonMeta.seasonYear})` };
     }
+  }
+
+  // 3) Verificación estricta de cantidad de episodios (tolerancia +-2)
+  if (
+    seasonMeta?.episodeCount &&
+    seasonMeta.episodeCount > 0 &&
+    animeMeta?.episodeCount &&
+    animeMeta.episodeCount > 0 &&
+    Math.abs(animeMeta.episodeCount - seasonMeta.episodeCount) > 2
+  ) {
+    return {
+      ok: false,
+      reason: `episode_count_mismatch (got=${animeMeta.episodeCount}, expected=${seasonMeta.episodeCount})`,
+    };
   }
 
   return { ok: true };
@@ -422,13 +504,31 @@ async function fetchLatanimeEpisode(
     const html = await res.text();
     const resolvedTitle = extractLatanimeResolvedTitle(html);
     if (expectedCtx) {
-      const check = verifyResolvedTitleMatch(
+      // Chequeo rápido sin red (rechaza inmediatamente "El Anime", "-hen", season mismatch)
+      let check = verifyResolvedTitleMatch(
         resolvedTitle,
         slug,
         expectedCtx.expectedTitle,
         expectedCtx.season,
         expectedCtx.seasonMeta
       );
+      let animeMeta: LatanimeAnimeMeta | null = null;
+      if (
+        check.ok &&
+        (expectedCtx.seasonMeta?.seasonYear || expectedCtx.seasonMeta?.episodeCount)
+      ) {
+        animeMeta = await fetchLatanimeAnimeMeta(slug);
+        if (animeMeta) {
+          check = verifyResolvedTitleMatch(
+            resolvedTitle,
+            slug,
+            expectedCtx.expectedTitle,
+            expectedCtx.season,
+            expectedCtx.seasonMeta,
+            animeMeta
+          );
+        }
+      }
       console.log('[latanime] resolved', JSON.stringify({
         tmdbId: expectedCtx.tmdbId,
         expectedTitle: expectedCtx.expectedTitle,
@@ -436,6 +536,8 @@ async function fetchLatanimeEpisode(
         episode: episodeNum,
         resolvedTitle,
         resolvedUrl: epUrl,
+        resolvedYear: animeMeta?.year ?? null,
+        resolvedEpisodeCount: animeMeta?.episodeCount ?? null,
         matchOk: check.ok,
         mismatchReason: check.reason || null,
       }));

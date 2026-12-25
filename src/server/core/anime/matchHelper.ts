@@ -163,9 +163,100 @@ export function getSeasonArcKeywords(seasonMeta?: AnimeSeasonMeta): string[] {
   return Array.from(set);
 }
 
+const SPINOFF_PHRASES = [
+  'el anime',
+  'the anime',
+  'next generations',
+  'spin off',
+  'high school',
+];
+
+const SPINOFF_TOKENS = new Set([
+  'anime', 'shippuden', 'brotherhood', 'crystal', 'kai', 'gaiden',
+  'chibi', 'mini', 'ova', 'oad', 'movie', 'pelicula', 'special',
+  'especial', 'recap', 'summary', 'vs',
+]);
+
+const HARMLESS_NOISE_TOKENS = new Set([
+  'latino', 'castellano', 'sub', 'subtitulado', 'espanol', 'esp',
+  'tv', 'hd', '1080p', '720p', 'season', 'temporada', 'part', 'parte',
+  'cour', 'ver', 'online', 'episodio', 'capitulo',
+  '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th',
+  'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth',
+  's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9',
+  '1', '2', '3', '4', '5', '6', '7', '8', '9',
+]);
+
+/**
+ * Rechaza candidatos que contienen el título esperado pero son otra obra/arco:
+ * - Spin-offs o variantes ("El Anime", "The Anime", "shippuden", "ova", "movie", etc.)
+ * - Sufijos japoneses de arco (`-hen`, ej. `yuukaku-hen`) no pedidos por TMDB
+ * - Tokens extra no permitidos en T1 sin nombre de arco (>= 2 tokens desconocidos)
+ */
+export function checkExtraQualifierTokens(
+  candidateText: string,
+  expectedTitle: string,
+  season: number,
+  seasonMeta?: AnimeSeasonMeta
+): { ok: boolean; reason?: string } {
+  const normCand = normalizeAnimeText(candidateText);
+  if (!normCand) return { ok: false, reason: 'empty_candidate' };
+
+  const baseClean = (expectedTitle || '').split(':')[0]?.trim() || expectedTitle;
+  const arcPhrases = getSeasonArcKeywords(seasonMeta);
+  const allowedSource = [
+    expectedTitle,
+    baseClean,
+    seasonMeta?.originalTitle || '',
+    ...arcPhrases.map((p) => p.replace(/-/g, ' ')),
+  ].join(' ');
+  const normAllowed = normalizeAnimeText(allowedSource);
+  const allowedTokens = new Set(tokenizeAnimeText(allowedSource, true));
+  for (const t of Array.from(allowedTokens)) {
+    if (t.endsWith('s') && t.length > 3) allowedTokens.add(t.slice(0, -1));
+    else if (t.length >= 3) allowedTokens.add(`${t}s`);
+  }
+
+  // 1) Frases de spin-off / adaptación alterna
+  for (const phrase of SPINOFF_PHRASES) {
+    if (normCand.includes(phrase) && !normAllowed.includes(phrase)) {
+      return { ok: false, reason: `extra_qualifier:${phrase}` };
+    }
+  }
+
+  const candTokens = tokenizeAnimeText(candidateText, true).filter(
+    (t) => !HARMLESS_NOISE_TOKENS.has(t) && !/^(?:19|20)\d{2}$/.test(t)
+  );
+
+  // 2) Tokens de spin-off / película / OVA
+  for (const tok of candTokens) {
+    if (SPINOFF_TOKENS.has(tok) && !allowedTokens.has(tok)) {
+      return { ok: false, reason: `extra_qualifier:${tok}` };
+    }
+  }
+
+  // 3) Sufijos japoneses de arco (`-hen` -> token `hen`) no presentes en TMDB
+  if (candTokens.includes('hen') && !allowedTokens.has('hen')) {
+    return { ok: false, reason: 'arc_suffix:hen' };
+  }
+
+  // 4) Guardia de tokens extra en T1 cuando no hay arco específico esperado
+  if (season <= 1 && arcPhrases.length === 0) {
+    const unknown = Array.from(
+      new Set(candTokens.filter((t) => !allowedTokens.has(t) && t.length >= 2))
+    );
+    if (unknown.length >= 2) {
+      return { ok: false, reason: `extra_title_tokens:${unknown.join(',')}` };
+    }
+  }
+
+  return { ok: true };
+}
+
 /**
  * Puntúa qué tan bien coincide un candidato (slug o título) con el anime y temporada solicitados.
- * Devuelve -1 cuando debe rechazarse (título distinto, o temporada incorrecta en T2+ con episodio local).
+ * Devuelve -1 cuando debe rechazarse (título distinto, spin-off/arco extra, año/episodios incompatibles
+ * o temporada incorrecta en T2+ con episodio local).
  */
 export function scoreAnimeCandidate(
   candidateText: string,
@@ -180,8 +271,33 @@ export function scoreAnimeCandidate(
   const compactCand = normCand.replace(/\s+/g, '');
   if (!normCand) return -1;
 
+  // Rechazar spin-offs, películas, OVAs, sufijos `-hen` y tokens extra antes de puntuar
+  if (!checkExtraQualifierTokens(candidateText, baseTitle, season, seasonMeta).ok) {
+    return -1;
+  }
+
   // Descartar películas/OVAs/especiales cuando buscamos episodios de serie
   if (/(?:^|-)(?:movie|pelicula|ova|oad|special|especial|recap|summary)(?:-|$)/i.test(slugCand)) {
+    return -1;
+  }
+
+  // Rechazo fuerte por metadatos estructurados de año y cantidad de episodios cuando ambos existen
+  if (
+    seasonMeta?.seasonYear &&
+    seasonMeta.seasonYear >= 1960 &&
+    candidateMeta?.year &&
+    candidateMeta.year >= 1960 &&
+    Math.abs(candidateMeta.year - seasonMeta.seasonYear) > 1
+  ) {
+    return -1;
+  }
+  if (
+    seasonMeta?.episodeCount &&
+    seasonMeta.episodeCount > 0 &&
+    candidateMeta?.episodeCount &&
+    candidateMeta.episodeCount > 0 &&
+    Math.abs(candidateMeta.episodeCount - seasonMeta.episodeCount) > 2
+  ) {
     return -1;
   }
 
