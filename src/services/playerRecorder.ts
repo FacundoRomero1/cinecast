@@ -284,9 +284,16 @@ function summarizePlays(s: PlayerRecordingSession): PlaySummary[] {
       if (e.kind === 'VIDEO' && e.message === 'waiting') stalls++;
       if (e.kind === 'AUDIO' && /sin (audio|pista)/.test(e.message)) audioIssue = true;
       if (e.kind === 'RULE_VIOLATION') violations.push(e.message);
+      if (e.kind === 'VIDEO' && e.message === 'playing' && btnSince >= 0) {
+        btnSince = -1;
+      }
       if (e.kind === 'PLAY_BTN') {
-        if (e.details?.visible) btnSince = e.tMs;
-        else if (btnSince >= 0) { playBtnMax = Math.max(playBtnMax, e.tMs - btnSince); btnSince = -1; }
+        if (e.details?.visible && !e.details?.userPaused) {
+          if (btnSince < 0) btnSince = e.tMs;
+        } else if (btnSince >= 0) {
+          playBtnMax = Math.max(playBtnMax, e.tMs - btnSince);
+          btnSince = -1;
+        }
       }
     }
     if (btnSince >= 0) playBtnMax = Math.max(playBtnMax, endMs - btnSince);

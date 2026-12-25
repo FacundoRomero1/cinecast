@@ -212,6 +212,12 @@ const EMBED_HOSTS = [
   'mp4upload.com',
   'uqload.vc',
   'uqload.com',
+  'playnixes.com',
+  'hglink.to',
+  'morencius.com',
+  'superplayer.ws',
+  'yourupload.com',
+  'voe.sx',
 ];
 
 // Casas de apuestas / casinos (anuncios a pantalla completa tipo OROBET). Se expanden por TLD comun.
@@ -468,7 +474,25 @@ const AD_SHIELD = `(function(){
     return w;
   }
 
-  window.open = function(url){ return fakeWin(url ? String(url) : 'about:blank'); };
+  var _origOpen = window.open;
+  var _fakeOpen = function(url){ return fakeWin(url ? String(url) : 'about:blank'); };
+  var _isCaptchaHost = /challenges\\.cloudflare\\.com|turnstile|recaptcha|hcaptcha|altcha/i.test(location.hostname || '');
+  if (!_isCaptchaHost) {
+    try {
+      Object.defineProperty(window, 'open', { value: _fakeOpen, writable: false, configurable: false });
+    } catch(_){
+      window.open = _fakeOpen;
+    }
+    try {
+      var _origFormSubmit = HTMLFormElement.prototype.submit;
+      HTMLFormElement.prototype.submit = function(){
+        if (String(this.getAttribute('target') || '').toLowerCase() === '_blank') return;
+        return _origFormSubmit.apply(this, arguments);
+      };
+    } catch(_){}
+  } else {
+    window.open = _origOpen;
+  }
   window.focus = window.focus || function(){};
 })();`;
 
@@ -710,10 +734,13 @@ const GAMBLING_SHIELD = `(function(){
         var z = parseInt(cs.zIndex, 10) || 0;
         if (z < 20) continue;
         var r = el.getBoundingClientRect();
-        // Capa transparente click-jacker sobre el reproductor (sin texto ni botones legítimos, z-index muy alto)
-        if (!isPlayerCtrl && hasVideo && z >= 9999 && r.width >= vw * 0.65 && r.height >= vh * 0.65) {
+        // Capa transparente click-jacker sobre el reproductor (incluso ANTES de iniciar el video, z-index muy alto)
+        var bgCol = String(cs.backgroundColor || '').replace(/\\s+/g, '');
+        var opVal = parseFloat(cs.opacity);
+        var isTransparentLayer = (Number.isFinite(opVal) && opVal <= 0.15) || bgCol === 'transparent' || bgCol === 'rgba(0,0,0,0)' || /^rgba\\(0,0,0,0?\\.0\\d*\\)$/.test(bgCol);
+        if (!IS_REAL_CAPTCHA_HOST && !isPlayerCtrl && z >= 9999 && r.width >= vw * 0.65 && r.height >= vh * 0.65 && !hasRealCaptchaWidget(el)) {
           var cleanTxt = (el.innerText || '').trim();
-          if (!cleanTxt && !el.querySelector('button, input, select')) {
+          if (!cleanTxt && !el.querySelector('button, input, select') && (hasVideo || isTransparentLayer)) {
             quarantineNode(el);
             continue;
           }
@@ -729,10 +756,11 @@ const GAMBLING_SHIELD = `(function(){
       }
     } catch(_){}
   }
-  document.addEventListener('click', function(ev) {
+  function _blockExternalAnchor(ev) {
     try {
+      if (IS_REAL_CAPTCHA_HOST) return;
       var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
-      if (!a) return;
+      if (!a || hasRealCaptchaWidget(a)) return;
       var href = String(a.getAttribute('href') || '').trim();
       var tgt = String(a.getAttribute('target') || '').toLowerCase();
       if (tgt === '_blank' || (/^https?:\\/\\//i.test(href) && href.indexOf(location.hostname) === -1)) {
@@ -741,7 +769,10 @@ const GAMBLING_SHIELD = `(function(){
         ev.stopImmediatePropagation();
       }
     } catch(_){}
-  }, true);
+  }
+  ['click', 'pointerdown', 'mousedown', 'touchstart', 'auxclick'].forEach(function(evtName){
+    document.addEventListener(evtName, _blockExternalAnchor, true);
+  });
   var timer = null;
   function schedule(){ if (timer) return; timer = setTimeout(function(){ timer = null; sweep(); }, 220); }
   try {
@@ -782,7 +813,8 @@ const AD_CSS = `
   iframe[src*="doubleclick"], iframe[src*="googlesyndication"],
   div[id*="banner"], div[class~="ad"], div[class^="ad-"], div[class*=" ad-"], .adsbygoogle,
   a[target="_blank"][style*="z-index"],
-  div[style*="z-index: 2147483647"]:not(:has(video, iframe)) {
+  div[style*="z-index: 2147483647"]:not(:has(video, iframe)),
+  div[style*="z-index:2147483647"]:not(:has(video, iframe)) {
     display: none !important;
     pointer-events: none !important;
     opacity: 0 !important;
@@ -1441,6 +1473,8 @@ function createWindow() {
     'google.com/recaptcha',
     'gstatic.com',
     'cloudflare.com',
+    'altcha.org',
+    'altcha',
     'jsdelivr.net',
     'unpkg.com',
   ];
@@ -1478,11 +1512,22 @@ function createWindow() {
     callback({ redirectURL: target });
   };
   const APP_BYPASS_RE = /^https?:\/\/(?:localhost|127\.0\.0\.1|(?:[^/]*\.)?(?:themoviedb\.org|tmdb\.org|onrender\.com|youtube\.com|googlevideo\.com|ytimg\.com|spotify\.com|scdn\.co|spotifycdn\.com))(?::|\/|$)/i;
+  const AD_PATH_RE = /\/assets\/jquery\/hg-function\.js|\/popunder|disable-devtool|\/(?:vast|vpaid|vmap)(?:\.xml|\?|\/|$)/i;
   const handleAdRequest = (details, callback, bypassAppHosts) => {
     const u = details.url || '';
     if (isDiagnosticMode) return callback({ cancel: false });
     if (!/^https?:/i.test(u) || /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(u)) {
       return callback({ cancel: false });
+    }
+    if (CAPTCHA_WHITELIST.some((cw) => u.includes(cw))) {
+      return callback({ cancel: false });
+    }
+    // Bloqueo explícito de scripts ad-loader conocidos dentro de hosts embed (respuesta 200 OK vacía para evitar anti-adblock)
+    if (AD_PATH_RE.test(u)) {
+      adBlockCount++;
+      loadDiagnostics.recordAdBlockedRequest();
+      const target = /\/(?:vast|vpaid|vmap)/i.test(u) ? 'cine://blank/vast.xml' : 'cine://blank/noop.js';
+      return callback({ redirectURL: target });
     }
     if (AD_FILTER_HOST_TEST(u)) return fakeAdResponse(details, callback);
     if (bypassAppHosts && APP_BYPASS_RE.test(u)) return callback({ cancel: false });
@@ -1490,7 +1535,7 @@ function createWindow() {
     if (rt === 'mainFrame' || rt === 'media' || /\.(m3u8|ts|mp4|m4s|webm|vtt|srt)(\?|$)/i.test(u)) {
       return callback({ cancel: false });
     }
-    if (isLegitEmbedHostUrl(u) || CAPTCHA_WHITELIST.some((cw) => u.includes(cw))) {
+    if (isLegitEmbedHostUrl(u)) {
       return callback({ cancel: false });
     }
     if (filterEngineMatches(u, details.referrer || (details.frame && details.frame.url) || '', rt)) {
@@ -1498,14 +1543,14 @@ function createWindow() {
     }
     callback({ cancel: false });
   };
-  customSession.webRequest.onBeforeRequest({ urls: AD_FILTER_PATTERNS }, fakeAdResponse);
-  session.defaultSession.webRequest.onBeforeRequest({ urls: AD_FILTER_PATTERNS }, fakeAdResponse);
+  const ALL_HTTP_URLS = { urls: ['http://*/*', 'https://*/*'] };
+  customSession.webRequest.onBeforeRequest(ALL_HTTP_URLS, (d, cb) => handleAdRequest(d, cb, true));
+  session.defaultSession.webRequest.onBeforeRequest(ALL_HTTP_URLS, (d, cb) => handleAdRequest(d, cb, true));
 
   const videoSesForTrace = session.fromPartition('persist:videosession', { cache: true });
-  // Sesión de video: solo redirigir en silencio redes de malware/popups conocidas a cine:// 200 OK
-  // (sin bloqueo agresivo por listas que dispara anti-adblock o rompe deportes en vivo).
-  // El aislamiento de anuncios visuales ocurre en el Plano de Cuarentena Invisible (GAMBLING_SHIELD).
-  videoSesForTrace.webRequest.onBeforeRequest({ urls: AD_FILTER_PATTERNS }, fakeAdResponse);
+  // Sesión de video: filtrar redes/trackers de EasyList + scripts ad-loader redirigiendo en silencio a cine:// 200 OK
+  // (preserva siempre CAPTCHAs reales, HLS/MP4, mainFrame y hosts embed legítimos).
+  videoSesForTrace.webRequest.onBeforeRequest(ALL_HTTP_URLS, (d, cb) => handleAdRequest(d, cb, false));
   registerCineProtocol(videoSesForTrace);
   loadDiagnostics.hookVideoSessionNetwork(videoSesForTrace);
 
@@ -1843,9 +1888,39 @@ function createWindow() {
         if (isDiagnosticMode || !contents || contents.isDestroyed()) return;
         try {
           for (const f of contents.mainFrame.framesInSubtree) {
+            const fu = f.url || '';
+            if (/challenges\.cloudflare\.com|turnstile|recaptcha|hcaptcha|altcha/i.test(fu)) continue;
+            await f.executeJavaScript(AD_SHIELD, false).catch(() => {});
             await f.executeJavaScript(GAMBLING_SHIELD, false).catch(() => {});
+            await f.executeJavaScript(AD_CSS_INJECTOR, false).catch(() => {});
+            const fCss = getCosmeticCssFor(fu);
+            if (fCss) {
+              await f.executeJavaScript(`(function(){if(document.getElementById('cine-cosmetic-css'))return;var s=document.createElement('style');s.id='cine-cosmetic-css';s.textContent=${JSON.stringify(fCss)};(document.head||document.documentElement).appendChild(s);})();`, false).catch(() => {});
+            }
           }
         } catch (_) {}
+      };
+      const blockWebviewNav = (event, maybeUrl) => {
+        if (isDiagnosticMode) return;
+        const u = (event && event.url) || maybeUrl || '';
+        if (!u) return;
+        if (CAPTCHA_WHITELIST.some((cw) => u.includes(cw))) return;
+        if (isGamblingUrl(u) || HIJACK_SHOP_HOST_RE.test(u)) {
+          event.preventDefault();
+          console.warn(`🛡️ [Anti-Hijack] navegación publicitaria/apuestas bloqueada: ${u}`);
+          return;
+        }
+        try {
+          const from = contents.getURL() || '';
+          const sameSite = from && registrableDomain(new URL(from).hostname) === registrableDomain(new URL(u).hostname);
+          if (sameSite || isLegitEmbedHostUrl(u)) return;
+        } catch (_) {
+          return;
+        }
+        if (isAdHostUrl(u) || filterEngineMatches(u, contents.getURL() || '', 'subFrame')) {
+          event.preventDefault();
+          console.warn(`🛡️ [Anti-AdNav] navegación publicitaria bloqueada en webview: ${u}`);
+        }
       };
       const reapplyStoredMasterVolume = async () => {
         if (!contents || contents.isDestroyed()) return;
@@ -1856,9 +1931,9 @@ function createWindow() {
       contents.on('did-frame-finish-load', runBetShield);
       contents.on('dom-ready', reapplyStoredMasterVolume);
       contents.on('did-frame-finish-load', reapplyStoredMasterVolume);
-      contents.on('will-navigate', blockGamblingNav);
-      contents.on('will-frame-navigate', blockGamblingNav);
-      contents.on('will-redirect', blockGamblingNav);
+      contents.on('will-navigate', blockWebviewNav);
+      contents.on('will-frame-navigate', blockWebviewNav);
+      contents.on('will-redirect', blockWebviewNav);
 
       // Ocultar elementos de anuncios (banners, overlays falsos tipo "Instalá Ad Blocker Pro") con reglas cosméticas
       const applyCosmeticFilters = () => {
@@ -1881,7 +1956,7 @@ function createWindow() {
       } catch (_) {
         return;
       }
-      if (isAdHostUrl(targetUrl)) {
+      if (isAdHostUrl(targetUrl) || filterEngineMatches(targetUrl, contents.getURL() || '', 'mainFrame')) {
         event.preventDefault();
         console.warn(`🛡️ [Anti-Redirect] redirect a anuncios cancelado en embed: ${targetUrl}`);
       }

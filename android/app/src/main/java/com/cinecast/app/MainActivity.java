@@ -18,10 +18,13 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.graphics.Bitmap;
+import android.os.Message;
 import androidx.activity.OnBackPressedCallback;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.BridgeWebViewClient;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -181,24 +184,29 @@ public class MainActivity extends BridgeActivity {
             "if(!IS_REAL_CAPTCHA_HOST&&!isPlayerCtrl&&!hasRealCaptchaWidget(el)&&txt&&(RE.test(txt)||FAKE_VERIF_RE.test(txt))){quarantine(el);continue;}" +
             "var z=parseInt(cs.zIndex,10)||0;if(z<20)continue;" +
             "if(!window.__cineDeadSent&&txt&&/(?:c[oó]digo de error:\\s*|error code:\\s*)(?:232011|224003|224002|102630)|este archivo de video no se puede reproducir|this video file cannot be played/i.test(txt)){window.__cineDeadSent=true;try{window.top.postMessage({type:'cinecast-embed-dead',host:location.hostname||'',reason:'player-error-code'},'*');}catch(_){}}" +
-            "if(!isPlayerCtrl&&hasVid&&z>=9999){var r=el.getBoundingClientRect();if(r.width>=vw*0.65&&r.height>=vh*0.65&&!txt.trim()&&!el.querySelector('button,input,select')){quarantine(el);continue;}}"
+            "var bgCol=String(cs.backgroundColor||'').replace(/\\s+/g,'');var opVal=parseFloat(cs.opacity);var isTransparentLayer=(isFinite(opVal)&&opVal<=0.15)||bgCol==='transparent'||bgCol==='rgba(0,0,0,0)'||/^rgba\\(0,0,0,0?\\.0\\d*\\)$/.test(bgCol);" +
+            "if(!IS_REAL_CAPTCHA_HOST&&!isPlayerCtrl&&z>=9999&&!hasRealCaptchaWidget(el)){var r=el.getBoundingClientRect();if(r.width>=vw*0.65&&r.height>=vh*0.65&&!txt.trim()&&!el.querySelector('button,input,select')&&(hasVid||isTransparentLayer)){quarantine(el);continue;}}"
             +
             "if(!isPlayerCtrl&&z>=20){var rc=el.getBoundingClientRect();if(rc.width>=150&&rc.height>=120&&rc.width<vw*0.92&&rc.top<vh*0.85){var hasClose=Boolean(el.querySelector('button,[role=button],.close,[class*=close]'));var hasAdEl=Boolean(el.querySelector('img,a[target=_blank],iframe,svg'));if((hasClose&&hasAdEl)||/ad|promo|popup|modal|banner|vast|scare/.test(clsId)){quarantine(el);}}}"
             +
             "}" +
             "}catch(_){}" +
             "}" +
-            "document.addEventListener('click',function(ev){" +
+            "function _blockExtLink(ev){" +
             "try{" +
+            "if(IS_REAL_CAPTCHA_HOST)return;" +
             "var a=ev.target&&ev.target.closest?ev.target.closest('a[href]'):null;" +
-            "if(!a)return;" +
+            "if(!a||hasRealCaptchaWidget(a))return;" +
             "var href=String(a.getAttribute('href')||'').trim();" +
             "var tgt=String(a.getAttribute('target')||'').toLowerCase();" +
             "if(tgt==='_blank'||(/^https?:\\/\\//i.test(href)&&href.indexOf(location.hostname)===-1)){" +
             "ev.preventDefault();ev.stopPropagation();ev.stopImmediatePropagation();" +
             "}" +
             "}catch(_){}" +
-            "},true);" +
+            "}" +
+            "['click','pointerdown','mousedown','touchstart'].forEach(function(en){document.addEventListener(en,_blockExtLink,true);});" +
+            "try{if(!IS_REAL_CAPTCHA_HOST&&typeof HTMLFormElement!=='undefined'){var _osub=HTMLFormElement.prototype.submit;HTMLFormElement.prototype.submit=function(){if(String(this.getAttribute('target')||'').toLowerCase()==='_blank')return;return _osub.apply(this,arguments);};}}catch(_){}" +
+            "try{if(!document.getElementById('cine-ad-css-android')){var _st=document.createElement('style');_st.id='cine-ad-css-android';_st.textContent='div[style*=\"z-index: 2147483647\"]:not(:has(video,iframe)),div[style*=\"z-index:2147483647\"]:not(:has(video,iframe)){display:none!important;pointer-events:none!important;opacity:0!important;}';(document.head||document.documentElement).appendChild(_st);}}catch(_){}" +
             "var t=null;function sched(){if(t)return;t=setTimeout(function(){t=null;sweep();},220);}" +
             "document.addEventListener('DOMContentLoaded',function(){" +
             "try{new MutationObserver(sched).observe(document.documentElement,{childList:true,subtree:true});}catch(_){}"
@@ -219,7 +227,8 @@ public class MainActivity extends BridgeActivity {
         }
         if (lower.contains("/vast") || lower.contains("vast.xml") || lower.contains("vmap") || lower.contains("preroll")
                 || lower.contains("/popunder") || lower.contains("/pop.js") || lower.contains("/ads.js")
-                || lower.contains("/ad.js")) {
+                || lower.contains("/ad.js") || lower.contains("/assets/jquery/hg-function.js")
+                || lower.contains("disable-devtool")) {
             return true;
         }
         return false;
@@ -251,8 +260,15 @@ public class MainActivity extends BridgeActivity {
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         settings.setDomStorageEnabled(true);
-        settings.setSupportMultipleWindows(false);
+        settings.setSupportMultipleWindows(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        wv.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                // Rechazar popups target="_blank" en vez de recargarlos dentro del propio iframe
+                return false;
+            }
+        });
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {
                 WebViewCompat.addDocumentStartJavaScript(
@@ -360,16 +376,51 @@ public class MainActivity extends BridgeActivity {
                         String urlStr = request.getUrl().toString();
                         if (isAdOrPrerollUrl(urlStr)) {
                             String lower = urlStr.toLowerCase();
+                            Map<String, String> okHeaders = new HashMap<>();
+                            okHeaders.put("Access-Control-Allow-Origin", "*");
                             if (lower.contains("vast") || lower.contains("vmap") || lower.endsWith(".xml")) {
                                 return new WebResourceResponse(
                                         "application/xml",
                                         "utf-8",
+                                        200,
+                                        "OK",
+                                        okHeaders,
                                         new ByteArrayInputStream(
                                                 "<VAST version=\"3.0\"/>".getBytes(StandardCharsets.UTF_8)));
+                            }
+                            if (lower.contains(".js") || lower.contains("hg-function") || lower.contains("disable-devtool") || lower.contains("popunder")) {
+                                return new WebResourceResponse(
+                                        "application/javascript",
+                                        "utf-8",
+                                        200,
+                                        "OK",
+                                        okHeaders,
+                                        new ByteArrayInputStream("/*ok*/".getBytes(StandardCharsets.UTF_8)));
+                            }
+                            if (lower.contains(".css")) {
+                                return new WebResourceResponse(
+                                        "text/css",
+                                        "utf-8",
+                                        200,
+                                        "OK",
+                                        okHeaders,
+                                        new ByteArrayInputStream("".getBytes(StandardCharsets.UTF_8)));
+                            }
+                            if (lower.matches(".*\\.(png|gif|jpe?g|webp|svg)(\\?.*)?$")) {
+                                return new WebResourceResponse(
+                                        "image/gif",
+                                        null,
+                                        200,
+                                        "OK",
+                                        okHeaders,
+                                        new ByteArrayInputStream(new byte[]{71,73,70,56,57,97,1,0,1,0,-128,0,0,0,0,0,-1,-1,-1,33,-7,4,1,0,0,0,0,44,0,0,0,0,1,0,1,0,0,2,2,68,1,0,59}));
                             }
                             return new WebResourceResponse(
                                     "text/plain",
                                     "utf-8",
+                                    200,
+                                    "OK",
+                                    okHeaders,
                                     new ByteArrayInputStream(new byte[0]));
                         }
                         String lower = urlStr.toLowerCase();
@@ -528,8 +579,26 @@ public class MainActivity extends BridgeActivity {
                 }
 
                 @Override
+                public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                    super.onPageStarted(view, url, favicon);
+                    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                        try { view.evaluateJavascript(EMBED_AD_SHIELD_JS, null); } catch (Exception ignored) {}
+                    }
+                }
+
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    super.onPageFinished(view, url);
+                    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                        try { view.evaluateJavascript(EMBED_AD_SHIELD_JS, null); } catch (Exception ignored) {}
+                    }
+                }
+
+                @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                     if (request != null && request.getUrl() != null) {
+                        String fullUrl = request.getUrl().toString();
+                        String lowerFull = fullUrl.toLowerCase();
                         String scheme = request.getUrl().getScheme();
                         String host = request.getUrl().getHost();
                         if (scheme != null && !scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https")) {
@@ -539,6 +608,15 @@ public class MainActivity extends BridgeActivity {
                         if (request.isForMainFrame() && host != null && !host.equalsIgnoreCase("localhost")
                                 && !host.equalsIgnoreCase("127.0.0.1")) {
                             // Nunca permitir que un anuncio saque el frame principal de CineCast
+                            return true;
+                        }
+                        // Bloquear redirects publicitarios/casinos dentro de sub-iframes (preservando CAPTCHAs reales)
+                        boolean isRealCaptcha = lowerFull.contains("challenges.cloudflare.com")
+                                || lowerFull.contains("turnstile")
+                                || lowerFull.contains("recaptcha")
+                                || lowerFull.contains("hcaptcha")
+                                || lowerFull.contains("altcha");
+                        if (!request.isForMainFrame() && !isRealCaptcha && isAdOrPrerollUrl(fullUrl)) {
                             return true;
                         }
                     }

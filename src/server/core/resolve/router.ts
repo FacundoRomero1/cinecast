@@ -611,34 +611,60 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
     });
   });
 
-  // Caché de conteo de episodios por temporada (TMDB) para mapear T>1 a episodio absoluto en anime
-  const animeSeasonCountsCache = new Map<string, Array<{ season_number: number; episode_count: number }>>();
+  // Caché de temporadas TMDB (conteo + nombres ES/EN + título original) para mapear T>1 y arcos en anime
+  interface TmdbAnimeInfoCache {
+    originalName: string;
+    seasons: Array<{ season_number: number; episode_count: number; name: string; nameEn: string }>;
+  }
+  const animeSeasonCountsCache = new Map<string, TmdbAnimeInfoCache>();
+  async function fetchTmdbAnimeInfo(tmdbId: string): Promise<TmdbAnimeInfoCache | null> {
+    const cleanId = String(tmdbId || '').replace(/[^\d]/g, '');
+    if (!cleanId || cleanId === '0') return null;
+    const hit = animeSeasonCountsCache.get(cleanId);
+    if (hit) return hit;
+    try {
+      const key = getTmdbKey();
+      const [rEs, rEn] = await Promise.all([
+        fetch(`${TMDB_URL}/tv/${cleanId}?api_key=${encodeURIComponent(key)}&language=es-MX`, {
+          signal: AbortSignal.timeout(4000),
+        }).catch(() => null),
+        fetch(`${TMDB_URL}/tv/${cleanId}?api_key=${encodeURIComponent(key)}&language=en-US`, {
+          signal: AbortSignal.timeout(4000),
+        }).catch(() => null),
+      ]);
+      const jEs = rEs && rEs.ok ? ((await rEs.json()) as { original_name?: string; seasons?: Array<{ season_number?: number; episode_count?: number; name?: string }> }) : null;
+      const jEn = rEn && rEn.ok ? ((await rEn.json()) as { original_name?: string; seasons?: Array<{ season_number?: number; episode_count?: number; name?: string }> }) : null;
+      const baseSeasons = Array.isArray(jEs?.seasons) ? jEs!.seasons : Array.isArray(jEn?.seasons) ? jEn!.seasons : [];
+      if (baseSeasons.length > 0) {
+        const enMap = new Map<number, string>();
+        for (const s of jEn?.seasons || []) {
+          enMap.set(Number(s.season_number || 0), String(s.name || '').trim());
+        }
+        const info: TmdbAnimeInfoCache = {
+          originalName: String(jEn?.original_name || jEs?.original_name || '').trim(),
+          seasons: baseSeasons.map((s) => {
+            const sn = Number(s.season_number || 0);
+            return {
+              season_number: sn,
+              episode_count: Number(s.episode_count || 0),
+              name: String(s.name || '').trim(),
+              nameEn: enMap.get(sn) || '',
+            };
+          }),
+        };
+        animeSeasonCountsCache.set(cleanId, info);
+        return info;
+      }
+    } catch (_) { }
+    return null;
+  }
+
   async function resolveAbsoluteAnimeEpisode(tmdbId: string, season: number, episode: number): Promise<number> {
     if (season <= 1) return episode;
-    const cleanId = String(tmdbId || '').replace(/[^\d]/g, '');
-    if (!cleanId || cleanId === '0') return episode;
-    let seasons = animeSeasonCountsCache.get(cleanId);
-    if (!seasons) {
-      try {
-        const key = getTmdbKey();
-        const r = await fetch(`${TMDB_URL}/tv/${cleanId}?api_key=${encodeURIComponent(key)}&language=es-MX`, {
-          signal: AbortSignal.timeout(4000),
-        });
-        if (r.ok) {
-          const j = (await r.json()) as { seasons?: Array<{ season_number?: number; episode_count?: number }> };
-          if (Array.isArray(j?.seasons)) {
-            seasons = j.seasons.map((s) => ({
-              season_number: Number(s.season_number || 0),
-              episode_count: Number(s.episode_count || 0),
-            }));
-            animeSeasonCountsCache.set(cleanId, seasons);
-          }
-        }
-      } catch (_) { }
-    }
-    if (!seasons || seasons.length === 0) return episode;
+    const info = await fetchTmdbAnimeInfo(tmdbId);
+    if (!info || info.seasons.length === 0) return episode;
     let offset = 0;
-    for (const s of seasons) {
+    for (const s of info.seasons) {
       if (s.season_number >= 1 && s.season_number < season && s.episode_count > 0) {
         offset += s.episode_count;
       }
@@ -650,6 +676,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
   router.get('/anime/servers', async (req: Request, res: Response) => {
     const tmdbId = String(req.query.tmdbId || req.query.id || '').trim();
     const rawTitle = String(req.query.title || '').trim();
+    const reqOriginalTitle = String(req.query.originalTitle || '').trim();
     const season = Math.max(1, Number(req.query.season) || 1);
     const episode = Math.max(1, Number(req.query.episode) || 1);
     const explicitAbs = Math.floor(Number(req.query.absoluteEpisode) || 0);
@@ -661,6 +688,15 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
     }
 
     try {
+      const tmdbInfo = season > 1 || !reqOriginalTitle ? await fetchTmdbAnimeInfo(tmdbId) : null;
+      const seasonEntry = tmdbInfo?.seasons.find((s) => s.season_number === season);
+      const isGeneric = (n?: string) => /^(?:season|temporada|part|parte|book|libro)\s*\d+$/i.test(String(n || '').trim());
+      const seasonMeta = {
+        seasonName: seasonEntry?.name && !isGeneric(seasonEntry.name) ? seasonEntry.name : undefined,
+        seasonNameEn: seasonEntry?.nameEn && !isGeneric(seasonEntry.nameEn) ? seasonEntry.nameEn : undefined,
+        originalTitle: reqOriginalTitle || tmdbInfo?.originalName || undefined,
+      };
+
       const effectiveEpisode =
         explicitAbs > 0
           ? explicitAbs
@@ -668,23 +704,49 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
             ? await resolveAbsoluteAnimeEpisode(tmdbId, season, episode)
             : episode;
       if (effectiveEpisode !== episode) {
-        console.log(`[anime/servers] Mapeo T${season}E${episode} -> episodio absoluto ${effectiveEpisode} (tmdb=${tmdbId})`);
+        console.log(`[anime/servers] Mapeo T${season}E${episode} -> episodio absoluto ${effectiveEpisode} (tmdb=${tmdbId}, arc="${seasonMeta.seasonNameEn || seasonMeta.seasonName || ''}")`);
       }
-      let servers = await resolveAnimeServers(tmdbId || '0', rawTitle || tmdbId, effectiveEpisode, runtime, season, episode);
-      // Si el sitio separa temporadas en slugs propios (ej. "Baki 2") en vez de numeración continua,
-      // probar con título + número de temporada y el número de episodio local, sin caer nunca a T1.
-      // Se hace también cuando solo hay servidores Latino (Latanime) para no perder las opciones Subtituladas.
+      let servers = await resolveAnimeServers(
+        tmdbId || '0',
+        rawTitle || tmdbId,
+        effectiveEpisode,
+        runtime,
+        season,
+        episode,
+        seasonMeta
+      );
+      // Si el sitio separa temporadas en slugs propios (ej. "JoJo's Bizarre Adventure: Golden Wind" o "Baki 2")
+      // probar con nombre de arco TMDB y/o título + número de temporada y episodio local, sin caer nunca a T1.
       const hasSub = servers.some((s) => s.language !== 'latino');
       if (season > 1 && rawTitle && (servers.length === 0 || !hasSub)) {
-        const seasonalTitle = `${rawTitle} ${season}`;
-        console.log(`[anime/servers] Completando con temporada separada "${seasonalTitle}" ep=${episode} (actuales=${servers.length}, sub=${hasSub})`);
-        const extra = await resolveAnimeServers(tmdbId || '0', seasonalTitle, episode, runtime, season, episode);
-        const seen = new Set(servers.map((s) => s.url));
-        for (const s of extra) {
-          if (s.url && !seen.has(s.url)) {
-            seen.add(s.url);
-            servers.push(s);
+        const arcTitle = seasonMeta.seasonNameEn || seasonMeta.seasonName || '';
+        const passTitles = Array.from(
+          new Set(
+            [
+              arcTitle ? `${rawTitle} ${arcTitle}` : '',
+              `${rawTitle} ${season}`,
+            ].filter(Boolean)
+          )
+        );
+        for (const seasonalTitle of passTitles) {
+          console.log(`[anime/servers] Completando con temporada separada "${seasonalTitle}" ep=${episode} (actuales=${servers.length}, sub=${hasSub})`);
+          const extra = await resolveAnimeServers(
+            tmdbId || '0',
+            seasonalTitle,
+            episode,
+            runtime,
+            season,
+            episode,
+            seasonMeta
+          );
+          const seen = new Set(servers.map((s) => s.url));
+          for (const s of extra) {
+            if (s.url && !seen.has(s.url)) {
+              seen.add(s.url);
+              servers.push(s);
+            }
           }
+          if (servers.some((s) => s.language !== 'latino')) break;
         }
       }
       res.json({
@@ -783,7 +845,8 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
 
     const fetchFuegoCineBranch = async () => {
       try {
-        const mapping = await getFuegoCineMapping(tmdbId, title, mediaType);
+        const posterPath = String(req.query.posterPath || '').trim() || undefined;
+        const mapping = await getFuegoCineMapping(tmdbId, title, mediaType, posterPath);
         if (!mapping) return [];
         const extracted = await resolveFuegoCine(
           mapping.slug,
@@ -881,13 +944,9 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
         })
         .sort((a, b) => langRank(a.language) - langRank(b.language) || hostRank(a) - hostRank(b));
 
-      // Intentar extraer HLS (.m3u8) nativo y sin anuncios de hasta 6 mirrors (Dropload/SuperVideo/Vidara/StreamWish/VidHide)
+      // Intentar extraer HLS (.m3u8) nativo y sin anuncios de hasta 6 mirrors compatibles con extractDirectStreamWishHls
       const swCandidates = deduped
-        .filter(
-          (srv) =>
-            isStreamWishOrVidHideUrl(srv.url) ||
-            /dropload|dr0pstream|supervideo|superplayer|vidara|streamwish|vidhide|hgplay|hglink|dood/i.test(srv.name + " " + srv.url)
-        )
+        .filter((srv) => isStreamWishOrVidHideUrl(srv.url))
         .sort((a, b) => langRank(a.language) - langRank(b.language) || hostRank(a) - hostRank(b))
         .slice(0, 6);
 
@@ -895,7 +954,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
         const upgradeMap = new Map<string, { m3u8Url: string; referer: string; durationSec?: number }>();
         await Promise.all(
           swCandidates.map(async (srv) => {
-            const direct = await withDeadline(extractDirectStreamWishHls(srv.url), null, 5500);
+            const direct = await withDeadline(extractDirectStreamWishHls(srv.url), null, 6500);
             if (direct?.m3u8Url) {
               upgradeMap.set(srv.url, direct);
             }
@@ -1094,12 +1153,37 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
         upstreamHeaders['Range'] = req.headers.range.trim();
       }
 
-      const upstream = await fetch(targetUrl, {
-        method: 'GET',
-        headers: upstreamHeaders,
-        redirect: 'follow',
-        signal: ac.signal,
-      });
+      let upstream: globalThis.Response | null = null;
+      let lastFetchErr: any = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          upstream = await fetch(targetUrl, {
+            method: 'GET',
+            headers: upstreamHeaders,
+            redirect: 'follow',
+            signal: ac.signal,
+          });
+          if (
+            attempt === 0 &&
+            !ac.signal.aborted &&
+            (upstream.status === 502 || upstream.status === 503 || upstream.status === 504)
+          ) {
+            try { await upstream.body?.cancel(); } catch {}
+            upstream = null;
+            await new Promise((r) => setTimeout(r, 300));
+            continue;
+          }
+          break;
+        } catch (fetchErr: any) {
+          lastFetchErr = fetchErr;
+          if (attempt === 0 && !ac.signal.aborted && fetchErr?.name !== 'AbortError') {
+            await new Promise((r) => setTimeout(r, 300));
+            continue;
+          }
+          throw fetchErr;
+        }
+      }
+      if (!upstream) throw lastFetchErr || new Error('upstream_unavailable');
 
       if (upstream.status !== 200 && upstream.status !== 206) {
         try { await upstream.body?.cancel(); } catch {}
@@ -1118,9 +1202,7 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
         /\.m3u8(\?|$)/i.test(finalUrl) ||
         /\.txt(\?|$)/i.test(finalUrl) ||
         req.query.ext === '.m3u8' ||
-        (!hasRangeReq &&
-          (upstreamCl === 0 || upstreamCl < 512_000) &&
-          (ct.includes('text/plain') || ct.includes('application/octet-stream')));
+        (!hasRangeReq && upstreamCl > 0 && upstreamCl < 256_000 && ct.includes('text/plain'));
 
       if (looksLikePlaylist) {
         const rawBuf = Buffer.from(await upstream.arrayBuffer());
@@ -1225,7 +1307,8 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
     }
 
     try {
-      const mapping = await getFuegoCineMapping(tmdbId, title, mediaType);
+      const posterPath = String(req.query.posterPath || '').trim() || undefined;
+      const mapping = await getFuegoCineMapping(tmdbId, title, mediaType, posterPath);
       if (!mapping) {
         res.json({ success: true, servers: [] });
         return;

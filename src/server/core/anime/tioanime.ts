@@ -1,4 +1,5 @@
-import type { AnimeServer } from './types.js';
+import { buildSeasonQueries, scoreAnimeCandidate } from './matchHelper.js';
+import type { AnimeSeasonMeta, AnimeServer } from './types.js';
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -25,39 +26,38 @@ function slugify(input: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-function scoreSlugMatch(slug: string, titleTokens: string[], compactTitle: string): number {
-  const normSlug = slug.toLowerCase();
-  const compactSlug = normSlug.replace(/-/g, '');
-  if (compactSlug === compactTitle) return 1000;
-  if (compactSlug === `${compactTitle}tv`) return 950;
-  let hits = 0;
-  for (const tok of titleTokens) {
-    if (normSlug.includes(tok)) hits += 1;
-  }
-  const coverage = titleTokens.length > 0 ? hits / titleTokens.length : 0;
-  const extraLen = Math.max(0, compactSlug.length - compactTitle.length);
-  return Math.round(coverage * 500 - extraLen * 2);
-}
-
-async function findTioAnimeSlugs(title: string): Promise<string[]> {
+async function findTioAnimeSlugs(
+  title: string,
+  season: number,
+  isLocalEp: boolean,
+  seasonMeta?: AnimeSeasonMeta
+): Promise<string[]> {
   const clean = (title || '').trim();
   if (!clean) return [];
-  const cacheKey = clean.toLowerCase();
+  const cacheKey = `${clean.toLowerCase()}|t${season}|loc${isLocalEp ? 1 : 0}|${seasonMeta?.seasonNameEn || seasonMeta?.seasonName || ''}`;
   const cached = searchSlugCache.get(cacheKey);
   if (cached && Date.now() - cached.at < SEARCH_TTL_MS) {
     return cached.slugs;
   }
 
-  const baseTitle = clean.split(':')[0]?.trim() || clean;
+  const baseTitle = season > 1 ? clean : (clean.split(':')[0]?.trim() || clean);
   const tokens = slugify(baseTitle)
     .split('-')
-    .filter((t) => t.length >= 2);
-  const compactTitle = tokens.join('');
+    .filter((t) => t.length >= 2 || /^\d+$/.test(t));
+  const seasonQueries = buildSeasonQueries(clean, season, seasonMeta);
+  // NUNCA buscar por solo tokens[0] (ej. "la", "historias")
   const queries = Array.from(
-    new Set([baseTitle, tokens.slice(0, 2).join(' '), tokens[0] || ''].map((s) => s.trim()).filter(Boolean))
-  );
+    new Set(
+      [
+        ...seasonQueries,
+        ...(tokens.length >= 2 ? [tokens.slice(0, 3).join(' ')] : []),
+      ]
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  ).slice(0, 4);
 
-  const found: string[] = [];
+  const found = new Set<string>();
   for (const q of queries) {
     try {
       const res = await fetch(`https://tioanime.com/directorio?q=${encodeURIComponent(q)}`, {
@@ -68,25 +68,37 @@ async function findTioAnimeSlugs(title: string): Promise<string[]> {
       const html = await res.text();
       for (const m of html.matchAll(/href="\/anime\/([^"]+)"/g)) {
         const s = (m[1] || '').trim();
-        if (s && !found.includes(s)) found.push(s);
+        if (s) found.add(s);
       }
-      if (found.length > 0) break;
+      if (
+        Array.from(found).some(
+          (s) => scoreAnimeCandidate(s, clean, season, isLocalEp, seasonMeta) >= 600
+        )
+      ) {
+        break;
+      }
     } catch (_) {}
   }
 
-  const directSlug = slugify(baseTitle);
   const candidates = new Set<string>(found);
-  if (directSlug) {
-    candidates.add(directSlug);
-    candidates.add(`${directSlug}-tv`);
-    if (compactTitle && compactTitle !== directSlug) candidates.add(compactTitle);
+  if (season <= 1) {
+    const directSlug = slugify(baseTitle);
+    if (directSlug) {
+      candidates.add(directSlug);
+      candidates.add(`${directSlug}-tv`);
+    }
   }
 
-  const sorted = Array.from(candidates).sort(
-    (a, b) => scoreSlugMatch(b, tokens, compactTitle) - scoreSlugMatch(a, tokens, compactTitle)
-  );
-  const top = sorted.slice(0, 4);
-  if (found.length > 0) {
+  const scored = Array.from(candidates)
+    .map((slug) => ({
+      slug,
+      score: scoreAnimeCandidate(slug, clean, season, isLocalEp, seasonMeta),
+    }))
+    .filter((x) => x.score >= 0)
+    .sort((a, b) => b.score - a.score);
+
+  const top = scored.slice(0, 4).map((x) => x.slug);
+  if (found.size > 0) {
     searchSlugCache.set(cacheKey, { slugs: top, at: Date.now() });
   }
   return top;
@@ -199,17 +211,25 @@ async function fetchTioAnimeEpisode(slug: string, episode: number): Promise<Anim
   }
 }
 
-export async function getServers(title: string, episode: number): Promise<AnimeServer[]> {
+export async function getServers(
+  title: string,
+  episode: number,
+  season: number = 1,
+  localEpisode?: number,
+  seasonMeta?: AnimeSeasonMeta
+): Promise<AnimeServer[]> {
   const cleanTitle = (title || '').trim();
   if (!cleanTitle || episode <= 0) return [];
 
-  const cacheKey = `${cleanTitle.toLowerCase()}|${episode}`;
+  const epLocal = localEpisode && localEpisode > 0 ? localEpisode : episode;
+  const isLocalEp = season > 1 && episode <= epLocal;
+  const cacheKey = `${cleanTitle.toLowerCase()}|t${season}|e${episode}|loc${isLocalEp ? 1 : 0}|${seasonMeta?.seasonNameEn || seasonMeta?.seasonName || ''}`;
   const cached = episodeCache.get(cacheKey);
   if (cached && Date.now() - cached.at < EPISODE_TTL_MS) {
     return cached.servers;
   }
 
-  const slugs = await findTioAnimeSlugs(cleanTitle);
+  const slugs = await findTioAnimeSlugs(cleanTitle, season, isLocalEp, seasonMeta);
   for (const slug of slugs) {
     const servers = await fetchTioAnimeEpisode(slug, episode);
     if (servers.length > 0) {

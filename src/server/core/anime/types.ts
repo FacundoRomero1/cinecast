@@ -10,6 +10,12 @@ export interface AnimeServer {
   qualityScore?: number;
 }
 
+export interface AnimeSeasonMeta {
+  seasonName?: string;
+  seasonNameEn?: string;
+  originalTitle?: string;
+}
+
 export interface QualityScoreRecord {
   score: number;
   failures: number;

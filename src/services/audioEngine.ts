@@ -88,6 +88,10 @@ export class AudioEngine {
     return Boolean(this.audioCtx && this.audioCtx.state === 'running' && this.isAttached);
   }
 
+  public isGraphActiveFor(el: HTMLMediaElement | null): boolean {
+    return Boolean(el && this.isGraphActive() && this.currentElement === el);
+  }
+
   public init(mediaElement: HTMLMediaElement) {
     if (this.currentElement === mediaElement && this.isAttached) {
       this.audioCtx?.resume().catch(() => {});

@@ -940,7 +940,11 @@ async function fetchValidM3u8(
       return { ok: false, reason: 'HTML payload (<)' };
     }
     if (!ct.includes('mpegurl') && !ct.includes('m3u')) {
-      return { ok: false, reason: `Invalid content-type (${ct})` };
+      // Aceptar text/plain o application/octet-stream solo si el cuerpo arranca con #EXTM3U real
+      const lenientCt = !ct || ct.includes('text/plain') || ct.includes('application/octet-stream');
+      if (!lenientCt || !trimmed.startsWith('#EXTM3U')) {
+        return { ok: false, reason: `Invalid content-type (${ct})` };
+      }
     }
     if (!trimmed.startsWith('#EXTM3U')) {
       return { ok: false, reason: 'Missing #EXTM3U header' };
@@ -1235,6 +1239,7 @@ export interface MintSnapshotOptions {
   acceptLanguage?: string;
   harvestDeadlineMs?: number;
   mintDeadlineMs?: number;
+  signal?: AbortSignal;
 }
 
 /**
@@ -1320,6 +1325,14 @@ export async function mintSnapshot(
   let hadTimeoutAbort = false;
 
   const raceController = new AbortController();
+  const onExternalAbort = () => raceController.abort();
+  if (opts.signal) {
+    if (opts.signal.aborted) {
+      raceController.abort();
+    } else {
+      opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const overallTimer = setTimeout(() => {
     hadTimeoutAbort = true;
     raceController.abort();
@@ -1653,6 +1666,9 @@ export async function mintSnapshot(
     return null;
   } finally {
     clearTimeout(overallTimer);
+    if (opts.signal) {
+      try { opts.signal.removeEventListener('abort', onExternalAbort); } catch {}
+    }
   }
 }
 
@@ -1694,6 +1710,11 @@ export function createMovieMasterRouter(): Router {
 
   // POST /api/mm/play -> { manifestUrl, lang, serverName, durationSec, segs, servers }
   router.post('/mm/play', async (req: Request, res: Response) => {
+    const reqAbort = new AbortController();
+    const onReqClose = () => {
+      if (!res.writableEnded) reqAbort.abort();
+    };
+    res.on('close', onReqClose);
     try {
       const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, any>;
       const tmdb = Number(b.tmdb ?? b.tmdbId ?? req.query.tmdb ?? req.query.tmdbId);
@@ -1725,7 +1746,11 @@ export function createMovieMasterRouter(): Router {
         simulateFirstServer502,
         userAgent: REAL_UA,
         acceptLanguage: REAL_ACCEPT_LANG,
+        signal: reqAbort.signal,
       });
+      if (reqAbort.signal.aborted || res.headersSent) {
+        return;
+      }
 
       if (!snap) {
         // P10.1: Distinguir "sin stock" de "allowedLangs vació una lista no vacía" (ej. solo subtitulado)
@@ -1780,6 +1805,7 @@ export function createMovieMasterRouter(): Router {
         })),
       });
     } catch (err: any) {
+      if (reqAbort.signal.aborted || res.headersSent) return;
       const msg = String(err?.message || err || '');
       const isTimeout =
         err?.name === 'TimeoutError' ||
@@ -1792,6 +1818,8 @@ export function createMovieMasterRouter(): Router {
       }
       console.error('[MM] /mm/play 500', err?.stack || msg);
       res.status(500).json({ error: msg || 'Error en /api/mm/play' });
+    } finally {
+      res.off('close', onReqClose);
     }
   });
 

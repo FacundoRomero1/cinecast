@@ -48,9 +48,30 @@ async function fetchEpisodePage(slug: string, season: number, episode: number): 
   return r.status === 200 ? r.text : null;
 }
 
-function pageMatchesTmdb(html: string, tmdbId: string): boolean {
+function pageMatchesTmdb(html: string, tmdbId: string, expectedTitle?: string): boolean {
   const m = html.match(/videoapp\.[a-z]+\/e\/tv\/(\d+)\//i);
-  return !m || m[1] === tmdbId; // si la pagina no expone tmdb, se acepta
+  if (m) return m[1] === tmdbId;
+  // Si no expone embed videoapp con TMDB, exigir coincidencia estricta en <title> / <h1>
+  if (!expectedTitle) return false;
+  const pageTitleRaw =
+    html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]+>/g, ' ') ||
+    html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ||
+    '';
+  const norm = (s: string) =>
+    String(s || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  const qNorm = norm(expectedTitle);
+  const pNorm = norm(pageTitleRaw);
+  if (!qNorm || !pNorm) return false;
+  if (pNorm.includes(qNorm)) return true;
+  const STOP = new Set(['the', 'a', 'an', 'of', 'la', 'el', 'los', 'las', 'de', 'del', 'en', 'y']);
+  const qToks = qNorm.split(' ').filter((w) => w.length >= 2 && !STOP.has(w));
+  if (qToks.length === 0) return false;
+  return qToks.every((t) => pNorm.includes(t));
 }
 
 export async function resolveCinecalidad(
@@ -80,7 +101,7 @@ export async function resolveCinecalidad(
     let usedSlug = '';
     for (const c of candidates) {
       const h = await fetchEpisodePage(c, season, episode);
-      if (h && pageMatchesTmdb(h, tmdbId)) {
+      if (h && pageMatchesTmdb(h, tmdbId, title)) {
         html = h;
         usedSlug = c;
         break;
@@ -94,7 +115,7 @@ export async function resolveCinecalidad(
         .slice(0, 3);
       for (const c of slugs) {
         const h = await fetchEpisodePage(c, season, episode);
-        if (h && pageMatchesTmdb(h, tmdbId) && /videoapp\.[a-z]+\/e\/tv\/\d+\//i.test(h)) {
+        if (h && pageMatchesTmdb(h, tmdbId, title) && /videoapp\.[a-z]+\/e\/tv\/\d+\//i.test(h)) {
           html = h;
           usedSlug = c;
           break;

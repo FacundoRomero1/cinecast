@@ -147,7 +147,7 @@ interface WebViewPlayerProps {
   onTimeout10s?: () => void;
 }
 
-const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
+const WebViewPlayer: React.FC<WebViewPlayerProps> = React.memo(({
   src,
   reloadKey,
   title,
@@ -157,6 +157,14 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
   onTimeout10s,
 }) => {
   const webviewRef = useRef<any>(null);
+  const onFailLoadRef = useRef(onFailLoad);
+  const onDomReadyRef = useRef(onDomReady);
+  const onVideoLoadedRef = useRef(onVideoLoaded);
+  const onTimeout10sRef = useRef(onTimeout10s);
+  onFailLoadRef.current = onFailLoad;
+  onDomReadyRef.current = onDomReady;
+  onVideoLoadedRef.current = onVideoLoaded;
+  onTimeout10sRef.current = onTimeout10s;
 
   useEffect(() => {
     const webview = webviewRef.current;
@@ -174,7 +182,7 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
         playbackStallTimer = null;
       }
       console.log('[WebViewPlayer] Evento de carga con video detectado en webview');
-      onVideoLoaded?.();
+      onVideoLoadedRef.current?.();
     };
 
     // Detecta si Cloudflare o un error de red bloquea la carga
@@ -191,7 +199,7 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
         return;
       }
       console.warn('[WebViewPlayer] Fallo de carga (posible Cloudflare):', event.errorCode, event.errorDescription);
-      onFailLoad(event.errorCode, desc || 'did-fail-load');
+      onFailLoadRef.current(event.errorCode, desc || 'did-fail-load');
     };
 
     const handleConsoleMessage = (event: any) => {
@@ -202,7 +210,6 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
     };
 
     const handleDomReady = () => {
-      console.log('[WebViewPlayer] DOM listo, inyectando autoplay');
       console.log('[WebViewPlayer] DOM listo, inyectando autoplay y detector de video');
       try {
         webview.executeJavaScript(`
@@ -243,7 +250,7 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
         `);
       } catch (_) { }
       hasStarted = true;
-      onDomReady();
+      onDomReadyRef.current();
     };
 
     const pollInterval = setInterval(async () => {
@@ -277,7 +284,7 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
     const watchdogTimer = setTimeout(() => {
       if (!hasStarted) {
         console.warn('[WebViewPlayer] 10 segundos transcurridos sin respuesta en webview -> rotando');
-        onTimeout10s?.();
+        onTimeout10sRef.current?.();
       }
     }, 10000);
 
@@ -304,7 +311,7 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
           reportVideo();
         } else if (state === 'stalled') {
           console.warn('[WebViewPlayer] 18s sin avance de video en webview (00:00 congelado) -> rotando');
-          onTimeout10s?.();
+          onTimeout10sRef.current?.();
         }
       } catch (_) { }
     }, 18000);
@@ -326,7 +333,7 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
       webview.removeEventListener('console-message', handleConsoleMessage);
       webview.removeEventListener('page-title-updated', handlePageTitleUpdated);
     };
-  }, [src, reloadKey, onFailLoad, onDomReady, onVideoLoaded, onTimeout10s]);
+  }, [src, reloadKey]);
 
   return (
     <webview
@@ -336,10 +343,9 @@ const WebViewPlayer: React.FC<WebViewPlayerProps> = ({
       title={title}
       partition="persist:videosession"
       style={{ width: '100%', height: '100%', border: 'none', background: '#000' }}
-      allowpopups={false}
     />
   );
-};
+});
 
 function isSpanishCaption(lang?: string, label?: string): boolean {
   const l = (lang || '').toLowerCase().trim();
@@ -407,13 +413,18 @@ function isSubServerMatch(s?: StreamServer | null): boolean {
 
 function normalizeServerUrl(rawUrl: string): string {
   try {
-    const u = new URL(rawUrl);
-    if (u.hostname.includes('moviemaster.lat') || /[?&](embed|h|id|v|url)=/i.test(u.search)) {
-      return u.href;
+    const base = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'http://localhost';
+    const u = new URL(rawUrl, base);
+    if (
+      u.pathname.startsWith('/api/') ||
+      u.hostname.includes('moviemaster.lat') ||
+      /[?&](embed|h|id|v|u|url|src|ref|referer|token|file)=/i.test(u.search)
+    ) {
+      return u.pathname.startsWith('/api/') ? `${u.pathname}${u.search}` : u.href;
     }
     return `${u.origin}${u.pathname}`;
   } catch {
-    return rawUrl.split('?')[0];
+    return rawUrl;
   }
 }
 
@@ -591,7 +602,11 @@ function deduplicateServers(servers: StreamServer[], episodeKey: string = ''): S
       });
     } else {
       const existing = uniqueMap.get(key)!;
-      if (srv.type === 'hls' || (srv as any).validated) {
+      const isUpgrade =
+        (!existing.url && Boolean(srv.url)) ||
+        (existing.type !== 'hls' && srv.type === 'hls') ||
+        (!(existing as any).validated && Boolean((srv as any).validated));
+      if (isUpgrade) {
         uniqueMap.set(key, {
           ...existing,
           ...srv,
@@ -800,6 +815,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const showControlsRef = useRef<boolean>(showControls);
   const isTopBarHiddenRef = useRef<boolean>(isTopBarHidden);
   const handleAdvanceEpisodeRef = useRef<(delta: number) => void>(() => { });
+  const r60TriggeredRef = useRef<boolean>(false);
+  const userPausedNativeRef = useRef<boolean>(false);
+  const serverSelectReqIdRef = useRef<number>(0);
+  const serverSelectAbortRef = useRef<AbortController | null>(null);
+  const serverSelectInFlightKeyRef = useRef<string>('');
   showControlsRef.current = showControls;
   isTopBarHiddenRef.current = isTopBarHidden;
 
@@ -807,6 +827,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   useEffect(() => {
     if (isDetailOpen && videoRef.current && !videoRef.current.paused) {
       try {
+        userPausedNativeRef.current = true;
         videoRef.current.pause();
       } catch (_) { }
     }
@@ -1763,6 +1784,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     loadDirectStreamRef.current = loadDirectStream;
 
     const hasAnimationGenreForRescue = (() => {
+      // Solo rescatar con proveedores de anime si la serie es realmente japonesa (anime) y no animación occidental (ej. Korra / Regular Show)
+      if ((media as any).category === 'anime' || (media as any).type === 'anime') return true;
+      const origLang = String((media as any).originalLanguage || (media as any).original_language || '').toLowerCase();
+      const rawCountries = (media as any).originCountry || (media as any).origin_country || [];
+      const isJapan = origLang === 'ja' || (Array.isArray(rawCountries) && rawCountries.some((c: any) => String(c).toUpperCase() === 'JP'));
+      if (!isJapan) return false;
       const rawGenres = [
         ...(Array.isArray((media as any).genres) ? (media as any).genres : []),
         ...(Array.isArray((media as any).genre) ? (media as any).genre : []),
@@ -1794,7 +1821,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         if (hasPrevCounts) absoluteEpisode = offset + selectedEpisode;
       }
       const absParam = selectedSeason > 1 && absoluteEpisode > selectedEpisode ? `&absoluteEpisode=${absoluteEpisode}` : '';
-      const animeUrl = `/api/anime/servers?tmdbId=${tmdbIdToUse}&title=${encodeURIComponent(media.title)}&season=${selectedSeason}&episode=${selectedEpisode}${absParam}&runtime=${expectedRuntime}`;
+      const origTitleRaw = String((media as any).originalTitle || (media as any).original_name || '').trim();
+      const origParam = origTitleRaw ? `&originalTitle=${encodeURIComponent(origTitleRaw)}` : '';
+      const animeUrl = `/api/anime/servers?tmdbId=${tmdbIdToUse}&title=${encodeURIComponent(media.title)}${origParam}&season=${selectedSeason}&episode=${selectedEpisode}${absParam}&runtime=${expectedRuntime}`;
       const preferredAudioLang: 'latino' | 'sub' =
         audioPrefs.getForMedia(mediaKey, selectedSeason, selectedEpisode)?.audio ||
         audioPrefs.getPreferredLanguage();
@@ -2096,22 +2125,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       Boolean(s?.url) && (s!.type === 'hls' || (s as any).playable === 'hls');
 
     const pickPreferredCleanHls = (list: StreamServer[]): StreamServer | undefined => {
-      const hlsOnly = list.filter(isCleanHlsServer);
+      const hlsOnly = list.filter(
+        (s) => isCleanHlsServer(s) && !failedServersForEpisodeRef.current.has(getServerEpisodeKey(s))
+      );
       return (
         hlsOnly.find((s) => /latino/i.test(String(s.language || '')) || isLatinoServerMatch(s)) ||
         hlsOnly.find((s) => /castellano/i.test(String(s.language || '')))
       );
     };
 
-    const pickPreferredSpanishFallback = (list: StreamServer[]): StreamServer | undefined =>
-      pickPreferredCleanHls(list) ||
-      list.find((s) => Boolean(s?.url) && (/latino/i.test(String(s.language || '')) || isLatinoServerMatch(s))) ||
-      list.find((s) => Boolean(s?.url) && /castellano/i.test(String(s.language || '')));
+    const pickPreferredSpanishFallback = (list: StreamServer[]): StreamServer | undefined => {
+      const alive = list.filter((s) => Boolean(s?.url) && !failedServersForEpisodeRef.current.has(getServerEpisodeKey(s)));
+      return (
+        pickPreferredCleanHls(alive) ||
+        alive.find((s) => /latino/i.test(String(s.language || '')) || isLatinoServerMatch(s)) ||
+        alive.find((s) => /castellano/i.test(String(s.language || '')))
+      );
+    };
 
     const canClaimPlayback = (): boolean => {
       if (userInteractedRef.current) return false;
+      if (r60TriggeredRef.current || allServersExhaustedRef.current) return false;
       if (!playbackWinner) return true;
-      if (allServersExhaustedRef.current) return true;
+      // Si el reproductor ya rotó a un servidor vivo distinto del winner original fallido, no secuestrarlo
+      const curSrv = activeServerRef.current;
+      const curKey = curSrv ? getServerEpisodeKey(curSrv) : '';
+      if (activeWinnerKey && curKey && curKey !== activeWinnerKey && !failedServersForEpisodeRef.current.has(curKey)) {
+        return false;
+      }
       const winnerDeadBeforeFrame = Boolean(
         activeWinnerKey &&
         failedServersForEpisodeRef.current.has(activeWinnerKey) &&
@@ -2156,7 +2197,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               return mergePreservingMovieMaster(incoming, prev || []);
             });
 
-            const preferredCleanHls = pickPreferredCleanHls(incoming);
+            const preferredCleanHls = pickPreferredCleanHls(
+              deduplicateServers(incoming, `${tmdbIdToUse || media.id}_${selectedSeason}_${selectedEpisode}`)
+            );
             if (preferredCleanHls?.url && canClaimPlayback()) {
               playbackWinner = 'alt-hls';
               activeWinnerKey = getServerEpisodeKey(preferredCleanHls);
@@ -2192,7 +2235,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const deadlineTimer = setTimeout(() => {
         deadlineExpired = true;
         mmDeadlineController.abort();
-      }, isCapacitorNative() ? 18000 : 9000);
+      }, isCapacitorNative() ? 18000 : 16000);
       const onParentAbort = () => mmDeadlineController.abort();
       abortController.signal.addEventListener('abort', onParentAbort, { once: true });
 
@@ -2826,7 +2869,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setCaptchaRequired(false);
     setIsGhostExtracting(false);
     setForceVisibleIframeForCaptcha(false);
-    setAllServersExhausted(false);
+    if (!allServersExhaustedRef.current) {
+      setAllServersExhausted(false);
+    }
     setUnavailableWarning(false);
     setTvSignalDown(false);
     setManualRetryCount(0);
@@ -2911,6 +2956,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     failedServersForEpisodeRef.current.clear();
     penalizedServersForEpisodeRef.current.clear();
     allServersExhaustedRef.current = false;
+    r60TriggeredRef.current = false;
+    userPausedNativeRef.current = false;
+    serverSelectAbortRef.current?.abort();
+    serverSelectInFlightKeyRef.current = '';
+    setAllServersExhausted(false);
     unavailableServersForEpisodeRef.current.clear();
     retryCountByServerEpisodeRef.current.clear();
     iframeStallTicksRef.current = 0;
@@ -2945,10 +2995,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // ── Sincronizar fuente cuando el servidor activo es directo (mp4/hls) ────
   useEffect(() => {
-    if (activeServer && activeServer.type !== 'iframe' && activeServer.url) {
+    if (activeServer && activeServer.type !== 'iframe' && activeServer.url && activeServer.url !== videoSrc) {
       setVideoSrc(activeServer.url);
     }
-  }, [activeServer]);
+  }, [activeServer, videoSrc]);
 
   // ── Cambio de canal en vivo sin desmontar el reproductor (PC) ────────────
   useEffect(() => {
@@ -3030,10 +3080,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (!isIframeMode) {
       globalAudioEngine.applySettings(effectiveSettings);
     }
-    if (v && (isIframeMode || !globalAudioEngine.isGraphActive())) {
+    if (v && (isIframeMode || !globalAudioEngine.isGraphActiveFor(v))) {
       try {
         v.muted = muted;
         v.volume = muted ? 0 : vol01;
+      } catch (_) { }
+    } else if (v && globalAudioEngine.isGraphActiveFor(v)) {
+      try {
+        v.muted = false;
+        v.volume = 1;
       } catch (_) { }
     }
     // Persistir también en el proceso principal de Electron para que iframes y webviews nuevos
@@ -3147,10 +3202,35 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     } catch { /* nunca romper el reproductor por un reporte */ }
   }, [allServersExhausted]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const playBtnVisible = !isPlaying && !isIframeMode && !isResolving && !isVideoBuffering;
+  const nativeVideoRefNow = videoRef.current;
+  const isActuallyAdvancingNow = Boolean(
+    nativeVideoRefNow &&
+    !nativeVideoRefNow.paused &&
+    !nativeVideoRefNow.ended &&
+    nativeVideoRefNow.currentTime > 0
+  );
+  const playBtnVisible =
+    !isPlaying &&
+    !isActuallyAdvancingNow &&
+    !isIframeMode &&
+    !isResolving &&
+    !isVideoBuffering &&
+    !allServersExhausted &&
+    !tvSignalDown &&
+    !noSpanishAudio;
   useEffect(() => {
-    recordPlayerEvent('PLAY_BTN', playBtnVisible ? 'boton play central visible' : 'boton play central oculto', { visible: playBtnVisible, srv: activeServerRef.current?.name });
+    recordPlayerEvent('PLAY_BTN', playBtnVisible ? 'boton play central visible' : 'boton play central oculto', {
+      visible: playBtnVisible,
+      userPaused: userPausedNativeRef.current,
+      srv: activeServerRef.current?.name,
+    });
   }, [playBtnVisible]);
+  useEffect(() => {
+    return () => {
+      serverSelectAbortRef.current?.abort();
+      recordPlayerEvent('PLAY_BTN', 'boton play central oculto (unmount)', { visible: false, userPaused: true });
+    };
+  }, []);
 
   // Regla de las 60 s: si en 60 s desde que se abre el titulo/episodio no hubo ninguna reproduccion real,
   // se corta la rotacion y se muestra el aviso con acciones claras (reintentar / siguiente / volver).
@@ -3168,6 +3248,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       // Si ya reprodujo de verdad (currentTime avanzo), un atasco posterior lo maneja el watchdog de stall, no este corte.
       if (v && v.currentTime > 2) return;
       recordPlayerEvent('RULE_VIOLATION', 'R60: sin reproduccion real en 60s, mostrando aviso', { srv: activeServerRef.current?.name });
+      r60TriggeredRef.current = true;
       allServersExhaustedRef.current = true;
       setAllServersExhausted(true);
       setIsResolving(false);
@@ -3238,7 +3319,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (!v) return;
     globalAudioEngine.init(v);
     applyVolumeToElement(v);
-  }, [videoSrc, isIframeMode, corsMode, selectedSeason, selectedEpisode, applyVolumeToElement]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [videoSrc, isIframeMode, isResolving, corsMode, selectedSeason, selectedEpisode, applyVolumeToElement]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => () => globalAudioEngine.reset(), []);
 
@@ -3331,6 +3412,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       autoSkipCountRef.current = 0;
       consecutiveUnavailableCountRef.current = 0;
       allServersExhaustedRef.current = false;
+      r60TriggeredRef.current = false;
+      userPausedNativeRef.current = false;
       setAllServersExhausted(false);
       if (rotateTimerRef.current) {
         clearTimeout(rotateTimerRef.current);
@@ -3381,9 +3464,28 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       skipTimeoutRef.current = null;
     }
     if (tmdbIdToUse > 0 && !srv.url) {
+      const clickedName = srv.name;
+      const clickedId = (srv as any).id;
+      const epochAtSelect = serversEpochRef.current;
+      const flightKey = `${epochAtSelect}:${clickedId || clickedName}`;
+      if (serverSelectInFlightKeyRef.current === flightKey) {
+        return;
+      }
+      serverSelectAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      serverSelectAbortRef.current = ctrl;
+      serverSelectInFlightKeyRef.current = flightKey;
+      const reqId = ++serverSelectReqIdRef.current;
+      const isStillActiveSelection = () => {
+        if (ctrl.signal.aborted || serverSelectReqIdRef.current !== reqId || serversEpochRef.current !== epochAtSelect) {
+          return false;
+        }
+        const cur = activeServerRef.current;
+        if (!cur) return false;
+        return cur.name === clickedName || Boolean(clickedId && (cur as any).id === clickedId);
+      };
+
       if ((srv as any)?.providerId === 'moviemaster' && srv.type === 'hls') {
-        const clickedName = srv.name;
-        const clickedId = (srv as any).id;
         const needOnlySpanish = !isAnimeContent && !allowSubtitled && (srv as any).mmLang !== 'subtitulado';
         requestMmPlay(
           {
@@ -3396,9 +3498,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             onlyLangs: needOnlySpanish ? ['latino', 'castellano'] : undefined,
             forceRefresh: !(srv as any).mmServerName,
           },
-          'click ' + clickedName
+          'click ' + clickedName,
+          ctrl.signal
         )
           .then(async (mmData) => {
+            if (ctrl.signal.aborted || serverSelectReqIdRef.current !== reqId || serversEpochRef.current !== epochAtSelect) return;
             // B11.2: solo_subtitulado no penaliza -> re-acuñar sin onlyLangs
             if (mmData?.__soloSubtitulado) {
               mmData = await requestMmPlay(
@@ -3410,9 +3514,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   serverName: (srv as any).mmServerName || undefined,
                   lang: 'subtitulado',
                 },
-                'click-sub ' + clickedName
+                'click-sub ' + clickedName,
+                ctrl.signal
               );
+              if (ctrl.signal.aborted || serverSelectReqIdRef.current !== reqId || serversEpochRef.current !== epochAtSelect) return;
             }
+            if (serverSelectInFlightKeyRef.current === flightKey) serverSelectInFlightKeyRef.current = '';
             if (mmData?.manifestUrl) {
               console.log(
                 `[MM] lang=${mmData.lang} srv=${mmData.serverName} segs=${mmData.segs} dur=${mmData.durationSec}`
@@ -3428,6 +3535,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   )
                   : prev
               );
+              if (!isStillActiveSelection()) return;
               setCorsMode(true);
               corsRetryRef.current = 0;
               setVideoSrc(mmData.manifestUrl);
@@ -3436,18 +3544,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }
             } else {
               // Acuñado fallido: no dejar un servidor con url vacia en la lista (daba "Invalid URL")
-              triggerSignalToast('Probando otra señal...');
               setResolvedServers((prev) =>
                 prev ? prev.filter((item) => !(item.name === clickedName && !item.url)) : prev
               );
+              if (!isStillActiveSelection()) return;
+              triggerSignalToast('Probando otra señal...');
               advanceToNextServerRef.current('MovieMaster sin acuñado');
             }
           })
-          .catch(() => {
-            triggerSignalToast('Probando otro servidor...');
+          .catch((err: any) => {
+            if (serverSelectInFlightKeyRef.current === flightKey) serverSelectInFlightKeyRef.current = '';
+            if (err?.name === 'AbortError' || ctrl.signal.aborted || serverSelectReqIdRef.current !== reqId || serversEpochRef.current !== epochAtSelect) {
+              return;
+            }
             setResolvedServers((prev) =>
               prev ? prev.filter((item) => !(item.name === clickedName && !item.url)) : prev
             );
+            if (!isStillActiveSelection()) return;
+            triggerSignalToast('Probando otro servidor...');
             advanceToNextServerRef.current('MovieMaster error de red');
           });
       } else {
@@ -3464,12 +3578,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           lang: 'latino',
         })
           .then((playRes) => {
+            if (serverSelectInFlightKeyRef.current === flightKey) serverSelectInFlightKeyRef.current = '';
+            if (ctrl.signal.aborted || serverSelectReqIdRef.current !== reqId || serversEpochRef.current !== epochAtSelect) return;
             if (playRes && playRes.success && playRes.url) {
               srv.url = playRes.url;
               srv.type = playRes.playable === 'hls' ? 'hls' : 'iframe';
               (srv as any).playable = playRes.playable;
               (srv as any).acao = playRes.acao;
               (srv as any).validated = true;
+              if (!isStillActiveSelection()) return;
               if (srv.type !== 'iframe') {
                 setCorsMode(true);
                 corsRetryRef.current = 0;
@@ -3478,7 +3595,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               setIframeReloadKey((k) => k + 1);
             }
           })
-          .catch(() => { });
+          .catch(() => {
+            if (serverSelectInFlightKeyRef.current === flightKey) serverSelectInFlightKeyRef.current = '';
+          });
       }
     }
 
@@ -3886,15 +4005,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       // Si lleva 3 sondeos consecutivos (6 segundos) estancado
       if (stallChecks >= 3) {
+        if (allServersExhaustedRef.current || r60TriggeredRef.current) return;
         console.warn(`[Watchdog Proactivo] Servidor estancado >6s (${activeServer?.name}) -> rotando automáticamente`);
         stallChecks = 0;
         if (availableServersRef.current.length > 1) {
-          const nextIdx = (activeServerIndexRef.current + 1) % availableServersRef.current.length;
-          const nextSrv = availableServersRef.current[nextIdx];
-          if (nextSrv) {
-            triggerSignalToast(`Buffer estancado -> Conectando a ${nextSrv.name}...`);
-            handleSelectServer(nextIdx, { auto: true });
-          }
+          advanceToNextServerRef.current('Buffer estancado >6s');
         }
       }
     };
@@ -3905,7 +4020,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // ── HLS (MSE) para .m3u8 con cabeceras registradas previamente ───────────
   useEffect(() => {
-    if (isResolving || isIframeMode || !videoRef.current || !videoSrc) return;
+    if (isResolving || isIframeMode || allServersExhausted || !videoRef.current || !videoSrc) return;
     let hlsInstance: Hls | null = null;
     let isCancelled = false;
     let liveWatchdogTimer: any = null;
@@ -3940,7 +4055,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       // TAREA G: Watchdog IPTV ampliado a 20s (no marca caída si está en buffering o cargando manifiesto)
       if (isLiveStream) {
         liveWatchdogTimer = setTimeout(() => {
-          if (isCancelled) return;
+          if (isCancelled || allServersExhaustedRef.current || r60TriggeredRef.current) return;
           const v = videoRef.current;
           const isActuallyPlaying = v && !v.paused && v.readyState >= 2 && v.currentTime > 0;
           if (!isActuallyPlaying) {
@@ -3952,12 +4067,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             if (mediaRef.current?.category === 'live_tv') {
               triggerSignalToastRef.current('Canal caído, probando alternativa...');
               advanceToNextServerRef.current('Watchdog IPTV timeout 20s');
-            } else if (availableServersRef.current.length > 1 && cfAttemptRef.current < availableServersRef.current.length - 1) {
-              cfAttemptRef.current += 1;
-              const nextIdx = (activeServerIndexRef.current + 1) % availableServersRef.current.length;
-              const nextSrv = availableServersRef.current[nextIdx];
-              triggerSignalToastRef.current(`Señal caída -> Conectando a ${nextSrv.name}...`);
-              handleSelectServerRef.current(nextIdx, { auto: true });
+            } else if (availableServersRef.current.length > 1) {
+              advanceToNextServerRef.current('Watchdog HLS timeout 20s');
             } else {
               setTvSignalDown(true);
             }
@@ -4246,15 +4357,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   } catch (_) { }
                 }
               }
-              videoRef.current.muted = true;
+              applyVolumeToElement(videoRef.current);
               videoRef.current.play().then(() => {
                 setIsPlaying(true);
                 if (videoRef.current) applyVolumeToElement(videoRef.current);
                 onBroadcastStateRef.current?.({ isPlaying: true });
-              }).catch(() => {
-                if (videoRef.current) applyVolumeToElement(videoRef.current);
-                window.electronAPI?.simulatePlayClick?.();
-                videoRef.current?.play().catch(() => { });
+              }).catch((err: any) => {
+                if (err?.name === 'NotAllowedError' && videoRef.current) {
+                  const el = videoRef.current;
+                  el.muted = true;
+                  const unmuteOnce = () => {
+                    const wantMuted = Boolean(audioSettingsRef.current?.isMuted);
+                    const wantVol = Number(audioSettingsRef.current?.volume ?? 100);
+                    if (!wantMuted && wantVol > 0) applyVolumeToElement(el);
+                    el.removeEventListener('playing', unmuteOnce);
+                    window.removeEventListener('pointerdown', unmuteOnce);
+                    window.removeEventListener('keydown', unmuteOnce);
+                  };
+                  el.addEventListener('playing', unmuteOnce, { once: true });
+                  window.addEventListener('pointerdown', unmuteOnce, { once: true });
+                  window.addEventListener('keydown', unmuteOnce, { once: true });
+                  el.play().then(() => {
+                    setIsPlaying(true);
+                    onBroadcastStateRef.current?.({ isPlaying: true });
+                  }).catch(() => { });
+                } else if (err?.name !== 'AbortError') {
+                  window.electronAPI?.simulatePlayClick?.();
+                  videoRef.current?.play().catch(() => { });
+                }
               });
             }
           });
@@ -4504,25 +4634,46 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }
       } else {
         const directEl = videoRef.current;
-        directEl.src = videoSrc;
+        setIsVideoBuffering(true);
+        userPausedNativeRef.current = false;
+        if (directEl.getAttribute('src') !== videoSrc) {
+          directEl.src = videoSrc;
+        }
         applyVolumeToElement(directEl);
-        directEl.play().catch(() => {
-          directEl.muted = true;
-          const restoreAudioOnce = () => {
-            const wantMuted = Boolean(audioSettingsRef.current?.isMuted);
-            const wantVol = Number(audioSettingsRef.current?.volume ?? 100);
-            if (!wantMuted && wantVol > 0) {
-              applyVolumeToElement(directEl);
+        directEl.play()
+          .then(() => {
+            setIsPlaying(true);
+            setIsVideoBuffering(false);
+            onBroadcastStateRef.current?.({ isPlaying: true });
+          })
+          .catch((err: any) => {
+            if (err?.name === 'AbortError') return;
+            if (err?.name === 'NotAllowedError') {
+              directEl.muted = true;
+              const restoreAudioOnce = () => {
+                const wantMuted = Boolean(audioSettingsRef.current?.isMuted);
+                const wantVol = Number(audioSettingsRef.current?.volume ?? 100);
+                if (!wantMuted && wantVol > 0) {
+                  applyVolumeToElement(directEl);
+                }
+                directEl.removeEventListener('playing', restoreAudioOnce);
+                window.removeEventListener('pointerdown', restoreAudioOnce);
+                window.removeEventListener('keydown', restoreAudioOnce);
+              };
+              directEl.addEventListener('playing', restoreAudioOnce, { once: true });
+              window.addEventListener('pointerdown', restoreAudioOnce, { once: true });
+              window.addEventListener('keydown', restoreAudioOnce, { once: true });
+              directEl.play().then(() => {
+                setIsPlaying(true);
+                setIsVideoBuffering(false);
+                onBroadcastStateRef.current?.({ isPlaying: true });
+              }).catch(() => {
+                setIsVideoBuffering(false);
+              });
+            } else {
+              setIsVideoBuffering(false);
             }
-            directEl.removeEventListener('playing', restoreAudioOnce);
-            window.removeEventListener('pointerdown', restoreAudioOnce);
-            window.removeEventListener('keydown', restoreAudioOnce);
-          };
-          directEl.addEventListener('playing', restoreAudioOnce, { once: true });
-          window.addEventListener('pointerdown', restoreAudioOnce, { once: true });
-          window.addEventListener('keydown', restoreAudioOnce, { once: true });
-          directEl.play().catch(() => { });
-        });
+          });
       }
     };
 
@@ -4544,7 +4695,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         vEl.removeAttribute('src');
       } catch (_) { }
     };
-  }, [videoSrc, isIframeMode, corsMode, isResolving, selectedSeason, selectedEpisode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [videoSrc, isIframeMode, corsMode, isResolving, allServersExhausted, selectedSeason, selectedEpisode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // P9.4: "Ver igual (subtitulado)" — acuña el servidor SUB de MovieMaster a pedido del usuario.
   const handleWatchSubtitled = useCallback(async () => {
@@ -4611,7 +4762,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (!isIframeMode) {
       setCfWarning(false);
       setUnavailableWarning(false);
-      setAllServersExhausted(false);
+      if (!allServersExhaustedRef.current) {
+        setAllServersExhausted(false);
+      }
       if (skipTimeoutRef.current) clearTimeout(skipTimeoutRef.current);
       if (rotateTimerRef.current) clearTimeout(rotateTimerRef.current);
       isRotatingRef.current = false;
@@ -5025,19 +5178,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       volume: Math.round(vol01 * 100),
       isMuted: muted,
     });
-    if (!globalAudioEngine.isGraphActive()) {
+    if (!globalAudioEngine.isGraphActiveFor(videoEl)) {
       try {
         videoEl.muted = muted;
         videoEl.volume = muted ? 0 : vol01;
       } catch (_) { }
     }
+    userPausedNativeRef.current = false;
     const p = videoEl.play();
     if (p !== undefined) {
-      p.then(() => { setIsPlaying(true); broadcastImmediate(true); })
-        .catch(() => {
+      p.then(() => { setIsPlaying(true); setIsVideoBuffering(false); broadcastImmediate(true); })
+        .catch((err: any) => {
+          if (err?.name === 'AbortError') return;
           videoEl.play()
-            .then(() => { setIsPlaying(true); broadcastImmediate(true); })
-            .catch(() => { setIsPlaying(false); broadcastImmediate(false); });
+            .then(() => { setIsPlaying(true); setIsVideoBuffering(false); broadcastImmediate(true); })
+            .catch((err2: any) => {
+              if (err2?.name === 'AbortError') return;
+              if (videoEl.paused) { setIsPlaying(false); broadcastImmediate(false); }
+            });
         });
     }
   }, [broadcastImmediate, isIframeMode]);
@@ -5071,6 +5229,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (!videoRef.current) return;
     if (videoRef.current.paused) attemptSmartPlay(videoRef.current);
     else {
+      userPausedNativeRef.current = true;
       videoRef.current.pause();
       setIsPlaying(false);
       broadcastImmediate(false);
@@ -5261,6 +5420,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
       case 'pause': {
         userPausedEmbedRef.current = true;
+        userPausedNativeRef.current = true;
         resumeControllerRef.current?.cancel();
         if (isIframeMode) {
           window.electronAPI?.controlActiveMedia?.({ action: 'pause' });
@@ -5370,6 +5530,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // ── Sincronización en vivo de tiempo y estado con el celular ─────────────
   useEffect(() => {
+    if (!isIframeMode) return;
     const interval = setInterval(async () => {
       const realState = await window.electronAPI?.getRealMediaState?.();
       if (realState?.detectedTracks) {
@@ -5658,7 +5819,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // ── Autoplay al cambiar fuente (solo MP4 directo; HLS inicia en MANIFEST_PARSED) ─
   useEffect(() => {
-    if (isIframeMode || !videoRef.current || !videoSrc) return;
+    if (isIframeMode || isResolving || allServersExhausted || !videoRef.current || !videoSrc) return;
     const isHlsSource =
       videoSrc.includes('.m3u8') ||
       videoSrc.includes('/m3u8/') ||
@@ -5675,9 +5836,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         : initialTime && initialTime > 0
           ? initialTime
           : 0;
-    videoRef.current.currentTime = targetTime;
-    attemptSmartPlay(videoRef.current);
-  }, [videoSrc, isIframeMode]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (targetTime > 0) {
+      try { videoRef.current.currentTime = targetTime; } catch (_) { }
+    }
+    // El arranque y play() de MP4 se gestiona en initHlsStream tras setStreamHeaders para evitar AbortError por doble play().
+  }, [videoSrc, isIframeMode, isResolving, allServersExhausted]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // B5: Auto-ocultado del panel a los 4 s sin interacción (6 s de gracia al abrir),
   // pausado mientras el video está pausado o el mouse está sobre el panel, cancelado al desmontar.
@@ -6194,6 +6357,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             Extrayendo stream directo en segundo plano sin anuncios ni publicidad
           </p>
         </div>
+      ) : allServersExhausted ? (
+        <div className="w-full h-full bg-black" />
       ) : isIframeMode ? (
         <div className="w-full h-full relative bg-black">
           {typeof window !== 'undefined' && Boolean(window.electronAPI) && !isMovieMasterEmbed ? (
@@ -6328,9 +6493,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             recordPlayerEvent('VIDEO', 'stalled');
           }}
           onPause={() => {
+            const vEl = videoRef.current;
+            // No marcar pausado durante cleanup de cambio de fuente (src vacío)
+            if (!vEl?.src && !vEl?.currentSrc) return;
             setIsPlaying(false);
-            const t = videoRef.current?.currentTime || 0;
-            const d = videoRef.current?.duration || 0;
+            const t = vEl?.currentTime || 0;
+            const d = vEl?.duration || 0;
             if (t >= 5 && media?.category !== 'live_tv') {
               watchHistoryService.saveProgress({
                 mediaItem: media,
@@ -6625,6 +6793,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <button
                 onClick={() => {
                   isAdvancingEpisodeRef.current = false;
+                  allServersExhaustedRef.current = false;
+                  r60TriggeredRef.current = false;
                   setAllServersExhausted(false);
                   handleAdvanceEpisode(1);
                 }}
@@ -6646,6 +6816,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 if (!isKnownUnavailable && curRetries < 1) {
                   retryCountByServerEpisodeRef.current.set(curKey, curRetries + 1);
                   setManualRetryCount((prev) => prev + 1);
+                  allServersExhaustedRef.current = false;
+                  r60TriggeredRef.current = false;
                   setAllServersExhausted(false);
                   setIframeReloadKey((k) => k + 1);
                   return;
@@ -6661,6 +6833,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     retryCountByServerEpisodeRef.current.set(candKey, candRetries + 1);
                     failedServersForEpisodeRef.current.delete(candKey);
                     setManualRetryCount((prev) => prev + 1);
+                    allServersExhaustedRef.current = false;
+                    r60TriggeredRef.current = false;
                     setAllServersExhausted(false);
                     handleSelectServer(idx, { auto: true });
                     return;
@@ -6679,6 +6853,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   await handleToggleDiagnosticMode(true);
                   autoSkipCountRef.current = 0;
                   consecutiveUnavailableCountRef.current = 0;
+                  allServersExhaustedRef.current = false;
+                  r60TriggeredRef.current = false;
                   setAllServersExhausted(false);
                   setIframeReloadKey((k) => k + 1);
                 }}
@@ -6713,6 +6889,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     key={`all_exhausted_srv_${srv.name}_${idx}`}
                     onClick={() => {
                       autoAdvanceCountRef.current = 0;
+                      allServersExhaustedRef.current = false;
+                      r60TriggeredRef.current = false;
                       setAllServersExhausted(false);
                       setForceShowServerSelector(false);
                       handleSelectServer(idx);
@@ -7452,7 +7630,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <span className="text-[10px] font-extrabold leading-none mt-0.5">10</span>
                 </button>
               </>
-            ) : !isPlaying && !isIframeMode ? (
+            ) : !isPlaying && !isIframeMode && !isResolving && !isVideoBuffering && !allServersExhausted && !tvSignalDown && !noSpanishAudio ? (
               <button onClick={togglePlay}
                 className="p-6 rounded-full bg-red-600/90 hover:bg-red-600 text-white transition transform hover:scale-110 shadow-2xl pointer-events-auto backdrop-blur-md animate-pulse">
                 <Play className="w-12 h-12 fill-current translate-x-1" />

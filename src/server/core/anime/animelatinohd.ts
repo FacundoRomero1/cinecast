@@ -322,10 +322,14 @@ export function parseEpisodeHtml(html: string): AnimeServer[] {
 export async function getServers(
   title: string,
   episode: number,
-  tmdbId?: number | string
+  tmdbId?: number | string,
+  season: number = 1,
+  localEpisode?: number
 ): Promise<AnimeServer[]> {
   const cleanTitle = (title || '').trim();
   if (!cleanTitle) return [];
+  // AnimeLatinoHD solo indexa un slug por tmdbId; en T2+ con episodio local no arriesgar caer en T1
+  if (season > 1 && (!localEpisode || episode <= localEpisode)) return [];
 
   const slug = getSlugForAnime(cleanTitle, tmdbId);
   const epUrl = `https://animelatinohd.com/ver/${slug}/${episode}`;

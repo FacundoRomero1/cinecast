@@ -1,7 +1,8 @@
 import * as cheerio from 'cheerio';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AnimeServer } from './types.js';
+import { getSeasonArcKeywords, buildSeasonQueries } from './matchHelper.js';
+import type { AnimeSeasonMeta, AnimeServer } from './types.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
@@ -324,26 +325,35 @@ function seasonRegexFor(season: number): RegExp {
   return new RegExp(`(?:^|-)(?:(?:${ord})(?:-season)?|season-${season}|temporada-${season}|s${season}|part-${season})(?:-|$)`, 'i');
 }
 
-function pickSeasonSlugs(allSlugs: string[], baseSlug: string, season: number): string[] {
+function pickSeasonSlugs(allSlugs: string[], baseSlug: string, season: number, seasonMeta?: AnimeSeasonMeta): string[] {
   const baseWords = baseSlug.split('-').filter((w) => w.length >= 2);
   const seasonRe = season > 1 ? seasonRegexFor(season) : null;
   const anyOtherSeasonRe = /(?:^|-)(?:2nd-season|3rd-season|4th-season|season-[2-9]|temporada-[2-9]|s[2-9])(?:-|$)/i;
+  const arcKeywords = season > 1 ? getSeasonArcKeywords(seasonMeta) : [];
+  const origWords = seasonMeta?.originalTitle
+    ? slugifyTitle(seasonMeta.originalTitle).split('-').filter((w) => w.length >= 2)
+    : [];
 
   const scored = allSlugs
     .filter((slug) => {
       // Excluir castellano explícito si vamos por Latino; mantener latino o neutro
       if (slug.includes('castellano')) return false;
-      // Debe coincidir con las palabras clave del título base (ej. "baki")
-      if (baseWords.length > 0 && !baseWords.every((w) => slug.includes(w))) return false;
+      const matchesArc = arcKeywords.some((kw) => slug.includes(kw));
+      const matchesBase = baseWords.length > 0 && baseWords.every((w) => slug.includes(w));
+      const matchesOrig = origWords.length > 0 && origWords.every((w) => slug.includes(w));
+      // Debe coincidir con las palabras clave del título base, título original o arco de temporada
+      if (baseWords.length > 0 && !matchesBase && !matchesOrig && !matchesArc) return false;
       return true;
     })
     .map((slug) => {
       let score = 0;
       const isLatino = slug.includes('latino');
       if (isLatino) score += 50;
+      const matchesArc = arcKeywords.some((kw) => slug.includes(kw));
       if (season > 1 && seasonRe) {
         if (seasonRe.test(slug)) score += 100;
-        else return { slug, score: -1 }; // Si buscamos T2+, descartar slugs de T1 o spin-offs sin número de temporada
+        else if (matchesArc) score += 120;
+        else return { slug, score: -1 }; // Si buscamos T2+, descartar slugs de T1 o spin-offs sin número/arco de temporada
       } else {
         if (slug === `${baseSlug}-latino`) score += 100;
         else if (slug === baseSlug) score += 60;
@@ -351,7 +361,7 @@ function pickSeasonSlugs(allSlugs: string[], baseSlug: string, season: number): 
       }
       // Penalizar slugs mucho más largos (spin-offs como baki-hanma-vs-kengan-ashura)
       const extraLen = Math.max(0, slug.length - (baseSlug.length + 18));
-      score -= Math.floor(extraLen / 2);
+      score -= Math.min(40, Math.floor(extraLen / 2));
       return { slug, score };
     })
     .filter((x) => x.score > 0)
@@ -502,7 +512,8 @@ export async function getServers(
   episode: number,
   tmdbId?: number | string,
   season: number = 1,
-  localEpisode?: number
+  localEpisode?: number,
+  seasonMeta?: AnimeSeasonMeta
 ): Promise<AnimeServer[]> {
   const cleanTitle = (title || '').trim();
   if (!cleanTitle) return [];
@@ -510,15 +521,23 @@ export async function getServers(
   const baseSlug = slugifyTitle(cleanTitle);
   const epLocal = localEpisode && localEpisode > 0 ? localEpisode : episode;
 
-  // 1. Si es Temporada 2+, probar primero slugs deterministas de temporada Y luego slug continuo
+  // 1. Si es Temporada 2+, probar primero slugs deterministas de temporada/arco Y luego slug continuo
   //    (ej. black-clover-latino con episodio absoluto 65) ANTES de depender de /buscar (que hace timeout en datacenter).
   if (season > 1) {
     const ordinals: Record<number, string> = { 2: '2nd', 3: '3rd', 4: '4th', 5: '5th' };
     const ord = ordinals[season] || `${season}th`;
     const mappedBase = getSlugForAnime(cleanTitle, tmdbId).replace(/-latino$/i, '');
     const roots = Array.from(new Set([baseSlug, mappedBase].filter(Boolean)));
+    const arcKeywords = getSeasonArcKeywords(seasonMeta);
     const directCandidates: Array<{ slug: string; ep: number }> = [];
     for (const r of roots) {
+      for (const arc of arcKeywords) {
+        directCandidates.push(
+          { slug: `${r}-${arc}-latino`, ep: epLocal },
+          { slug: `${r}-${arc}`, ep: epLocal },
+          { slug: `${arc}-latino`, ep: epLocal },
+        );
+      }
       directCandidates.push(
         { slug: `${r}-${ord}-season-latino`, ep: epLocal },
         { slug: `${r}-season-${season}-latino`, ep: epLocal },
@@ -540,14 +559,22 @@ export async function getServers(
       }
     }
 
-    const foundSlugs = await searchLatanimeSlugs(cleanTitle);
-    const seasonSlugs = pickSeasonSlugs(foundSlugs, baseSlug, season).filter((s) => !triedDirect.has(`${s}::${epLocal}`));
-    for (const sSlug of seasonSlugs) {
-      const parsed = await fetchLatanimeEpisode(sSlug, epLocal);
-      if (parsed.length > 0) {
-        console.log(`[latanime] Match búsqueda T${season}E${epLocal} en ${sSlug} (${parsed.length} servidores)`);
-        return parsed;
+    const searchTerms = Array.from(new Set([cleanTitle, ...buildSeasonQueries(cleanTitle, season, seasonMeta)])).slice(0, 3);
+    for (const q of searchTerms) {
+      const foundSlugs = await searchLatanimeSlugs(q);
+      const seasonSlugs = pickSeasonSlugs(foundSlugs, baseSlug, season, seasonMeta).filter((s) => !triedDirect.has(`${s}::${epLocal}`));
+      for (const sSlug of seasonSlugs) {
+        const parsed = await fetchLatanimeEpisode(sSlug, epLocal);
+        if (parsed.length > 0) {
+          console.log(`[latanime] Match búsqueda T${season}E${epLocal} en ${sSlug} (${parsed.length} servidores)`);
+          return parsed;
+        }
       }
+    }
+
+    // CRÍTICO: en T2+ con episodio local (episode === epLocal) NUNCA caer al slug base de T1
+    if (episode <= epLocal) {
+      return [];
     }
   }
 

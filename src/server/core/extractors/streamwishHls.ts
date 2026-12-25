@@ -3,10 +3,10 @@ const UA =
 const ACCEPT_LANG = 'es-419,es;q=0.9';
 
 const SUPPORTED_HOST_RE =
-  /(?:^|\.)(?:streamwish|hglink|hgplaycdn|wishembed|vidhide|morencius|filelions|dhtpre|peytone|earnvid|movearn|wishfast|swdyu|swhoi|awish|dr0pstream|dropload|superplayer|supervideo|vidara)\.[a-z]{2,}$/i;
+  /(?:^|\.)(?:streamwish|hglink|hgplaycdn|wishembed|vidhide|vidhidepro|vidhidevip|vidhidefast|vidhideplus|morencius|filelions|dhtpre|peytone|earnvid|movearn|wishfast|swdyu|swhoi|awish|dr0pstream|dropload|superplayer|supervideo|vidara|playnixes|callistanise|dingtezuni|mivalyo|filemoon|byse|bysejikuar)\.[a-z]{2,}$/i;
 
 const CACHE_TTL_MS = 4 * 60 * 1000;
-const DROPCDN_CACHE_TTL_MS = 10 * 60 * 1000;
+const DROPCDN_CACHE_TTL_MS = 2 * 60 * 1000;
 const NEGATIVE_CACHE_TTL_MS = 60 * 1000;
 const CAPTCHA_NEGATIVE_TTL_MS = 5 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 200;
@@ -335,8 +335,16 @@ export async function extractDirectStreamWishHls(
         }
       };
 
+      const isSuperCdn = /supercdn\.ws|supervideo|superplayer/i.test(`${embedUrl} ${mediaFinalUrl}`);
       const probeUrls: string[] = [];
-      if (rawSegs.length >= 4) {
+      if (isSuperCdn) {
+        // Nodos supercdn.ws limitan conexiones concurrentes (limit_conn / sp=500): sondear solo 2 segmentos en serie
+        const picks = rawSegs.length >= 3 ? [rawSegs[0], rawSegs[Math.floor(rawSegs.length / 2)]] : [rawSegs[0]];
+        for (const pick of picks) {
+          const abs = toAbs(pick);
+          if (abs && !probeUrls.includes(abs)) probeUrls.push(abs);
+        }
+      } else if (rawSegs.length >= 4) {
         for (const pick of [rawSegs[0], rawSegs[1], rawSegs[2], rawSegs[Math.floor(rawSegs.length / 2)]]) {
           const abs = toAbs(pick);
           if (abs && !probeUrls.includes(abs)) probeUrls.push(abs);
@@ -349,10 +357,17 @@ export async function extractDirectStreamWishHls(
       }
       if (probeUrls.length === 0) return null;
 
-      const checks = await Promise.all(
-        probeUrls.map((su) => probeHlsSegment(su, referer, embedOrigin))
-      );
-      if (!checks.every(Boolean)) return null;
+      if (isSuperCdn) {
+        for (const su of probeUrls) {
+          const ok = await probeHlsSegment(su, referer, embedOrigin);
+          if (!ok) return null;
+        }
+      } else {
+        const checks = await Promise.all(
+          probeUrls.map((su) => probeHlsSegment(su, referer, embedOrigin))
+        );
+        if (!checks.every(Boolean)) return null;
+      }
 
       // Devolver la variante exacta ya verificada (evita que ABR salte a una variante rota),
       // salvo cuando el master trae pistas de audio separadas (#EXT-X-MEDIA:TYPE=AUDIO).

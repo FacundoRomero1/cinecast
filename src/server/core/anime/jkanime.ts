@@ -1,34 +1,47 @@
 import * as cheerio from 'cheerio';
-import type { AnimeServer } from './types.js';
+import { buildSeasonQueries, scoreAnimeCandidate } from './matchHelper.js';
+import type { AnimeSeasonMeta, AnimeServer } from './types.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-export async function getServers(title: string, episode: number): Promise<AnimeServer[]> {
+export async function getServers(
+  title: string,
+  episode: number,
+  season: number = 1,
+  localEpisode?: number,
+  seasonMeta?: AnimeSeasonMeta
+): Promise<AnimeServer[]> {
   const cleanTitle = (title || '').trim();
   if (!cleanTitle) return [];
 
+  const epLocal = localEpisode && localEpisode > 0 ? localEpisode : episode;
+  const isLocalEp = season > 1 && episode <= epLocal;
   const results: AnimeServer[] = [];
   try {
-    // 1. Buscar en JKAnime (título completo y, si no hay resultados, tokens distintivos cortos)
-    const searchSlug = cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    // 1. Buscar en JKAnime (con soporte de temporada/arco y conservando dígitos)
     const STOP_WORDS = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'to', 'for', 'and', 'or', 'how', 'with', 'from', 'wa', 'no', 'de', 'ni', 'ga', 'wo']);
+    const searchQueries: string[] = [];
+    for (const qt of buildSeasonQueries(cleanTitle, season, seasonMeta).slice(0, 4)) {
+      const sq = qt.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      if (sq && !searchQueries.includes(sq)) searchQueries.push(sq);
+    }
     const meaningfulWords = cleanTitle
       .toLowerCase()
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
       .split(/[^a-z0-9]+/)
-      .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
-    const searchQueries: string[] = [searchSlug];
-    if (meaningfulWords.length >= 3) {
-      searchQueries.push(meaningfulWords.slice(0, 3).join('_'));
-    }
-    if (meaningfulWords.length >= 2) {
-      searchQueries.push(meaningfulWords.slice(0, 2).join('_'));
+      .filter((w) => (w.length >= 3 || /^\d+$/.test(w)) && !STOP_WORDS.has(w));
+    if (season <= 1) {
+      if (meaningfulWords.length >= 3) {
+        searchQueries.push(meaningfulWords.slice(0, 3).join('_'));
+      }
+      if (meaningfulWords.length >= 2) {
+        searchQueries.push(meaningfulWords.slice(0, 2).join('_'));
+      }
     }
 
-    const candidateSlugs: string[] = [];
-    for (const q of Array.from(new Set(searchQueries)).filter(Boolean)) {
-      if (candidateSlugs.length > 0) break;
+    const foundSlugs = new Map<string, number>();
+    for (const q of Array.from(new Set(searchQueries)).filter(Boolean).slice(0, 4)) {
       const searchUrl = `https://jkanime.net/buscar/${encodeURIComponent(q)}/`;
       try {
         const searchRes = await fetch(searchUrl, {
@@ -40,28 +53,35 @@ export async function getServers(title: string, episode: number): Promise<AnimeS
           const $ = cheerio.load(searchHtml);
           $('.anime__item').each((_, el) => {
             const href = $(el).find('a').first().attr('href') || '';
+            const cardTitle = $(el).find('.anime__item__text h5 a').first().text().trim();
             const s = href.replace('https://jkanime.net/', '').replace(/\//g, '').trim();
-            if (s && !candidateSlugs.includes(s)) {
-              candidateSlugs.push(s);
+            if (!s) return;
+            const sc = scoreAnimeCandidate(`${s} ${cardTitle}`, cleanTitle, season, isLocalEp, seasonMeta);
+            if (sc >= 0) {
+              const prev = foundSlugs.get(s) ?? -1;
+              if (sc > prev) foundSlugs.set(s, sc);
             }
           });
         }
       } catch (err: any) {
         console.warn('[jkanime] Error buscando anime:', err?.message);
       }
+      if (Array.from(foundSlugs.values()).some((sc) => sc >= 600)) break;
     }
 
-    // Slugs alternativos si la búsqueda falló
-    const fallbackSlug = cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    if (!candidateSlugs.includes(fallbackSlug)) {
-      candidateSlugs.push(fallbackSlug);
-    }
-    const tvSlug = `${fallbackSlug}-tv`;
-    if (!candidateSlugs.includes(tvSlug)) {
-      candidateSlugs.push(tvSlug);
+    const candidateSlugs = Array.from(foundSlugs.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([s]) => s);
+
+    // Slugs alternativos solo para T1 (en T2+ con episodio local nunca caer al slug base de T1)
+    if (season <= 1 && candidateSlugs.length === 0) {
+      const fallbackSlug = cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      if (fallbackSlug) candidateSlugs.push(fallbackSlug, `${fallbackSlug}-tv`);
     }
 
-    // 2. Probar los primeros slugs
+    if (candidateSlugs.length === 0) return [];
+
+    // 2. Probar los mejores slugs validados
     for (const slug of candidateSlugs.slice(0, 3)) {
       try {
         const epUrl = `https://jkanime.net/${slug}/${episode}/`;

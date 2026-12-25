@@ -171,8 +171,9 @@ export function installGlobalErrorLogger(): void {
   installed = true;
 
   const isNoisyElectronIpc = (txt: string) =>
-    /reply was never sent/i.test(txt) &&
-    /(?:get-embed-status|GUEST_VIEW_MANAGER_CALL|control-active-media|set-master-volume)/i.test(txt);
+    (/reply was never sent/i.test(txt) &&
+      /(?:get-embed-status|GUEST_VIEW_MANAGER_CALL|control-active-media|set-master-volume)/i.test(txt)) ||
+    (/GUEST_VIEW_MANAGER_CALL/i.test(txt) && /ERR_ABORTED\s*\(-3\)|Unexpected error while loading URL/i.test(txt));
 
   window.addEventListener('error', (ev) => {
     const msg = ev.message || (ev.error instanceof Error ? ev.error.message : 'Error JS no capturado');

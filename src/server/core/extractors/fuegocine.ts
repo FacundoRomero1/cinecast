@@ -121,8 +121,39 @@ export async function getFuegoCineMapping(
       }
     }
 
-    // Fallback al primer candidato devuelto
-    return { slug: candidates[0].slug, id: candidates[0].id, type: isMovie ? 'movie' : 'show' };
+    // Validación estricta de título (sin fallback ciego a candidates[0])
+    const norm = (s: string) =>
+      String(s || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+    const STOP = new Set(['the', 'a', 'an', 'of', 'la', 'el', 'los', 'las', 'de', 'del', 'en', 'y']);
+    const toks = (s: string) => norm(s).split(' ').filter((w) => w.length >= 2 && !STOP.has(w));
+    const qNorm = norm(cleanTitle);
+    const qToks = toks(cleanTitle);
+    let best: { slug: string; id: string; score: number } | null = null;
+    for (const c of candidates) {
+      const cNorm = norm(c.title || c.slug.replace(/-/g, ' '));
+      if (!cNorm) continue;
+      if (cNorm === qNorm) {
+        return { slug: c.slug, id: c.id, type: isMovie ? 'movie' : 'show' };
+      }
+      const cToks = toks(cNorm);
+      if (qToks.length === 0 || cToks.length === 0) continue;
+      const hitQ = qToks.filter((t) => cToks.includes(t)).length / qToks.length;
+      const hitC = cToks.filter((t) => qToks.includes(t)).length / cToks.length;
+      // Exigir alta cobertura bidireccional para evitar confundir spin-offs/remakes (ej. "Historias corrientes: Las cintas perdidas")
+      if (hitQ >= 0.85 && hitC >= 0.85) {
+        const score = hitQ + hitC;
+        if (!best || score > best.score) best = { slug: c.slug, id: c.id, score };
+      }
+    }
+    if (best) {
+      return { slug: best.slug, id: best.id, type: isMovie ? 'movie' : 'show' };
+    }
+    return null;
   } catch (err: any) {
     console.warn('[fuegocine] Error en búsqueda elástica:', err?.message);
     return null;
@@ -265,8 +296,10 @@ export async function resolveFuegoCine(
       if (dRes.ok) {
         const dHtml = await dRes.text();
         const seasonLinks = [...dHtml.matchAll(/href="([^"]*shows\/[^"]*seasons\/[^"]*)"/gi)].map((m) => m[1]);
-        if (seasonLinks.length > 0) {
-          const sRes = await fetch(seasonLinks[0], {
+        const seasonRe = new RegExp(`seasons?\\/0*${season}(?:\\/|$|[-_])|temporada[-_]?0*${season}(?:\\/|$|[-_])`, 'i');
+        const targetSeasonLink = seasonLinks.find((l) => seasonRe.test(l)) || (season === 1 ? seasonLinks[0] : null);
+        if (targetSeasonLink) {
+          const sRes = await fetch(targetSeasonLink, {
             headers: { 'User-Agent': UA },
             signal: AbortSignal.timeout(4500),
           });

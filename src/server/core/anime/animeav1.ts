@@ -1,6 +1,7 @@
 import { getEpisode, searchAnime } from 'animeav1-api';
 import { extractMp4UploadDirect } from './latanime.js';
-import type { AnimeServer } from './types.js';
+import { buildSeasonQueries, scoreAnimeCandidate } from './matchHelper.js';
+import type { AnimeSeasonMeta, AnimeServer } from './types.js';
 
 function normalizeAnimeAv1Url(rawUrl: string): string {
   const m = String(rawUrl || '').trim().match(/^https?:\/\/player\.zilla-networks\.com\/play\/([a-f0-9]{32})\/?$/i);
@@ -15,29 +16,56 @@ function isAnimeAv1Hls(url: string, serverName?: string): boolean {
   return lower.includes('.m3u8') || lower.includes('/m3u8/') || (serverName || '').toLowerCase() === 'hls';
 }
 
-export async function getServers(title: string, episode: number): Promise<AnimeServer[]> {
+export async function getServers(
+  title: string,
+  episode: number,
+  season: number = 1,
+  localEpisode?: number,
+  seasonMeta?: AnimeSeasonMeta
+): Promise<AnimeServer[]> {
   const cleanTitle = (title || '').trim();
   if (!cleanTitle) return [];
 
+  const epLocal = localEpisode && localEpisode > 0 ? localEpisode : episode;
+  const isLocalEp = season > 1 && episode <= epLocal;
   const results: AnimeServer[] = [];
 
   try {
-    let slug: string | null = null;
-    try {
-      const items = await searchAnime(cleanTitle);
-      if (Array.isArray(items) && items.length > 0) {
-        slug = items[0]?.slug || null;
+    const queries = buildSeasonQueries(cleanTitle, season, seasonMeta);
+    const seenSlugs = new Set<string>();
+    const scoredItems: Array<{ slug: string; score: number }> = [];
+
+    for (const q of queries.slice(0, 4)) {
+      try {
+        const items = await searchAnime(q);
+        if (!Array.isArray(items) || items.length === 0) continue;
+        for (const it of items) {
+          const s = String(it?.slug || '').trim();
+          if (!s || seenSlugs.has(s)) continue;
+          seenSlugs.add(s);
+          const candidateLabel = `${s} ${String((it as any)?.title || (it as any)?.name || '')}`.trim();
+          const score = scoreAnimeCandidate(candidateLabel, cleanTitle, season, isLocalEp, seasonMeta);
+          if (score >= 0) {
+            scoredItems.push({ slug: s, score });
+          }
+        }
+        if (scoredItems.some((x) => x.score >= 600)) break;
+      } catch (err: any) {
+        console.warn('[animeav1] searchAnime error:', err?.message);
       }
-    } catch (err: any) {
-      console.warn('[animeav1] searchAnime error:', err?.message);
     }
 
-    if (!slug) {
-      slug = cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    scoredItems.sort((a, b) => b.score - a.score);
+    const slug = scoredItems[0]?.slug || null;
+    if (!slug && isLocalEp) {
+      // En T2+ con episodio local no adivinar slug base (evita caer en T1)
+      return [];
     }
 
-    if (slug) {
-      const epData = await getEpisode(slug, episode);
+    const chosenSlug = slug || (season <= 1 ? cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-') : null);
+
+    if (chosenSlug) {
+      const epData = await getEpisode(chosenSlug, episode);
       if (epData && epData.embeds) {
         const variants: Array<'SUB' | 'DUB'> = ['SUB', 'DUB'];
         for (const variant of variants) {
@@ -82,8 +110,8 @@ export async function getServers(title: string, episode: number): Promise<AnimeS
     console.warn('[animeav1] Error en getServers:', err?.message);
   }
 
-  // Fallback por si animeav1-api falló pero la página responde
-  if (results.length === 0) {
+  // Fallback por si animeav1-api falló pero la página responde (solo T1 para no caer a T1 en T2+)
+  if (results.length === 0 && season <= 1) {
     try {
       const directSlug = cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-');
       const url = `https://animeav1.com/media/${directSlug}/${episode}`;

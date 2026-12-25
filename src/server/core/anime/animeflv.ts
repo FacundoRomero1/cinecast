@@ -1,11 +1,20 @@
-import type { AnimeServer } from './types.js';
+import { buildSeasonQueries, scoreAnimeCandidate } from './matchHelper.js';
+import type { AnimeSeasonMeta, AnimeServer } from './types.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-export async function getServers(title: string, episode: number): Promise<AnimeServer[]> {
+export async function getServers(
+  title: string,
+  episode: number,
+  season: number = 1,
+  localEpisode?: number,
+  seasonMeta?: AnimeSeasonMeta
+): Promise<AnimeServer[]> {
   const cleanTitle = (title || '').trim();
   if (!cleanTitle) return [];
 
+  const epLocal = localEpisode && localEpisode > 0 ? localEpisode : episode;
+  const isLocalEp = season > 1 && episode <= epLocal;
   const results: AnimeServer[] = [];
 
   try {
@@ -13,13 +22,27 @@ export async function getServers(title: string, episode: number): Promise<AnimeS
     try {
       const flv = await import('animeflv-api');
       if (typeof flv.searchAnime === 'function') {
-        const searchRes = await Promise.race([
-          flv.searchAnime(cleanTitle),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000)),
-        ]);
-        if (searchRes && (searchRes as any).data && Array.isArray((searchRes as any).data)) {
-          const first = (searchRes as any).data[0];
-          const animeId = first?.id || first?.slug;
+        const queries = buildSeasonQueries(cleanTitle, season, seasonMeta).slice(0, 2);
+        let bestItem: any = null;
+        let bestScore = -1;
+        for (const q of queries) {
+          const searchRes = await Promise.race([
+            flv.searchAnime(q),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000)),
+          ]);
+          const list = searchRes && Array.isArray((searchRes as any).data) ? (searchRes as any).data : [];
+          for (const item of list) {
+            const label = `${item?.slug || ''} ${item?.id || ''} ${item?.title || ''}`.trim();
+            const sc = scoreAnimeCandidate(label, cleanTitle, season, isLocalEp, seasonMeta);
+            if (sc > bestScore) {
+              bestScore = sc;
+              bestItem = item;
+            }
+          }
+          if (bestScore >= 600) break;
+        }
+        if (bestItem && bestScore >= 0) {
+          const animeId = bestItem?.id || bestItem?.slug;
           if (animeId && typeof flv.getAnimeInfo === 'function') {
             const info = await Promise.race([
               flv.getAnimeInfo(animeId),
@@ -63,8 +86,8 @@ export async function getServers(title: string, episode: number): Promise<AnimeS
       console.warn('[animeflv] animeflv-api error:', err?.message);
     }
 
-    // 2. Direct scraping fallback si animeflv-api no devolvió servidores
-    if (results.length === 0) {
+    // 2. Direct scraping fallback si animeflv-api no devolvió servidores (solo T1 para no caer a T1 en T2+)
+    if (results.length === 0 && season <= 1) {
       const slug = cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-');
       const candidates = [slug, `${slug}-tv`];
       for (const s of candidates) {
