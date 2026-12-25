@@ -20,6 +20,7 @@ import { generateServersForMedia } from '../services/embedService';
 import { Episode, MediaItem } from '../types';
 import { isAndroidTvDevice } from '../services/apiOrigin';
 import { createStyledPosterFallback } from '../utils/imageUtils';
+import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 
 interface CastMember {
   name: string;
@@ -316,7 +317,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       role="dialog"
       data-tv-modal="true"
       aria-label={effectiveTitle}
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md overflow-y-auto animate-fadeIn"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md overflow-hidden animate-fadeIn"
       onClick={onClose}
     >
       {randomToast && (
@@ -536,10 +537,15 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   <User size={15} />
                   <span>Reparto Principal ({effectiveCast.length})</span>
                 </h3>
-                <div className="flex gap-3 overflow-x-auto overscroll-x-contain pb-3 pt-1 no-scrollbar max-w-full">
+                <HorizontalScrollStrip
+                  ariaLabel="Reparto Principal"
+                  className="flex gap-3 pb-3 pt-1"
+                  fadeFromClass="from-zinc-900"
+                >
                   {effectiveCast.map((actor, idx) => (
                     <div
                       key={idx}
+                      tabIndex={isAndroidTvDevice() ? 0 : undefined}
                       className="w-24 sm:w-28 shrink-0 bg-zinc-950/70 border border-zinc-800/80 rounded-2xl p-2 text-center flex flex-col items-center justify-between shadow"
                     >
                       <div className="w-16 h-16 sm:w-18 sm:h-18 rounded-full overflow-hidden bg-zinc-800 mb-2 border border-zinc-700/60 shrink-0">
@@ -549,6 +555,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                             alt={actor.name}
                             className="w-full h-full object-cover"
                             loading="lazy"
+                            draggable={false}
                           />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-zinc-500">
@@ -562,7 +569,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       )}
                     </div>
                   ))}
-                </div>
+                </HorizontalScrollStrip>
               </div>
             )}
 
@@ -576,7 +583,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   </h3>
                   <span className="text-xs text-zinc-500">{effectiveCollection.parts.length} entregas</span>
                 </div>
-                <div className="flex gap-3 overflow-x-auto overscroll-x-contain pb-3 pt-1 no-scrollbar max-w-full">
+                <HorizontalScrollStrip
+                  ariaLabel={`Saga ${effectiveCollection.name}`}
+                  className="flex gap-3 pb-3 pt-1"
+                  fadeFromClass="from-zinc-900"
+                >
                   {effectiveCollection.parts.map((part: CollectionPart) => {
                     const isCurrent = Number(part.tmdbId) === Number(media.tmdbId);
                     return (
@@ -620,7 +631,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       >
                         <div className="aspect-[2/3] relative bg-zinc-800">
                           {part.posterUrl ? (
-                            <img src={part.posterUrl} alt={part.title} className="w-full h-full object-cover" />
+                            <img src={part.posterUrl} alt={part.title} draggable={false} className="w-full h-full object-cover" />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center text-xs p-2 text-center text-zinc-400">
                               {part.title}
@@ -639,7 +650,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       </div>
                     );
                   })}
-                </div>
+                </HorizontalScrollStrip>
               </div>
             )}
 
@@ -782,7 +793,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   </h3>
                   <span className="text-xs text-zinc-500">{effectiveRecommendations.length} títulos</span>
                 </div>
-                <div className="flex gap-3 overflow-x-auto overscroll-x-contain pb-3 pt-1 no-scrollbar max-w-full">
+                <HorizontalScrollStrip
+                  ariaLabel="Recomendados para ti"
+                  className="flex gap-3 pb-3 pt-1"
+                  fadeFromClass="from-zinc-900"
+                >
                   {effectiveRecommendations.map((rec: any) => (
                     <div
                       key={rec.id}
@@ -821,7 +836,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     >
                       <div className="aspect-[2/3] relative bg-zinc-800">
                         {rec.posterUrl ? (
-                          <img src={rec.posterUrl} alt={rec.title} className="w-full h-full object-cover" />
+                          <img src={rec.posterUrl} alt={rec.title} draggable={false} className="w-full h-full object-cover" />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-xs p-2 text-center text-zinc-400">
                             {rec.title}
@@ -839,7 +854,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       </div>
                     </div>
                   ))}
-                </div>
+                </HorizontalScrollStrip>
               </div>
             )}
           </div>

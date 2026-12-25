@@ -1,6 +1,7 @@
 import { AlertCircle, ChevronDown, ChevronUp, Clock, Film, Play, Radio, RefreshCw, Trophy, Tv } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { MediaItem } from '../types';
+import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 
 export interface TudeporteChannel {
   name: string;
@@ -650,25 +651,31 @@ export const SportsMatchesTab: React.FC<SportsMatchesTabProps> = ({
       </div>
 
       {/* Botones estrictos de Categorías Principales de Deportes */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-2 mb-4 scrollbar-none [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
-        {MAIN_SPORTS.map((sport) => {
-          const isSelected = selectedSport === sport.id;
-          return (
-            <button
-              key={sport.id}
-              onClick={() => {
-                setSelectedSport(sport.id);
-                setSelectedCategory('all');
-              }}
-              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold whitespace-nowrap transition border shadow-md flex items-center gap-2 ${isSelected
-                ? 'bg-red-600 text-white border-red-500 shadow-red-950/60 scale-[1.02]'
-                : 'bg-zinc-900/90 text-zinc-400 border-zinc-800/80 hover:text-white hover:border-zinc-700'
-                }`}
-            >
-              <span>{sport.label}</span>
-            </button>
-          );
-        })}
+      <div className="mb-4">
+        <HorizontalScrollStrip
+          ariaLabel="Categorías principales de deportes"
+          className="flex items-center gap-2 pb-2"
+          fadeFromClass="from-zinc-950"
+        >
+          {MAIN_SPORTS.map((sport) => {
+            const isSelected = selectedSport === sport.id;
+            return (
+              <button
+                key={sport.id}
+                onClick={() => {
+                  setSelectedSport(sport.id);
+                  setSelectedCategory('all');
+                }}
+                className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 transition border shadow-md flex items-center gap-2 ${isSelected
+                  ? 'bg-red-600 text-white border-red-500 shadow-red-950/60 scale-[1.02]'
+                  : 'bg-zinc-900/90 text-zinc-400 border-zinc-800/80 hover:text-white hover:border-zinc-700'
+                  }`}
+              >
+                <span>{sport.label}</span>
+              </button>
+            );
+          })}
+        </HorizontalScrollStrip>
       </div>
 
       {/* Buscador & Categorías */}
@@ -696,12 +703,16 @@ export const SportsMatchesTab: React.FC<SportsMatchesTabProps> = ({
         </div>
 
         {/* Píldoras de Categorías */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
+        <HorizontalScrollStrip
+          ariaLabel="Subcategorías de deportes"
+          className="flex items-center gap-2 pb-2"
+          fadeFromClass="from-zinc-950"
+        >
           {categoriesList.map((cat) => (
             <button
               key={cat.id}
               onClick={() => setSelectedCategory(cat.id)}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition border shadow-sm ${selectedCategory === cat.id
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition border shadow-sm ${selectedCategory === cat.id
                 ? 'bg-red-600 text-white border-red-500 shadow-red-900/40'
                 : 'bg-zinc-900/90 text-zinc-400 border-zinc-800/80 hover:text-white hover:border-zinc-700'
                 }`}
@@ -709,7 +720,7 @@ export const SportsMatchesTab: React.FC<SportsMatchesTabProps> = ({
               {cat.label}
             </button>
           ))}
-        </div>
+        </HorizontalScrollStrip>
       </div>
 
       {/* Contenido: Agenda en Vivo */}

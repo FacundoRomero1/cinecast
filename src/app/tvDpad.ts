@@ -105,6 +105,20 @@ export function initTvDpadNavigation(): void {
     return null;
   };
 
+  const findHorizontalScrollParent = (el: HTMLElement): HTMLElement | null => {
+    const marked = el.closest<HTMLElement>('[data-tv-hscroll="true"]');
+    if (marked) return marked;
+    let cur = el.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const st = window.getComputedStyle(cur);
+      if ((st.overflowX === 'auto' || st.overflowX === 'scroll') && cur.scrollWidth > cur.clientWidth + 4) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  };
+
   const getFocusables = (root?: ParentNode): HTMLElement[] => {
     const scope = root || getActiveScopeRoot();
     const nodes = Array.from(
@@ -118,7 +132,19 @@ export function initTvDpadNavigation(): void {
   const focusEl = (el: HTMLElement, scope?: ParentNode) => {
     el.focus({ preventScroll: true });
     const scrollBox = scope ? getScrollContainer(scope) : null;
+    const hScroll = findHorizontalScrollParent(el);
     const rect = el.getBoundingClientRect();
+
+    // Desplazar explícitamente el contenedor horizontal más cercano (carousels en DetailModal, Row, ContinueRow, chips)
+    if (hScroll && hScroll.scrollWidth > hScroll.clientWidth + 4) {
+      const hRect = hScroll.getBoundingClientRect();
+      const marginX = 32;
+      if (rect.right > hRect.right - marginX) {
+        hScroll.scrollBy({ left: rect.right - (hRect.right - marginX) + 16, behavior: 'auto' });
+      } else if (rect.left < hRect.left + marginX) {
+        hScroll.scrollBy({ left: rect.left - (hRect.left + marginX) - 16, behavior: 'auto' });
+      }
+    }
 
     if (scrollBox && scrollBox.contains(el)) {
       const boxRect = scrollBox.getBoundingClientRect();
@@ -127,12 +153,6 @@ export function initTvDpadNavigation(): void {
         scrollBox.scrollBy({ top: rect.bottom - (boxRect.bottom - marginY) + 30, behavior: 'auto' });
       } else if (rect.top < boxRect.top + marginY) {
         scrollBox.scrollBy({ top: rect.top - (boxRect.top + marginY) - 30, behavior: 'auto' });
-      }
-      // Soportar tiras horizontales (Saga / Recomendados) dentro de modales con data-tv-scroll
-      if (rect.right > boxRect.right - 24 || rect.left < boxRect.left + 24) {
-        try {
-          el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
-        } catch (_) {}
       }
     } else {
       const vh = window.innerHeight || 720;
@@ -143,11 +163,13 @@ export function initTvDpadNavigation(): void {
       } else if (rect.top < marginY) {
         window.scrollBy({ top: rect.top - marginY - 40, behavior: 'auto' });
       }
-      const leftSafeEdge = isAndroidTvDevice() ? 96 : 240;
-      if (rect.right > vw - 36 || rect.left < leftSafeEdge) {
-        try {
-          el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
-        } catch (_) {}
+      if (!hScroll) {
+        const leftSafeEdge = isAndroidTvDevice() ? 96 : 240;
+        if (rect.right > vw - 36 || rect.left < leftSafeEdge) {
+          try {
+            el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
+          } catch (_) {}
+        }
       }
     }
 
@@ -259,29 +281,47 @@ export function initTvDpadNavigation(): void {
     let best: HTMLElement | null = null;
     let bestScore = Infinity;
 
-    for (const el of searchPool) {
-      if (el === activeEl) continue;
-      const er = el.getBoundingClientRect();
-      const ex = er.left + er.width / 2;
-      const ey = er.top + er.height / 2;
-      const dx = ex - cx;
-      const dy = ey - cy;
+    const pickBestInPool = (pool: HTMLElement[]): HTMLElement | null => {
+      let localBest: HTMLElement | null = null;
+      let localBestScore = Infinity;
+      for (const el of pool) {
+        if (el === activeEl) continue;
+        const er = el.getBoundingClientRect();
+        const ex = er.left + er.width / 2;
+        const ey = er.top + er.height / 2;
+        const dx = ex - cx;
+        const dy = ey - cy;
 
-      if (dir === 'right' && dx <= 12) continue;
-      if (dir === 'left' && dx >= -12) continue;
-      if (dir === 'down' && dy <= 12) continue;
-      if (dir === 'up' && dy >= -12) continue;
+        if (dir === 'right' && dx <= 12) continue;
+        if (dir === 'left' && dx >= -12) continue;
+        if (dir === 'down' && dy <= 12) continue;
+        if (dir === 'up' && dy >= -12) continue;
 
-      const primary = dir === 'left' || dir === 'right' ? Math.abs(dx) : Math.abs(dy);
-      const secondary = dir === 'left' || dir === 'right' ? Math.abs(dy) : Math.abs(dx);
+        const primary = dir === 'left' || dir === 'right' ? Math.abs(dx) : Math.abs(dy);
+        const secondary = dir === 'left' || dir === 'right' ? Math.abs(dy) : Math.abs(dx);
 
-      // Peso más equilibrado en vertical (1.15) para alcanzar botones en otra columna arriba (ej. Agenda y Partidos)
-      const weight = dir === 'up' || dir === 'down' ? 1.15 : 2.4;
-      const score = primary + secondary * weight;
-      if (score < bestScore) {
-        bestScore = score;
-        best = el;
+        // Peso más equilibrado en vertical (1.15) para alcanzar botones en otra columna arriba (ej. Agenda y Partidos)
+        const weight = dir === 'up' || dir === 'down' ? 1.15 : 2.4;
+        const score = primary + secondary * weight;
+        if (score < localBestScore) {
+          localBestScore = score;
+          localBest = el;
+        }
       }
+      return localBest;
+    };
+
+    // En tiras horizontales, mantener Izquierda/Derecha dentro de la propia fila antes de saltar afuera
+    if (dir === 'left' || dir === 'right') {
+      const hScroll = findHorizontalScrollParent(activeEl);
+      if (hScroll) {
+        const rowFocusables = getFocusables(hScroll);
+        best = pickBestInPool(rowFocusables);
+      }
+    }
+
+    if (!best) {
+      best = pickBestInPool(searchPool);
     }
 
     // Salto explícito entre contenido (<main>) y barra lateral (<aside>)

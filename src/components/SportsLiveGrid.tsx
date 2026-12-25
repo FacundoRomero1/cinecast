@@ -4,6 +4,7 @@ import { LiveSportsChannel, MediaItem } from '../types';
 import { iptvService } from '../services/iptvService';
 import { deviceSync } from '../services/deviceSync';
 import { saveScrollSnapshot } from '../ui/useScrollRestoration';
+import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 
 interface SportsLiveGridProps {
   onPlayChannel: (mediaItem: MediaItem) => void;
@@ -243,7 +244,11 @@ export const SportsLiveGrid: React.FC<SportsLiveGridProps> = ({
       </div>
 
       {/* Category Filter Chips */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+      <HorizontalScrollStrip
+        ariaLabel="Categorías de canales"
+        className="flex items-center gap-2 pb-1"
+        fadeFromClass="from-zinc-950"
+      >
         {CONTENT_CATEGORY_META.map((cat) => {
           const isActive = selectedCategory === cat.id;
           const count = categoryCounts[cat.id];
@@ -269,10 +274,14 @@ export const SportsLiveGrid: React.FC<SportsLiveGridProps> = ({
             </button>
           );
         })}
-      </div>
+      </HorizontalScrollStrip>
 
       {/* Country Filter Chips */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-2 no-scrollbar">
+      <HorizontalScrollStrip
+        ariaLabel="Países de canales"
+        className="flex items-center gap-2 pb-2"
+        fadeFromClass="from-zinc-950"
+      >
         {countriesList.map((code) => {
           const isActive = selectedCountry === code;
           return (
@@ -289,7 +298,7 @@ export const SportsLiveGrid: React.FC<SportsLiveGridProps> = ({
             </button>
           );
         })}
-      </div>
+      </HorizontalScrollStrip>
 
       {/* Grid de Canales */}
       {loading ? (

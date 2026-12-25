@@ -175,7 +175,12 @@ export const ContinueRow: React.FC<ContinueRowProps> = ({
 
       <div
         ref={scrollRef}
-        className="flex gap-4 overflow-x-auto pb-4 pt-1 no-scrollbar scroll-smooth"
+        data-tv-hscroll="true"
+        className="flex gap-4 overflow-x-auto overscroll-x-contain pb-4 pt-1 no-scrollbar scroll-smooth"
+        style={{
+          touchAction: 'pan-x pan-y',
+          WebkitOverflowScrolling: 'touch',
+        }}
       >
         {uniqueItems.map((item, idx) => {
           const matchContradict = item.episodeTitle ? String(item.episodeTitle).match(/^episodio\s+(\d+)$/i) : null;

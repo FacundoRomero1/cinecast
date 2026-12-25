@@ -94,13 +94,26 @@ export const Row: React.FC<RowProps> = ({
 
       <div
         ref={scrollerRef}
+        data-tv-hscroll="true"
         onScroll={handleHorizontalScroll}
-        className={`flex overflow-x-auto no-scrollbar ${lite ? '' : 'scroll-smooth'} ${
+        className={`flex overflow-x-auto overscroll-x-contain no-scrollbar ${lite ? '' : 'scroll-smooth'} ${
           isTv ? 'gap-4 px-6 py-3' : 'gap-3.5 px-4 sm:px-8 pb-2'
         }`}
+        style={{
+          touchAction: 'pan-x pan-y',
+          WebkitOverflowScrolling: 'touch',
+        }}
       >
-        {visibleItems.map((item) => (
-          <div key={item.id} className={`${isTv ? 'w-[178px] lg:w-[198px]' : 'w-[148px] sm:w-[172px]'} shrink-0`}>
+        {visibleItems.map((item, idx) => (
+          <div
+            key={item.id}
+            onFocusCapture={() => {
+              if (idx >= visibleItems.length - 3) {
+                expandIfNeeded();
+              }
+            }}
+            className={`${isTv ? 'w-[178px] lg:w-[198px]' : 'w-[148px] sm:w-[172px]'} shrink-0`}
+          >
             <TitleCard
               item={item}
               onSelect={onSelectItem}

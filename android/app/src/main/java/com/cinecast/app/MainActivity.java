@@ -240,6 +240,10 @@ public class MainActivity extends BridgeActivity {
         // que Capacitor llame a webView.loadUrl()
         configureWebViewBeforeLoad();
         super.load();
+        // Aplicar WebChromeClient y bloqueo de popups DESPUES de super.load(), cuando
+        // this.bridge ya existe y seguimos dentro de onCreate() (antes de STARTED,
+        // requisito de Activity.registerForActivityResult() en BridgeWebChromeClient).
+        configureWebViewAfterLoad();
     }
 
     private void configureWebViewBeforeLoad() {
@@ -260,15 +264,6 @@ public class MainActivity extends BridgeActivity {
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         settings.setDomStorageEnabled(true);
-        settings.setSupportMultipleWindows(true);
-        settings.setJavaScriptCanOpenWindowsAutomatically(false);
-        wv.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
-            @Override
-            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
-                // Rechazar popups target="_blank" en vez de recargarlos dentro del propio iframe
-                return false;
-            }
-        });
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {
                 WebViewCompat.addDocumentStartJavaScript(
@@ -294,6 +289,22 @@ public class MainActivity extends BridgeActivity {
             }
         }
         wv.addJavascriptInterface(new AndroidBridge(), "CineCastAndroid");
+    }
+
+    private void configureWebViewAfterLoad() {
+        if (this.bridge == null || this.bridge.getWebView() == null)
+            return;
+        WebView wv = this.bridge.getWebView();
+        WebSettings settings = wv.getSettings();
+        settings.setSupportMultipleWindows(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        wv.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                // Rechazar popups target="_blank" en vez de recargarlos dentro del propio iframe
+                return false;
+            }
+        });
     }
 
     @Override
