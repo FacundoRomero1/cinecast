@@ -59,18 +59,6 @@ async function fetchPageForValidation(
   referer?: string,
   timeoutMs = DEFAULT_FETCH_TIMEOUT_MS
 ): Promise<{ status: number; finalUrl: string; html: string; latencyMs: number } | null> {
-  const res = await fetchPageWithReason(url, referer, timeoutMs);
-  return res.ok ? res.page : null;
-}
-
-async function fetchPageWithReason(
-  url: string,
-  referer?: string,
-  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS
-): Promise<
-  | { ok: true; page: { status: number; finalUrl: string; html: string; latencyMs: number } }
-  | { ok: false; reason: 'timeout' | 'network'; latencyMs: number }
-> {
   const t0 = Date.now();
   try {
     const res = await fetch(url, {
@@ -84,49 +72,13 @@ async function fetchPageWithReason(
       signal: AbortSignal.timeout(timeoutMs),
     });
     const html = await res.text();
-    return {
-      ok: true,
-      page: { status: res.status, finalUrl: res.url || url, html, latencyMs: Date.now() - t0 },
-    };
-  } catch (err: any) {
-    const name = String(err?.name || '');
-    const code = String(err?.cause?.code || '');
-    const msg = String(err?.message || '');
-    const isTimeout =
-      name === 'TimeoutError' ||
-      name === 'AbortError' ||
-      code === 'UND_ERR_CONNECT_TIMEOUT' ||
-      code === 'ETIMEDOUT' ||
-      /timeout|timed out|aborted/i.test(msg);
-    return {
-      ok: false,
-      reason: isTimeout ? 'timeout' : 'network',
-      latencyMs: Date.now() - t0,
-    };
+    return { status: res.status, finalUrl: res.url || url, html, latencyMs: Date.now() - t0 };
+  } catch {
+    return null;
   }
 }
 
-async function fetchSlowHostPage(
-  url: string,
-  referer: string,
-  totalBudgetMs = 12000
-): Promise<
-  | { ok: true; page: { status: number; finalUrl: string; html: string; latencyMs: number } }
-  | { ok: false; reason: 'timeout' | 'network'; latencyMs: number }
-> {
-  const start = Date.now();
-  let last = await fetchPageWithReason(url, referer, totalBudgetMs);
-  if (!last.ok && last.latencyMs < 5000) {
-    const remaining = Math.max(1500, totalBudgetMs - (Date.now() - start));
-    if (remaining > 1500) {
-      last = await fetchPageWithReason(url, referer, remaining);
-      if (!last.ok) {
-        last.latencyMs = Date.now() - start;
-      }
-    }
-  }
-  return last;
-}
+const PARKED_DOMAIN_RE = /forsale\.min\.js|abovedomains\.com|domain\s+is\s+for\s+sale/i;
 
 function decodeHtmlEntities(input: string): string {
   return String(input || '')
@@ -425,7 +377,8 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     id: 'streamwish',
     hostPattern: /(?:^|\.)(?:streamwish|hglink|hgplaycdn|wishembed|hgcloud|wishfast|swdyu|swhoi|awish)\.[a-z]{2,}$/i,
     lang: 'latino',
-    priority: 25,
+    // Degradado debajo de ok (70): dependencia de nodo único (~50% hit rate en hglink/premilkyway).
+    priority: 75,
     embedType: 'hls',
     needsReferer: true,
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
@@ -450,20 +403,14 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     id: 'listeamed',
     hostPattern: /(?:^|\.)(?:listeamed|vidguard|vgfplay|vembed)\.[a-z]{2,}$/i,
     lang: 'latino',
-    priority: 30,
+    // Al fondo por UND_ERR_CONNECT_TIMEOUT sistemático en origen; probe corto 2500ms.
+    priority: 150,
     embedType: 'iframe',
     needsReferer: true,
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
       const ref = defaultRefererFor(url, referer);
-      const fetched = await fetchSlowHostPage(url, ref, 12000);
-      if (!fetched.ok) {
-        if (fetched.reason === 'timeout') {
-          return { url, type: 'hls', referer: ref, ok: false, deadReason: 'timeout', latencyMs: fetched.latencyMs };
-        }
-        return null;
-      }
-      const page = fetched.page;
-      if (page.status >= 400 || DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) {
+      const page = await fetchPageForValidation(url, ref, 2500);
+      if (!page || page.status >= 400 || DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) {
         return null;
       }
       const unpacked = unpackDeanEdwards(page.html) || page.html;
@@ -522,20 +469,20 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     id: 'lulu',
     hostPattern: /(?:^|\.)(?:lulu|luluvdo|lulustream)\.[a-z]{2,}$/i,
     lang: 'latino',
-    priority: 60,
+    // Al fondo: lulu.st está estacionado en venta (abovedomains); probe corto 2500ms.
+    priority: 160,
     embedType: 'hls',
     needsReferer: true,
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
       const ref = defaultRefererFor(url, referer);
-      const fetched = await fetchSlowHostPage(url, ref, 12000);
-      if (!fetched.ok) {
-        if (fetched.reason === 'timeout') {
-          return { url, type: 'hls', referer: ref, ok: false, deadReason: 'timeout', latencyMs: fetched.latencyMs };
-        }
-        return null;
-      }
-      const page = fetched.page;
-      if (page.status >= 400 || DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) {
+      const page = await fetchPageForValidation(url, ref, 2500);
+      if (
+        !page ||
+        page.status >= 400 ||
+        PARKED_DOMAIN_RE.test(page.html) ||
+        DEAD_HTML_RE.test(page.html) ||
+        REAL_CAPTCHA_RE.test(page.html)
+      ) {
         return null;
       }
       const unpacked = unpackDeanEdwards(page.html) || page.html;

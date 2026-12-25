@@ -256,8 +256,27 @@ export async function resolveEpisode(
     `[AnimeOrchestrator] resolveEpisode tmdb=${tmdbId} "${title}" T${season}E${episode} (eff=${effectiveEp}, lang=${lang || 'all'}, arc="${seasonMeta?.seasonNameEn || seasonMeta?.seasonName || ''}")`
   );
 
+  const raceController = new AbortController();
+
   const dl = <T,>(p: Promise<T[]>, ms = 7000): Promise<T[]> =>
-    Promise.race<T[]>([p.catch(() => [] as T[]), new Promise<T[]>((r) => setTimeout(() => r([] as T[]), ms))]);
+    new Promise<T[]>((resolve) => {
+      if (raceController.signal.aborted) {
+        resolve([] as T[]);
+        return;
+      }
+      let settled = false;
+      const done = (val: T[]) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        raceController.signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      };
+      const onAbort = () => done([] as T[]);
+      const timer = setTimeout(() => done([] as T[]), ms);
+      raceController.signal.addEventListener('abort', onAbort, { once: true });
+      p.then((v) => done(Array.isArray(v) ? v : ([] as T[])), () => done([] as T[]));
+    });
 
   const mapEmbed69Lang = (raw: string): 'latino' | 'es' | 'sub' => {
     const l = String(raw || '').toLowerCase();
@@ -267,12 +286,15 @@ export async function resolveEpisode(
   };
 
   const getVerifiedEmbed69Servers = async (): Promise<AnimeServer[]> => {
+    if (raceController.signal.aborted) return [];
     const numTmdb = Number(tmdbId);
     if (!Number.isFinite(numTmdb) || numTmdb <= 0) return [];
     const imdbId = await resolveImdbId(numTmdb, 'tv').catch(() => null);
+    if (raceController.signal.aborted) return [];
     const epStr = String(Math.max(1, episode)).padStart(2, '0');
     const resolvedUrl = imdbId ? `https://embed69.org/f/${imdbId}-${season}x${epStr}/` : '';
     const rawList = await resolveEmbed69(numTmdb, 'tv', season, episode, imdbId || undefined).catch(() => []);
+    if (raceController.signal.aborted) return [];
     const filtered = rawList.filter((m) => {
       if (!m?.url) return false;
       const mapped = mapEmbed69Lang(m.language);
@@ -281,6 +303,7 @@ export async function resolveEpisode(
     });
     const settled = await Promise.allSettled(
       filtered.map(async (m): Promise<AnimeServer | null> => {
+        if (raceController.signal.aborted) return null;
         const ext = await extractViaRegistry(m.url, 'https://embed69.org/');
         if (!ext || !ext.stream.ok) return null;
         const mappedLang = mapEmbed69Lang(m.language);
@@ -300,6 +323,7 @@ export async function resolveEpisode(
         };
       })
     );
+    if (raceController.signal.aborted) return [];
     const verified: AnimeServer[] = [];
     for (const s of settled) {
       if (s.status === 'fulfilled' && s.value) verified.push(s.value);
@@ -315,60 +339,89 @@ export async function resolveEpisode(
     return verified;
   };
 
-  const [jkSettled, av1Settled, flvSettled, latinoSettled, latanimeSettled, tioSettled, embed69Settled] = await Promise.allSettled([
-    dl(getJKAnimeServers(title, effectiveEp, season, episode, seasonMeta)),
-    dl(getAnimeAV1Servers(title, effectiveEp, season, episode, seasonMeta)),
-    dl(getAnimeFLVServers(title, effectiveEp, season, episode, seasonMeta), 3500),
-    dl(getAnimeLatinoServers(title, effectiveEp, tmdbId, season, episode)),
-    dl(getLatanimeServers(title, effectiveEp, tmdbId, season, episode, seasonMeta), 8500),
-    dl(getTioAnimeServers(title, effectiveEp, season, episode, seasonMeta), 6000),
-    dl(getVerifiedEmbed69Servers(), 8500),
-  ]);
-
-  const rawServers: AnimeServer[] = [];
-  for (const settled of [latanimeSettled, embed69Settled, latinoSettled, av1Settled, tioSettled, jkSettled, flvSettled]) {
-    if (settled.status === 'fulfilled' && Array.isArray(settled.value)) {
-      rawServers.push(...settled.value);
-    }
-  }
+  const branches: Array<{ name: string; promise: Promise<AnimeServer[]> }> = [
+    { name: 'latanime', promise: dl(getLatanimeServers(title, effectiveEp, tmdbId, season, episode, seasonMeta), 7000) },
+    { name: 'embed69', promise: dl(getVerifiedEmbed69Servers(), 7000) },
+    { name: 'animelatinohd', promise: dl(getAnimeLatinoServers(title, effectiveEp, tmdbId, season, episode), 5000) },
+    { name: 'animeav1', promise: dl(getAnimeAV1Servers(title, effectiveEp, season, episode, seasonMeta), 5000) },
+    { name: 'tioanime', promise: dl(getTioAnimeServers(title, effectiveEp, season, episode, seasonMeta), 5000) },
+    { name: 'jkanime', promise: dl(getJKAnimeServers(title, effectiveEp, season, episode, seasonMeta), 7000) },
+    { name: 'animeflv', promise: dl(getAnimeFLVServers(title, effectiveEp, season, episode, seasonMeta), 3500) },
+  ];
 
   const now = Date.now();
-  const scoredServers: AnimeServer[] = [];
   const seenUrls = new Set<string>();
+  const rawServers: AnimeServer[] = [];
 
-  for (const srv of rawServers) {
-    if (!srv.url || seenUrls.has(srv.url) || BLOCKED_ANIME_HOST_RE.test(srv.url)) continue;
-    if (lang && lang !== 'all' && srv.language !== lang) continue;
-    seenUrls.add(srv.url);
+  const filterAndNormalize = async (list: AnimeServer[]): Promise<AnimeServer[]> => {
+    const out: AnimeServer[] = [];
+    for (const srv of list) {
+      if (!srv.url || seenUrls.has(srv.url) || BLOCKED_ANIME_HOST_RE.test(srv.url)) continue;
+      if (lang && lang !== 'all' && srv.language !== lang) continue;
+      if (srv.type === 'hls' && srv.url && !srv.url.startsWith('/api/media/hls-proxy')) {
+        const isValid = await validateStreamDuration(srv.url, expectedRuntimeMinutes);
+        if (!isValid) {
+          reportAnimeFailure(srv.provider, tmdbId, episode, srv.serverId || srv.url, srv.language, now);
+          continue;
+        }
+      }
+      seenUrls.add(srv.url);
+      const serverId = srv.serverId || getServerIdFromUrl(srv.url);
+      const priority = typeof srv.priority === 'number' ? srv.priority : getServerPriorityForUrl(srv.url);
+      const score = getQualityScore(srv.provider, tmdbId, episode, now);
+      const qRec = qualityScores.get(`${srv.provider}:${tmdbId}:${episode}`);
+      const providerInCooldown = Boolean(qRec?.cooldownUntil && qRec.cooldownUntil > now);
+      out.push({
+        ...srv,
+        id: srv.id || `${srv.provider}_${serverId}_${srv.url}`.replace(/\s+/g, '_'),
+        serverId,
+        priority,
+        inCooldown: providerInCooldown || srv.inCooldown,
+        qualityScore: score,
+      });
+    }
+    return out;
+  };
 
-    const serverId = srv.serverId || getServerIdFromUrl(srv.url);
-    const priority = typeof srv.priority === 'number' ? srv.priority : getServerPriorityForUrl(srv.url);
-    const score = getQualityScore(srv.provider, tmdbId, episode, now);
-    const qRec = qualityScores.get(`${srv.provider}:${tmdbId}:${episode}`);
-    const providerInCooldown = Boolean(qRec?.cooldownUntil && qRec.cooldownUntil > now);
-
-    scoredServers.push({
-      ...srv,
-      id: srv.id || `${srv.provider}_${serverId}_${srv.url}`.replace(/\s+/g, '_'),
-      serverId,
-      priority,
-      inCooldown: providerInCooldown || srv.inCooldown,
-      qualityScore: score,
+  let scoredServers: AnimeServer[] = [];
+  if (lang && lang !== 'all') {
+    // First-ok-wins con cancelación: en cuanto un proveedor devuelve >=1 stream verificado para el idioma pedido,
+    // abortar el resto sin esperar a que venzan los deadlines paralelos.
+    const winner = await new Promise<AnimeServer[]>((resolve) => {
+      let remaining = branches.length;
+      let resolved = false;
+      for (const b of branches) {
+        b.promise
+          .then(async (list) => {
+            if (resolved || list.length === 0) return;
+            const valid = await filterAndNormalize(list);
+            if (!resolved && valid.length > 0) {
+              resolved = true;
+              raceController.abort();
+              resolve(valid);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            remaining -= 1;
+            if (!resolved && remaining === 0) {
+              resolved = true;
+              resolve([]);
+            }
+          });
+      }
     });
-  }
-
-  // Validación de duración solo para streams HLS (descarta falsos positivos muy cortos/largos)
-  const validatedServers: AnimeServer[] = [];
-  for (const srv of scoredServers) {
-    if (srv.type === 'hls' && srv.url && !srv.url.startsWith('/api/media/hls-proxy')) {
-      const isValid = await validateStreamDuration(srv.url, expectedRuntimeMinutes);
-      if (!isValid) {
-        reportAnimeFailure(srv.provider, tmdbId, episode, srv.serverId || srv.url, srv.language, now);
-        continue;
+    scoredServers = winner;
+  } else {
+    const settled = await Promise.allSettled(branches.map((b) => b.promise));
+    for (const s of settled) {
+      if (s.status === 'fulfilled' && Array.isArray(s.value)) {
+        rawServers.push(...s.value);
       }
     }
-    validatedServers.push(srv);
+    scoredServers = await filterAndNormalize(rawServers);
   }
+  const validatedServers: AnimeServer[] = scoredServers;
 
   // Excluir MEGA solo cuando existen alternativas reales para ese idioma
   const hasNonMegaByLang = new Set<string>();

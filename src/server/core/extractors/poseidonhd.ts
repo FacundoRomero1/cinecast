@@ -18,7 +18,7 @@ export interface AltExtractedServer {
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const poseidonCache = new Map<string, { ts: number; servers: AltExtractedServer[] }>();
 
-const EXCLUDED_LOCKERS_RE = /\b(netu|waaw|hqq|1fichier|mega|uptobox|turbobit|rapidgator|nitroflare|bysejikuar|voe)\b/i;
+const EXCLUDED_LOCKERS_RE = /\b(netu|waaw|hqq|1fichier|mega|uptobox|turbobit|rapidgator|nitroflare|bysejikuar|voe|morencius|vidhigh)\b/i;
 const DEAD_EMBED_HTML_RE =
   /file was deleted|video has been deleted|file is no longer available|404 not found|video not found|this file does not exist|file not found|access blocked|cannot find the file|this video has been removed|no longer available/i;
 const ANTIBOT_GATE_HTML_RE =

@@ -544,6 +544,7 @@ export async function getServers(
       const foundSlugs = await searchLatanimeSlugs(q);
       const seasonSlugs = pickSeasonSlugs(foundSlugs, baseSlug, mappedSeason, seasonMeta).filter((s) => !triedDirect.has(`${s}::${epLocal}`));
       for (const sSlug of seasonSlugs) {
+        triedDirect.add(`${sSlug}::${epLocal}`);
         const parsed = await fetchLatanimeEpisode(sSlug, epLocal, expectedCtx);
         if (parsed.length > 0) {
           console.log(`[latanime] Match búsqueda T${mappedSeason}E${epLocal} en ${sSlug} (${parsed.length} servidores)`);
