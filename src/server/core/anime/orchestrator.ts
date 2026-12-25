@@ -6,20 +6,40 @@ import { getServers as getJKAnimeServers } from './jkanime.js';
 import { getServers as getAnimeLatinoServers } from './animelatinohd.js';
 import { getServers as getLatanimeServers } from './latanime.js';
 import { getServers as getTioAnimeServers } from './tioanime.js';
+import {
+  COOLDOWN_MS,
+  MAX_CONSECUTIVE_FAILURES,
+  getHealthStatus,
+  recordHealthFailure,
+  recordHealthSuccess,
+  recordPendingDeadEpisode,
+} from './healthIndex.js';
+import { getServerIdFromUrl, getServerPriorityForUrl } from './servers.js';
 import type { AnimeSeasonMeta, AnimeServer, QualityScoreRecord } from './types.js';
 import { validateStreamDuration } from './validator.js';
 
-const qualityScores = new Map<string, QualityScoreRecord>();
+export const MAX_SERVERS = 10;
 
+const qualityScores = new Map<string, QualityScoreRecord>();
 const SCORES_FILE = path.join(process.cwd(), 'data', 'anime-quality-scores.json');
 
-// Cargar scores persistidos al iniciar
+// Cargar scores persistidos al iniciar (con compatibilidad con registros antiguos)
 try {
   if (fs.existsSync(SCORES_FILE)) {
     const raw = fs.readFileSync(SCORES_FILE, 'utf-8');
     const parsed = JSON.parse(raw);
     for (const [k, v] of Object.entries(parsed)) {
-      qualityScores.set(k, v as QualityScoreRecord);
+      const rec = v as QualityScoreRecord;
+      qualityScores.set(k, {
+        score: typeof rec.score === 'number' ? rec.score : 1.0,
+        failures: rec.failures || 0,
+        successes: rec.successes || 0,
+        consecutiveFailures: rec.consecutiveFailures ?? rec.failures ?? 0,
+        cooldownUntil: rec.cooldownUntil || 0,
+        lastStatus: rec.lastStatus,
+        lastLatencyMs: rec.lastLatencyMs,
+        lastUpdated: rec.lastUpdated || Date.now(),
+      });
     }
   }
 } catch (_) {}
@@ -36,41 +56,103 @@ function saveScoresDebounced(): void {
   } catch (_) {}
 }
 
-export function getQualityScore(providerId: string, tmdbId: number | string, episode: number): number {
+export function getQualityScore(providerId: string, tmdbId: number | string, episode: number, now: number = Date.now()): number {
   const key = `${providerId}:${tmdbId}:${episode}`;
   const rec = qualityScores.get(key);
   if (!rec) return 1.0;
-  return rec.score;
-}
-
-export function reportAnimeFailure(providerId: string, tmdbId: number | string, episode: number): number {
-  const key = `${providerId}:${tmdbId}:${episode}`;
-  const rec = qualityScores.get(key) || { score: 1.0, failures: 0, successes: 0, lastUpdated: Date.now() };
-  rec.failures += 1;
-  // Si una fuente falla 3 veces seguidas, se corta y excluye (score = 0)
-  if (rec.failures >= 3) {
-    rec.score = 0;
-  } else {
-    // Bajar el score del proveedor para ese título/episodio (-0.2 por fallo). Si llega a 0, se excluye.
-    rec.score = Math.max(0, Math.round((rec.score - 0.2) * 100) / 100);
+  // Si el cooldown de 30 min ya expiró, resetear y volver a dejar elegible (nunca exclusión permanente)
+  if (rec.cooldownUntil && rec.cooldownUntil > 0 && now >= rec.cooldownUntil) {
+    rec.cooldownUntil = 0;
+    rec.consecutiveFailures = 0;
+    rec.score = Math.max(rec.score, 0.6);
+    saveScoresDebounced();
   }
-  rec.lastUpdated = Date.now();
-  qualityScores.set(key, rec);
-  saveScoresDebounced();
-  console.log(`[AnimeOrchestrator] Score bajó para ${key}: nuevo score = ${rec.score} (fallos: ${rec.failures})`);
   return rec.score;
 }
 
-export function reportAnimeSuccess(providerId: string, tmdbId: number | string, episode: number): number {
+export function reportAnimeFailure(
+  providerId: string,
+  tmdbId: number | string,
+  episode: number,
+  serverUrlOrId?: string,
+  lang: string = 'latino',
+  now: number = Date.now()
+): number {
   const key = `${providerId}:${tmdbId}:${episode}`;
-  const rec = qualityScores.get(key) || { score: 1.0, failures: 0, successes: 0, lastUpdated: Date.now() };
-  rec.successes += 1;
-  // Si un proveedor tiene éxito (el video se reproduce), subir el score (+0.1 hasta un máximo de 1.0).
-  rec.score = Math.min(1.0, Math.round((rec.score + 0.1) * 100) / 100);
-  rec.lastUpdated = Date.now();
+  const rec = qualityScores.get(key) || {
+    score: 1.0,
+    failures: 0,
+    successes: 0,
+    consecutiveFailures: 0,
+    cooldownUntil: 0,
+    lastUpdated: now,
+  };
+  if (rec.cooldownUntil && rec.cooldownUntil > 0 && now >= rec.cooldownUntil) {
+    rec.consecutiveFailures = 0;
+    rec.cooldownUntil = 0;
+  }
+  rec.failures += 1;
+  rec.consecutiveFailures = (rec.consecutiveFailures || 0) + 1;
+  // Circuit breaker: 3 fallos consecutivos = cooldown de 30 min y baja al fondo (NO exclusión permanente)
+  if (rec.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+    rec.cooldownUntil = now + COOLDOWN_MS;
+    rec.score = Math.max(0.1, Math.round((rec.score - 0.2) * 100) / 100);
+  } else {
+    rec.score = Math.max(0.2, Math.round((rec.score - 0.2) * 100) / 100);
+  }
+  rec.lastStatus = 'dead';
+  rec.lastUpdated = now;
   qualityScores.set(key, rec);
   saveScoresDebounced();
-  console.log(`[AnimeOrchestrator] Score subió para ${key}: nuevo score = ${rec.score} (éxitos: ${rec.successes})`);
+
+  const srvId = serverUrlOrId
+    ? (serverUrlOrId.includes('://') ? getServerIdFromUrl(serverUrlOrId) : serverUrlOrId)
+    : providerId;
+  recordHealthFailure(providerId, srvId, lang, now);
+
+  console.log(
+    `[AnimeOrchestrator] Fallo ${key} (srv=${srvId}, lang=${lang}): consec=${rec.consecutiveFailures}, cooldown=${(rec.cooldownUntil || 0) > now ? '30m' : 'no'}`
+  );
+  return rec.score;
+}
+
+export function reportAnimeSuccess(
+  providerId: string,
+  tmdbId: number | string,
+  episode: number,
+  serverUrlOrId?: string,
+  lang: string = 'latino',
+  latencyMs?: number,
+  now: number = Date.now()
+): number {
+  const key = `${providerId}:${tmdbId}:${episode}`;
+  const rec = qualityScores.get(key) || {
+    score: 1.0,
+    failures: 0,
+    successes: 0,
+    consecutiveFailures: 0,
+    cooldownUntil: 0,
+    lastUpdated: now,
+  };
+  rec.successes += 1;
+  // 1 ok resetea el contador de fallos y quita cualquier cooldown
+  rec.consecutiveFailures = 0;
+  rec.cooldownUntil = 0;
+  rec.score = 1.0;
+  rec.lastStatus = 'ok';
+  if (typeof latencyMs === 'number' && Number.isFinite(latencyMs)) {
+    rec.lastLatencyMs = Math.round(latencyMs);
+  }
+  rec.lastUpdated = now;
+  qualityScores.set(key, rec);
+  saveScoresDebounced();
+
+  const srvId = serverUrlOrId
+    ? (serverUrlOrId.includes('://') ? getServerIdFromUrl(serverUrlOrId) : serverUrlOrId)
+    : providerId;
+  recordHealthSuccess(providerId, srvId, lang, latencyMs, now);
+
+  console.log(`[AnimeOrchestrator] OK ${key} (srv=${srvId}, lang=${lang}): contador reseteado`);
   return rec.score;
 }
 
@@ -82,6 +164,197 @@ export function getAllAnimeQualityScores(): Record<string, QualityScoreRecord> {
   return obj;
 }
 
+/**
+ * Ordenamiento determinístico único basado exclusivamente en:
+ * 1) No en cooldown (30 min TTL)
+ * 2) Estado en healthIndex: ok (0) > unknown (1) > dead (2)
+ * 3) Prioridad explícita del registro servers.ts (filemoon < voe < ... < doodstream)
+ * 4) Menor latencyMs conocida
+ * 5) Desempate determinístico por URL
+ *
+ * Cero regexes de orden aquí.
+ */
+export function rankServersDeterministic(
+  servers: AnimeServer[],
+  now: number = Date.now()
+): AnimeServer[] {
+  const annotated = servers.map((srv) => {
+    const serverId = srv.serverId || getServerIdFromUrl(srv.url);
+    const priority = typeof srv.priority === 'number' ? srv.priority : getServerPriorityForUrl(srv.url);
+    const health = getHealthStatus(srv.provider, serverId, srv.language || 'sub', now);
+    const latencyMs =
+      health.status === 'ok' && health.latencyMs < 99999
+        ? health.latencyMs
+        : (typeof srv.latencyMs === 'number' && Number.isFinite(srv.latencyMs) ? srv.latencyMs : 99999);
+    return {
+      ...srv,
+      serverId,
+      priority,
+      healthStatus: health.status,
+      inCooldown: Boolean(srv.inCooldown || health.inCooldown),
+      latencyMs,
+    };
+  });
+
+  const statusRank = (s?: 'ok' | 'dead' | 'unknown'): number =>
+    s === 'ok' ? 0 : s === 'unknown' ? 1 : 2;
+
+  annotated.sort((a, b) => {
+    const cdA = a.inCooldown ? 1 : 0;
+    const cdB = b.inCooldown ? 1 : 0;
+    if (cdA !== cdB) return cdA - cdB;
+
+    const stDiff = statusRank(a.healthStatus) - statusRank(b.healthStatus);
+    if (stDiff !== 0) return stDiff;
+
+    const pDiff = (a.priority ?? 999) - (b.priority ?? 999);
+    if (pDiff !== 0) return pDiff;
+
+    const lDiff = (a.latencyMs ?? 99999) - (b.latencyMs ?? 99999);
+    if (lDiff !== 0) return lDiff;
+
+    return String(a.url || '').localeCompare(String(b.url || ''));
+  });
+
+  return annotated;
+}
+
+export interface ResolveEpisodeOptions {
+  title?: string;
+  effectiveEpisode?: number;
+  expectedRuntimeMinutes?: number;
+  seasonMeta?: AnimeSeasonMeta;
+  recordPendingIfEmpty?: boolean;
+}
+
+const BLOCKED_ANIME_HOST_RE = /animeav1\.uns\.bio|uns\.bio\/|hqq\.tv/i;
+const isMegaServer = (s: AnimeServer): boolean =>
+  /mega\.nz|mega\.co\.nz|\bmega\b/i.test(`${s.url || ''} ${s.name || ''}`);
+
+/**
+ * Resolver único y determinístico por episodio:
+ * 1. Obtiene candidatos desde todos los proveedores con verificación de título/temporada.
+ * 2. Filtra por `lang` cuando se pide explícitamente (`'latino' | 'sub'`).
+ * 3. Consulta healthIndex (TTL 24h) + circuit breaker (30 min TTL) ANTES de devolver la lista.
+ * 4. Ordena exclusivamente por: no-cooldown > status=ok > priority(servers.ts) > latencyMs > URL.
+ * 5. Devuelve hasta MAX_SERVERS = 10 resultados. Si queda vacío y se pide registro, agrega a audit/pending.json.
+ */
+export async function resolveEpisode(
+  tmdbId: number | string,
+  season: number = 1,
+  episode: number = 1,
+  lang?: 'latino' | 'sub' | 'all',
+  opts: ResolveEpisodeOptions = {}
+): Promise<AnimeServer[]> {
+  const title = (opts.title || String(tmdbId)).trim();
+  const effectiveEp = opts.effectiveEpisode && opts.effectiveEpisode > 0 ? opts.effectiveEpisode : episode;
+  const expectedRuntimeMinutes = opts.expectedRuntimeMinutes || 24;
+  const seasonMeta = opts.seasonMeta;
+
+  console.log(
+    `[AnimeOrchestrator] resolveEpisode tmdb=${tmdbId} "${title}" T${season}E${episode} (eff=${effectiveEp}, lang=${lang || 'all'}, arc="${seasonMeta?.seasonNameEn || seasonMeta?.seasonName || ''}")`
+  );
+
+  const dl = <T,>(p: Promise<T[]>, ms = 7000): Promise<T[]> =>
+    Promise.race<T[]>([p.catch(() => [] as T[]), new Promise<T[]>((r) => setTimeout(() => r([] as T[]), ms))]);
+
+  const [jkSettled, av1Settled, flvSettled, latinoSettled, latanimeSettled, tioSettled] = await Promise.allSettled([
+    dl(getJKAnimeServers(title, effectiveEp, season, episode, seasonMeta)),
+    dl(getAnimeAV1Servers(title, effectiveEp, season, episode, seasonMeta)),
+    dl(getAnimeFLVServers(title, effectiveEp, season, episode, seasonMeta), 3500),
+    dl(getAnimeLatinoServers(title, effectiveEp, tmdbId, season, episode)),
+    dl(getLatanimeServers(title, effectiveEp, tmdbId, season, episode, seasonMeta), 7500),
+    dl(getTioAnimeServers(title, effectiveEp, season, episode, seasonMeta), 6000),
+  ]);
+
+  const rawServers: AnimeServer[] = [];
+  for (const settled of [latanimeSettled, latinoSettled, av1Settled, tioSettled, jkSettled, flvSettled]) {
+    if (settled.status === 'fulfilled' && Array.isArray(settled.value)) {
+      rawServers.push(...settled.value);
+    }
+  }
+
+  const now = Date.now();
+  const scoredServers: AnimeServer[] = [];
+  const seenUrls = new Set<string>();
+
+  for (const srv of rawServers) {
+    if (!srv.url || seenUrls.has(srv.url) || BLOCKED_ANIME_HOST_RE.test(srv.url)) continue;
+    if (lang && lang !== 'all' && srv.language !== lang) continue;
+    seenUrls.add(srv.url);
+
+    const serverId = srv.serverId || getServerIdFromUrl(srv.url);
+    const priority = typeof srv.priority === 'number' ? srv.priority : getServerPriorityForUrl(srv.url);
+    const score = getQualityScore(srv.provider, tmdbId, episode, now);
+    const qRec = qualityScores.get(`${srv.provider}:${tmdbId}:${episode}`);
+    const providerInCooldown = Boolean(qRec?.cooldownUntil && qRec.cooldownUntil > now);
+
+    scoredServers.push({
+      ...srv,
+      id: srv.id || `${srv.provider}_${serverId}_${srv.url}`.replace(/\s+/g, '_'),
+      serverId,
+      priority,
+      inCooldown: providerInCooldown || srv.inCooldown,
+      qualityScore: score,
+    });
+  }
+
+  // Validación de duración solo para streams HLS (descarta falsos positivos muy cortos/largos)
+  const validatedServers: AnimeServer[] = [];
+  for (const srv of scoredServers) {
+    if (srv.type === 'hls' && srv.url && !srv.url.startsWith('/api/media/hls-proxy')) {
+      const isValid = await validateStreamDuration(srv.url, expectedRuntimeMinutes);
+      if (!isValid) {
+        reportAnimeFailure(srv.provider, tmdbId, episode, srv.serverId || srv.url, srv.language, now);
+        continue;
+      }
+    }
+    validatedServers.push(srv);
+  }
+
+  // Excluir MEGA solo cuando existen alternativas reales para ese idioma
+  const hasNonMegaByLang = new Set<string>();
+  for (const s of validatedServers) {
+    if (!isMegaServer(s)) hasNonMegaByLang.add(s.language || 'sub');
+  }
+  const filteredServers = validatedServers.filter((s) => {
+    if (!isMegaServer(s)) return true;
+    const l = s.language || 'sub';
+    return !hasNonMegaByLang.has(l) && hasNonMegaByLang.size === 0;
+  });
+
+  // Ranking único determinístico (sin regexes ni penalización a filemoon)
+  const ranked = rankServersDeterministic(filteredServers, now);
+
+  // Cuando lang='all', conservar preferencia Latino antes de Sub manteniendo el ranking determinístico dentro de cada idioma
+  const finalOrdered =
+    lang && lang !== 'all'
+      ? ranked
+      : [
+          ...ranked.filter((s) => s.language === 'latino'),
+          ...ranked.filter((s) => s.language !== 'latino'),
+        ];
+
+  const topServers = finalOrdered.slice(0, MAX_SERVERS);
+
+  if (topServers.length === 0 && opts.recordPendingIfEmpty) {
+    recordPendingDeadEpisode({
+      tmdbId,
+      title,
+      season,
+      episode,
+      lang: lang && lang !== 'all' ? lang : 'latino',
+      reason: 'no_live_mirrors',
+    });
+  }
+
+  const providersUsed = Array.from(new Set(topServers.map((s) => s.provider)));
+  console.log(
+    `[AnimeOrchestrator] Total válidos "${title}" T${season}E${episode} (lang=${lang || 'all'}): ${topServers.length}/${scoredServers.length} (extractores=[${providersUsed.join(',')}])`
+  );
+  return topServers;
+}
+
 export async function resolveAnimeServers(
   tmdbId: number | string,
   title: string,
@@ -89,171 +362,14 @@ export async function resolveAnimeServers(
   expectedRuntimeMinutes: number = 24,
   season: number = 1,
   localEpisode?: number,
-  seasonMeta?: AnimeSeasonMeta
+  seasonMeta?: AnimeSeasonMeta,
+  lang?: 'latino' | 'sub' | 'all'
 ): Promise<AnimeServer[]> {
-  console.log(`[AnimeOrchestrator] Consultando fuentes de anime para "${title}" (tmdbId=${tmdbId}, ep=${episode}, T${season}E${localEpisode ?? episode}, arc="${seasonMeta?.seasonNameEn || seasonMeta?.seasonName || ''}", runtime=${expectedRuntimeMinutes}m)...`);
-
-  // Consultar en paralelo a JKAnime, AnimeAV1, AnimeFLV (3.5s), AnimeLatinoHD, Latanime y TioAnime (6s)
-  const dl = <T,>(p: Promise<T[]>, ms = 7000): Promise<T[]> =>
-    Promise.race<T[]>([p.catch(() => [] as T[]), new Promise<T[]>((r) => setTimeout(() => r([] as T[]), ms))]);
-  const animeFlvWithDeadline = Promise.race<AnimeServer[]>([
-    getAnimeFLVServers(title, episode, season, localEpisode, seasonMeta),
-    new Promise<AnimeServer[]>((resolve) => setTimeout(() => resolve([]), 3500)),
-  ]);
-  const tioAnimeWithDeadline = Promise.race<AnimeServer[]>([
-    getTioAnimeServers(title, episode, season, localEpisode, seasonMeta),
-    new Promise<AnimeServer[]>((resolve) => setTimeout(() => resolve([]), 6000)),
-  ]);
-  const [jkSettled, av1Settled, flvSettled, latinoSettled, latanimeSettled, tioSettled] = await Promise.allSettled([
-    dl(getJKAnimeServers(title, episode, season, localEpisode, seasonMeta)),
-    dl(getAnimeAV1Servers(title, episode, season, localEpisode, seasonMeta)),
-    animeFlvWithDeadline,
-    dl(getAnimeLatinoServers(title, episode, tmdbId, season, localEpisode)),
-    dl(getLatanimeServers(title, episode, tmdbId, season, localEpisode, seasonMeta)),
-    tioAnimeWithDeadline,
-  ]);
-
-  const rawServers: AnimeServer[] = [];
-
-  if (av1Settled.status === 'fulfilled' && Array.isArray(av1Settled.value)) {
-    rawServers.push(...av1Settled.value);
-  }
-  if (tioSettled.status === 'fulfilled' && Array.isArray(tioSettled.value)) {
-    rawServers.push(...tioSettled.value);
-  }
-  if (jkSettled.status === 'fulfilled' && Array.isArray(jkSettled.value)) {
-    rawServers.push(...jkSettled.value);
-  }
-  if (flvSettled.status === 'fulfilled' && Array.isArray(flvSettled.value)) {
-    rawServers.push(...flvSettled.value);
-  }
-  if (latinoSettled.status === 'fulfilled' && Array.isArray(latinoSettled.value)) {
-    rawServers.push(...latinoSettled.value);
-  }
-  if (latanimeSettled.status === 'fulfilled' && Array.isArray(latanimeSettled.value)) {
-    rawServers.push(...latanimeSettled.value);
-  }
-
-  // Excluir espejos que siempre muestran bloqueo de dominio o captchas intrusivos (UPNShare, Netu)
-  const BLOCKED_ANIME_HOST_RE = /animeav1\.uns\.bio|uns\.bio\/|hqq\.tv/i;
-  const LOW_TRUST_IFRAME_RE = /filemoon\.|doodstream\.|dood\./i;
-
-  // Recopilar todos los servidores encontrados y aplicar QualityScore
-  const scoredServers: AnimeServer[] = [];
-  const seenUrls = new Set<string>();
-
-  for (const srv of rawServers) {
-    if (!srv.url || seenUrls.has(srv.url) || BLOCKED_ANIME_HOST_RE.test(srv.url)) continue;
-    seenUrls.add(srv.url);
-
-    const score = getQualityScore(srv.provider, tmdbId, episode);
-    const key = `${srv.provider}:${tmdbId}:${episode}`;
-    const rec = qualityScores.get(key);
-
-    // Si una fuente falla 3 veces seguidas o su score llega a 0, se excluye
-    if (score <= 0 || (rec && rec.failures >= 3)) {
-      console.log(`[AnimeOrchestrator] Servidor excluido por fallos/score: ${srv.provider} (${srv.name})`);
-      continue;
-    }
-
-    scoredServers.push({
-      ...srv,
-      id: `${srv.provider}_${srv.name}_${srv.url}`.replace(/\s+/g, '_'),
-      qualityScore: score,
-    });
-  }
-
-  // TAREA B: Filtrado de integridad de contenido en servidores HLS
-  const validatedServers: AnimeServer[] = [];
-  for (const srv of scoredServers) {
-    if (srv.type === 'hls' && srv.url) {
-      console.log(`[AnimeOrchestrator] Validando duración de stream HLS de ${srv.provider} (${srv.name})...`);
-      const isValid = await validateStreamDuration(srv.url, expectedRuntimeMinutes);
-      if (!isValid) {
-        console.warn(`[AnimeOrchestrator] Servidor ${srv.provider} (${srv.name}) descartado por duración inválida o falso positivo.`);
-        reportAnimeFailure(srv.provider, tmdbId, episode);
-        continue;
-      }
-    }
-    validatedServers.push(srv);
-  }
-
-  // Excluir servidores de MEGA (mega.nz corta la IP tras ~1-2 GB en maratones largas)
-  // siempre que existan alternativas reales para el mismo idioma.
-  const isMegaServer = (s: AnimeServer): boolean =>
-    /mega\.nz|mega\.co\.nz|\bmega\b/i.test(`${s.url || ''} ${s.name || ''}`);
-  const hasNonMegaByLang = new Set<string>();
-  for (const s of validatedServers) {
-    if (!isMegaServer(s)) {
-      hasNonMegaByLang.add(s.language || 'sub');
-    }
-  }
-  const filteredServers = validatedServers.filter((s) => {
-    if (!isMegaServer(s)) return true;
-    const lang = s.language || 'sub';
-    if (hasNonMegaByLang.has(lang) || hasNonMegaByLang.size > 0) {
-      console.log(`[AnimeOrchestrator] Excluyendo servidor con límite de cuota MEGA: ${s.name}`);
-      return false;
-    }
-    return true;
+  return resolveEpisode(tmdbId, season, localEpisode ?? episode, lang || 'all', {
+    title,
+    effectiveEpisode: episode,
+    expectedRuntimeMinutes,
+    seasonMeta,
+    recordPendingIfEmpty: Boolean(lang && lang !== 'all'),
   });
-
-  // Ordenar: 1) No-MEGA, 2) Latino antes que Sub, 3) HLS antes que iframe, 4) score de calidad
-  filteredServers.sort((a, b) => {
-    const megaA = isMegaServer(a) ? 1 : 0;
-    const megaB = isMegaServer(b) ? 1 : 0;
-    if (megaA !== megaB) return megaA - megaB;
-
-    const langA = a.language === 'latino' ? 0 : 1;
-    const langB = b.language === 'latino' ? 0 : 1;
-    if (langA !== langB) {
-      return langA - langB;
-    }
-
-    const priorityA = a.type === 'hls' ? 0 : a.type === 'mp4' ? 1 : 2;
-    const priorityB = b.type === 'hls' ? 0 : b.type === 'mp4' ? 1 : 2;
-    if (priorityA !== priorityB) {
-      return priorityA - priorityB;
-    }
-
-    const lowTrustA = LOW_TRUST_IFRAME_RE.test(`${a.name} ${a.url}`) ? 1 : 0;
-    const lowTrustB = LOW_TRUST_IFRAME_RE.test(`${b.name} ${b.url}`) ? 1 : 0;
-    if (lowTrustA !== lowTrustB) {
-      return lowTrustA - lowTrustB;
-    }
-
-    const scoreDiff = (b.qualityScore ?? 1.0) - (a.qualityScore ?? 1.0);
-    if (Math.abs(scoreDiff) > 0.001) return scoreDiff;
-    return 0;
-  });
-
-  // B11.10: Intercalar proveedores (round-robin) para garantizar redundancia multi-extractor
-  // en vez de que un solo extractor cope todos los slots antes del slice.
-  const byProvider = new Map<string, AnimeServer[]>();
-  for (const srv of filteredServers) {
-    const list = byProvider.get(srv.provider) || [];
-    list.push(srv);
-    byProvider.set(srv.provider, list);
-  }
-  const interleaved: AnimeServer[] = [];
-  const queues = Array.from(byProvider.values());
-  const MAX_SERVERS = 6;
-  let added = true;
-  while (added && interleaved.length < MAX_SERVERS) {
-    added = false;
-    for (const q of queues) {
-      const next = q.shift();
-      if (next) {
-        interleaved.push(next);
-        added = true;
-        if (interleaved.length >= MAX_SERVERS) break;
-      }
-    }
-  }
-  const topServers = interleaved;
-
-  console.log(
-    `[AnimeOrchestrator] Total servidores válidos para "${title}" (ep=${episode}): ${topServers.length} (de ${scoredServers.length} encontrados, extractores=[${Array.from(byProvider.keys()).join(',')}])`
-  );
-  return topServers;
 }

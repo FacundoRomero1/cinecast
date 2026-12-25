@@ -7,6 +7,7 @@ import {
   reportAnimeSuccess,
   resolveAnimeServers,
 } from '../anime/orchestrator.js';
+import { getDeadEpisodesForTmdb, recordPendingDeadEpisode } from '../anime/healthIndex.js';
 import { getServers as getLatanimeServers } from '../anime/latanime.js';
 import { resolveEmbed69 } from '../extractors/embed69.js';
 import { getFuegoCineMapping, resolveFuegoCine } from '../extractors/fuegocine.js';
@@ -681,6 +682,9 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
     const episode = Math.max(1, Number(req.query.episode) || 1);
     const explicitAbs = Math.floor(Number(req.query.absoluteEpisode) || 0);
     const runtime = Number(req.query.runtime) || 24;
+    const rawLang = String(req.query.lang || '').trim().toLowerCase();
+    const requestedLang: 'latino' | 'sub' | 'all' =
+      rawLang === 'latino' ? 'latino' : rawLang === 'sub' ? 'sub' : 'all';
 
     if (!rawTitle && !tmdbId) {
       res.status(400).json({ success: false, error: 'Parámetros title o tmdbId requeridos' });
@@ -713,12 +717,13 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
         runtime,
         season,
         episode,
-        seasonMeta
+        seasonMeta,
+        requestedLang
       );
       // Si el sitio separa temporadas en slugs propios (ej. "JoJo's Bizarre Adventure: Golden Wind" o "Baki 2")
       // probar con nombre de arco TMDB y/o título + número de temporada y episodio local, sin caer nunca a T1.
       const hasSub = servers.some((s) => s.language !== 'latino');
-      if (season > 1 && rawTitle && (servers.length === 0 || !hasSub)) {
+      if (season > 1 && rawTitle && (servers.length === 0 || (requestedLang === 'all' && !hasSub))) {
         const arcTitle = seasonMeta.seasonNameEn || seasonMeta.seasonName || '';
         const passTitles = Array.from(
           new Set(
@@ -737,7 +742,8 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
             runtime,
             season,
             episode,
-            seasonMeta
+            seasonMeta,
+            requestedLang
           );
           const seen = new Set(servers.map((s) => s.url));
           for (const s of extra) {
@@ -746,8 +752,18 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
               servers.push(s);
             }
           }
-          if (servers.some((s) => s.language !== 'latino')) break;
+          if (requestedLang !== 'all' ? servers.length > 0 : servers.some((s) => s.language !== 'latino')) break;
         }
+      }
+      if (servers.length === 0 && tmdbId) {
+        recordPendingDeadEpisode({
+          tmdbId,
+          title: rawTitle,
+          season,
+          episode,
+          lang: requestedLang === 'all' ? 'latino' : requestedLang,
+          reason: 'no_live_mirrors',
+        });
       }
       res.json({
         success: true,
@@ -756,6 +772,8 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
         season,
         episode,
         effectiveEpisode,
+        lang: requestedLang,
+        deadEpisode: servers.length === 0,
         servers,
       });
     } catch (err: any) {
@@ -768,18 +786,50 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
     }
   });
 
+  // GET /api/anime/dead-episodes?tmdbId=...
+  router.get('/anime/dead-episodes', (req: Request, res: Response) => {
+    const tmdbId = String(req.query.tmdbId || req.query.id || '').trim();
+    if (!tmdbId) {
+      res.json({ success: true, tmdbId: '', deadEpisodes: [] });
+      return;
+    }
+    res.json({
+      success: true,
+      tmdbId,
+      deadEpisodes: getDeadEpisodesForTmdb(tmdbId),
+    });
+  });
+
+  // POST /api/anime/pending-dead
+  router.post('/anime/pending-dead', (req: Request, res: Response) => {
+    const tmdbId = String(req.body?.tmdbId || req.query?.tmdbId || '').trim();
+    const title = String(req.body?.title || '').trim() || undefined;
+    const season = Math.max(1, Number(req.body?.season) || 1);
+    const episode = Math.max(1, Number(req.body?.episode) || 1);
+    const lang = String(req.body?.lang || 'latino').trim().toLowerCase();
+    const reason = String(req.body?.reason || 'no_live_mirrors').trim();
+    if (!tmdbId) {
+      res.status(400).json({ success: false, error: 'tmdbId requerido' });
+      return;
+    }
+    recordPendingDeadEpisode({ tmdbId, title, season, episode, lang, reason });
+    res.json({ success: true, tmdbId, season, episode, lang });
+  });
+
   // POST o GET /api/report-anime-failure
   const handleAnimeFailure = (req: Request, res: Response) => {
     const providerId = String(req.body?.providerId || req.query?.providerId || '').trim();
     const tmdbId = String(req.body?.tmdbId || req.query?.tmdbId || '').trim();
     const episode = Math.max(1, Number(req.body?.episode || req.query?.episode) || 1);
+    const serverRef = String(req.body?.serverUrl || req.body?.server || req.query?.serverUrl || req.query?.server || '').trim() || undefined;
+    const lang = String(req.body?.lang || req.query?.lang || 'latino').trim().toLowerCase();
 
     if (!providerId) {
       res.status(400).json({ success: false, error: 'providerId requerido' });
       return;
     }
 
-    const newScore = reportAnimeFailure(providerId, tmdbId || '0', episode);
+    const newScore = reportAnimeFailure(providerId, tmdbId || '0', episode, serverRef, lang);
     res.json({
       success: true,
       providerId,
@@ -799,13 +849,23 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
     const providerId = String(req.body?.providerId || req.query?.providerId || '').trim();
     const tmdbId = String(req.body?.tmdbId || req.query?.tmdbId || '').trim();
     const episode = Math.max(1, Number(req.body?.episode || req.query?.episode) || 1);
+    const serverRef = String(req.body?.serverUrl || req.body?.server || req.query?.serverUrl || req.query?.server || '').trim() || undefined;
+    const lang = String(req.body?.lang || req.query?.lang || 'latino').trim().toLowerCase();
+    const latencyMs = Number(req.body?.latencyMs ?? req.query?.latencyMs);
 
     if (!providerId) {
       res.status(400).json({ success: false, error: 'providerId requerido' });
       return;
     }
 
-    const newScore = reportAnimeSuccess(providerId, tmdbId || '0', episode);
+    const newScore = reportAnimeSuccess(
+      providerId,
+      tmdbId || '0',
+      episode,
+      serverRef,
+      lang,
+      Number.isFinite(latencyMs) && latencyMs >= 0 ? latencyMs : undefined
+    );
     res.json({
       success: true,
       providerId,

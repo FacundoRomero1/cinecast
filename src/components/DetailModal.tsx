@@ -68,6 +68,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [loadingDetails, setLoadingDetails] = useState<boolean>(true);
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
   const [seasonEpisodes, setSeasonEpisodes] = useState<Episode[]>(media.episodes || []);
+  const [deadEpKeys, setDeadEpKeys] = useState<Set<string>>(() => new Set());
   const [loadingEpisodes, setLoadingEpisodes] = useState<boolean>(false);
   const [liked, setLiked] = useState<boolean>(false);
   const [showTrailer, setShowTrailer] = useState<boolean>(false);
@@ -169,6 +170,25 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       cancelled = true;
     };
   }, [selectedSeason, media.tmdbId, media.id, isSeries, detailedData]);
+
+  // Consultar episodios reportados sin espejos vivos en audit/audit.json y audit/pending.json
+  useEffect(() => {
+    const tmdbId = media.tmdbId || (media.id?.startsWith('tmdb-') ? media.id.replace(/tmdb-(tv|movie)-/, '') : '');
+    if (!isSeries || !tmdbId) return;
+    let cancelled = false;
+    fetch(`/api/anime/dead-episodes?tmdbId=${encodeURIComponent(String(tmdbId))}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !Array.isArray(data?.deadEpisodes)) return;
+        const next = new Set<string>();
+        for (const d of data.deadEpisodes) {
+          next.add(`${Number(d.season)}:${Number(d.episode)}`);
+        }
+        setDeadEpKeys(next);
+      })
+      .catch(() => { });
+    return () => { cancelled = true; };
+  }, [isSeries, media.tmdbId, media.id]);
 
   // TAREA 5: Capítulo Random
   const handleRandomEpisode = async () => {
@@ -710,6 +730,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                                 {ep.episodeNumber ? `E${ep.episodeNumber}: ` : ''}
                                 {ep.title}
                               </h4>
+                              {ep.episodeNumber && deadEpKeys.has(`${selectedSeason}:${ep.episodeNumber}`) && (
+                                <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-bold shrink-0">
+                                  Sin espejos
+                                </span>
+                              )}
                               {ep.duration && (
                                 <span className="text-[11px] text-zinc-400 shrink-0 font-mono">
                                   {ep.duration}

@@ -812,6 +812,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [isPointerOverPanel, setIsPointerOverPanel] = useState<boolean>(false);
   const isPointerOverPanelRef = useRef<boolean>(false);
   const panelGracePendingRef = useRef<boolean>(true);
+  const [deadEpSkipCountdown, setDeadEpSkipCountdown] = useState<number | null>(null);
+  const [deadEpSkipCancelled, setDeadEpSkipCancelled] = useState<boolean>(false);
+  const [crossLangNotice, setCrossLangNotice] = useState<string | null>(null);
+  const userLockedLangRef = useRef<boolean>(false);
   const showControlsRef = useRef<boolean>(showControls);
   const isTopBarHiddenRef = useRef<boolean>(isTopBarHidden);
   const handleAdvanceEpisodeRef = useRef<(delta: number) => void>(() => { });
@@ -3151,6 +3155,38 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [noSpanishAudio, unavailableWarning, cfWarning, captchaRequired, tvSignalDown, allServersExhausted]);
 
+  useEffect(() => {
+    if (!crossLangNotice) return;
+    const t = setTimeout(() => setCrossLangNotice(null), 6000);
+    return () => clearTimeout(t);
+  }, [crossLangNotice]);
+
+  // Salto automático al siguiente episodio si el episodio actual no tiene ningún espejo vivo (nunca spinner infinito)
+  useEffect(() => {
+    if (!allServersExhausted || !isEpisodic || deadEpSkipCancelled) {
+      setDeadEpSkipCountdown(null);
+      return;
+    }
+    if (videoRef.current && videoRef.current.currentTime > 0) return;
+    setDeadEpSkipCountdown(4);
+    const iv = setInterval(() => {
+      setDeadEpSkipCountdown((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          clearInterval(iv);
+          isAdvancingEpisodeRef.current = false;
+          allServersExhaustedRef.current = false;
+          r60TriggeredRef.current = false;
+          setAllServersExhausted(false);
+          handleAdvanceEpisodeRef.current(1);
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(iv);
+  }, [allServersExhausted, isEpisodic, deadEpSkipCancelled]);
+
   // Auto-reporte: cuando sale la pantalla "ningun servidor respondio", el episodio se marca como caido
   // (panel local + panel de licencias) una sola vez por titulo/temporada/episodio.
   const autoReportedKeyRef = useRef<string>('');
@@ -3744,8 +3780,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       console.log(`[VideoPlayer] [PENALIZACIÓN] Servidor "${currentSrv?.name}" (id=${currentId}) penalizado por auto-avance: ${reason}`);
 
       const animeProv = (currentSrv as any)?.providerId;
-      if (animeProv && (animeProv === 'animeav1' || animeProv === 'jkanime' || animeProv === 'animeflv' || String((currentSrv as any)?.id || '').startsWith('anime-'))) {
+      const isAnimeProv = Boolean(
+        animeProv &&
+        ['animeav1', 'jkanime', 'animeflv', 'latanime', 'tioanime', 'animelatinohd'].includes(String(animeProv)) ||
+        String((currentSrv as any)?.id || '').startsWith('anime-')
+      );
+      if (isAnimeProv) {
         const prov = animeProv || (currentSrv as any)?.id?.split('-')?.[1] || 'anime';
+        const srvLang = isLatinoServerMatch(currentSrv) ? 'latino' : 'sub';
         fetch('/api/report-anime-failure', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -3753,13 +3795,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             providerId: prov,
             tmdbId: tmdbIdToUse,
             episode: selectedEpisode,
+            serverUrl: currentSrv?.url || '',
+            server: (currentSrv as any)?.serverId || undefined,
+            lang: srvLang,
           }),
         }).catch(() => { });
-        console.log(`[VideoPlayer] [Anime Quality] Reportado fallo para proveedor ${prov} (ep=${selectedEpisode})`);
+        console.log(`[VideoPlayer] [Anime Quality] Reportado fallo para ${prov} (ep=${selectedEpisode}, lang=${srvLang})`);
 
         animeAttemptCountRef.current += 1;
-        if (animeAttemptCountRef.current >= 3) {
-          console.warn(`[VideoPlayer] [Anime] 3 intentos de servidores de anime fallaron.`);
+        const maxAnimeAttempts = Math.max(3, Math.min(10, servers.length));
+        if (animeAttemptCountRef.current >= maxAnimeAttempts) {
+          console.warn(`[VideoPlayer] [Anime] ${animeAttemptCountRef.current} intentos de servidores de anime fallaron.`);
           triggerSignalToast('Fuentes de anime no disponibles.');
           allServersExhaustedRef.current = true;
           setAllServersExhausted(true);
@@ -3798,31 +3844,58 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return -1;
     };
 
+    // NO cruzar de idioma en silencio: buscar primero SOLO en el idioma preferido (HLS y luego iframe).
     let nextIdx = findNextCandidate(true, true);
-    let switchedLangFallback = false;
-    if (nextIdx === -1) {
-      nextIdx = findNextCandidate(false, true);
-      switchedLangFallback = nextIdx !== -1 && prefAudioLang === 'latino';
-    }
     if (nextIdx === -1) {
       nextIdx = findNextCandidate(true, false);
-      switchedLangFallback = false;
     }
-    if (nextIdx === -1) {
-      nextIdx = findNextCandidate(false, false);
-      switchedLangFallback = nextIdx !== -1 && prefAudioLang === 'latino';
+    let switchedLangFallback = false;
+    const isLangLocked = Boolean(
+      userLockedLangRef.current ||
+      audioPrefs.getForMedia(mediaKey, selectedSeasonRef.current, selectedEpisodeRef.current)?.audio === 'latino'
+    );
+    // Solo cruzar a otro idioma si el usuario NO fijó el idioma, y siempre avisando en pantalla.
+    if (nextIdx === -1 && !isLangLocked) {
+      nextIdx = findNextCandidate(false, true);
+      if (nextIdx === -1) nextIdx = findNextCandidate(false, false);
+      if (nextIdx !== -1) {
+        switchedLangFallback = true;
+        const targetIsLat = isLatinoServerMatch(servers[nextIdx]);
+        setCrossLangNotice(
+          targetIsLat
+            ? 'Sin espejos en Subtitulado · Cambiando a Latino'
+            : 'Sin espejos en Latino · Cambiando a Subtitulado'
+        );
+      }
     }
 
-    if (autoAdvanceCountRef.current >= Math.max(6, servers.length) || nextIdx === -1 || servers.length <= 1) {
+    if (autoAdvanceCountRef.current >= Math.max(10, servers.length) || nextIdx === -1 || servers.length <= 1) {
       console.warn(`[AutoAdvance] Ciclo cerrado (${autoAdvanceCountRef.current} intentos, ${servers.length} servidores). Sin servidores disponibles.`);
       allServersExhaustedRef.current = true;
+      setDeadEpSkipCancelled(false);
       setShowControls(true);
       setForceShowServerSelector(true);
       setAllServersExhausted(true);
+      if (isSeriesOrAnime && tmdbIdToUse > 0) {
+        fetch('/api/anime/pending-dead', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tmdbId: tmdbIdToUse,
+            title: mediaRef.current?.title || '',
+            season: selectedSeasonRef.current,
+            episode: selectedEpisodeRef.current,
+            lang: prefAudioLang,
+            reason: 'no_live_mirrors',
+          }),
+        }).catch(() => { });
+      }
       triggerSignalToast(
         mediaRef.current?.category === 'live_tv'
           ? 'Esta señal no está disponible en este momento'
-          : 'Sin servidores disponibles para este episodio'
+          : isLangLocked && findNextCandidate(false, false) !== -1
+            ? `Sin espejos en ${prefAudioLang === 'latino' ? 'Latino' : 'Subtitulado'} para este episodio`
+            : 'Sin servidores disponibles para este episodio'
       );
       return;
     }
@@ -4123,8 +4196,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             recordFirstFrame(`hls-${source}`);
 
             const srvProv = (srv as any)?.providerId;
-            if (srvProv && (srvProv === 'animeav1' || srvProv === 'jkanime' || srvProv === 'animeflv' || String((srv as any)?.id || '').startsWith('anime-'))) {
+            const isAnimeSrv = Boolean(
+              srvProv &&
+              ['animeav1', 'jkanime', 'animeflv', 'latanime', 'tioanime', 'animelatinohd'].includes(String(srvProv)) ||
+              String((srv as any)?.id || '').startsWith('anime-')
+            );
+            if (isAnimeSrv) {
               const prov = srvProv || (srv as any)?.id?.split('-')?.[1] || 'anime';
+              const srvLang = isLatinoServerMatch(srv) ? 'latino' : 'sub';
               fetch('/api/report-anime-success', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -4132,6 +4211,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   providerId: prov,
                   tmdbId: tmdbIdToUse,
                   episode: selectedEpisode,
+                  serverUrl: srv?.url || '',
+                  server: (srv as any)?.serverId || undefined,
+                  lang: srvLang,
                 }),
               }).catch(() => { });
             }
@@ -6689,6 +6771,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
+      {crossLangNotice && (
+        <div className="absolute top-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-zinc-950/95 border border-sky-500/70 text-sky-200 text-xs sm:text-sm font-bold shadow-2xl backdrop-blur-md">
+          {crossLangNotice}
+        </div>
+      )}
+
       {!isIframeMode && media?.category !== 'live_tv' && (unavailableWarning || cfWarning) && (
         <div className="absolute top-20 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-5 py-2.5 rounded-2xl bg-zinc-950/95 border border-amber-500/80 shadow-2xl backdrop-blur-md animate-fadeIn text-xs sm:text-sm font-bold">
           <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping shrink-0" />
@@ -6779,9 +6867,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             ⚠️
           </div>
           <h3 className="text-xl font-bold text-white mb-2">Ningún servidor respondió</h3>
-          <p className="text-sm text-zinc-400 max-w-md mb-6">
+          <p className="text-sm text-zinc-400 max-w-md mb-4">
             Se probaron servidores de streaming pero ninguno entregó una señal activa en este momento.
           </p>
+          {isEpisodic && deadEpSkipCountdown !== null && !deadEpSkipCancelled && (
+            <div className="mb-5 flex items-center gap-3 px-4 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-bold">
+              <span>Episodio sin espejos · Saltando al siguiente en {deadEpSkipCountdown}s</span>
+              <button
+                type="button"
+                onClick={() => { setDeadEpSkipCancelled(true); setDeadEpSkipCountdown(null); }}
+                className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100"
+              >
+                Cancelar
+              </button>
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-center gap-3">
             <button
               onClick={onClose}
@@ -7307,6 +7407,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      userLockedLangRef.current = true;
                       audioPrefs.setPreferredLanguage('latino');
                       const latIdx = availableServers.findIndex((s) => isLatinoServerMatch(s));
                       if (latIdx !== -1) {
@@ -7327,6 +7428,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      userLockedLangRef.current = true;
                       audioPrefs.setPreferredLanguage('sub');
                       const strictSubIdx = availableServers.findIndex((s) => isSubServerMatch(s) && !isLatinoServerMatch(s));
                       const subIdx = strictSubIdx !== -1 ? strictSubIdx : availableServers.findIndex((s) => isSubServerMatch(s));

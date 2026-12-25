@@ -130,7 +130,7 @@ public class MainActivity extends BridgeActivity {
             +
             "if(btn){window.__cineMmClicked=true;try{btn.click();}catch(_){}}" +
             "}" +
-            "var DEAD_RE=/unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted|contenido no disponible|no est[a\\u00e1] disponible|a[u\\u00fa]n no est[a\\u00e1] disponible|ninguna opci[o\\u00f3]n responde|a[u\\u00fa]n no hay opciones|video no encontrado|archivo eliminado|archivo no encontrado|404 not found|file not found|media could not be loaded|error loading media|cannot load m3u8|source not found|this file does not exist|temporarily unavailable|video unavailable|el video ha sido eliminado|no se pudo reproducir/i;"
+            "var DEAD_RE=/content restricted|dmca|file (?:was )?(?:not found|removed|deleted)|no longer available|unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted|contenido no disponible|no est[a\\u00e1] disponible|a[u\\u00fa]n no est[a\\u00e1] disponible|ninguna opci[o\\u00f3]n responde|a[u\\u00fa]n no hay opciones|video no encontrado|archivo eliminado|archivo no encontrado|404 not found|file not found|media could not be loaded|error loading media|cannot load m3u8|source not found|this file does not exist|temporarily unavailable|video unavailable|el video ha sido eliminado|no se pudo reproducir/i;"
             +
             "function bindEndMonitor(v){" +
             "try{if(!v||v.__cineEndHook)return;v.__cineEndHook=true;" +
@@ -207,13 +207,13 @@ public class MainActivity extends BridgeActivity {
             "['click','pointerdown','mousedown','touchstart'].forEach(function(en){document.addEventListener(en,_blockExtLink,true);});" +
             "try{if(!IS_REAL_CAPTCHA_HOST&&typeof HTMLFormElement!=='undefined'){var _osub=HTMLFormElement.prototype.submit;HTMLFormElement.prototype.submit=function(){if(String(this.getAttribute('target')||'').toLowerCase()==='_blank')return;return _osub.apply(this,arguments);};}}catch(_){}" +
             "try{if(!document.getElementById('cine-ad-css-android')){var _st=document.createElement('style');_st.id='cine-ad-css-android';_st.textContent='div[style*=\"z-index: 2147483647\"]:not(:has(video,iframe)),div[style*=\"z-index:2147483647\"]:not(:has(video,iframe)){display:none!important;pointer-events:none!important;opacity:0!important;}';(document.head||document.documentElement).appendChild(_st);}}catch(_){}" +
-            "var t=null;function sched(){if(t)return;t=setTimeout(function(){t=null;sweep();},220);}" +
+            "var t=null;function sched(){if(t)return;t=setTimeout(function(){t=null;sweep();},120);}" +
             "document.addEventListener('DOMContentLoaded',function(){" +
             "try{new MutationObserver(sched).observe(document.documentElement,{childList:true,subtree:true});}catch(_){}"
             +
             "sweep();" +
             "});" +
-            "setInterval(sweep,1200);" +
+            "setInterval(sweep,400);" +
             "}catch(_){}" +
             "})();";
 

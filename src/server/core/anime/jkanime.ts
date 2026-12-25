@@ -4,6 +4,10 @@ import type { AnimeSeasonMeta, AnimeServer } from './types.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
+export function resolveJkAnimeLanguage(rawLang?: unknown): 'latino' | 'sub' {
+  return Number(rawLang) === 2 ? 'latino' : 'sub';
+}
+
 export async function getServers(
   title: string,
   episode: number,
@@ -104,7 +108,7 @@ export async function getServers(
               name: `JKAnime (Player ${jkIdx})`,
               url: vUrl,
               type: vUrl.includes('.m3u8') ? 'hls' : 'iframe',
-              language: 'sub',
+              language: resolveJkAnimeLanguage(undefined),
             });
           }
         }
@@ -134,7 +138,7 @@ export async function getServers(
                     name: `JKAnime (${sName})`,
                     url: decUrl,
                     type: decUrl.includes('.m3u8') ? 'hls' : 'iframe',
-                    language: s.lang === 2 ? 'latino' : 'sub',
+                    language: resolveJkAnimeLanguage(s.lang),
                   };
                   if (PREFERRED_HOST_RE.test(`${sName} ${decUrl}`)) {
                     preferred.push(entry);

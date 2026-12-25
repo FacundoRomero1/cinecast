@@ -1,5 +1,6 @@
 export interface AnimeServer {
   id?: string;
+  serverId?: string;
   provider: string;
   name: string;
   url: string;
@@ -8,6 +9,10 @@ export interface AnimeServer {
   referrer?: string;
   audioLangs?: string[];
   qualityScore?: number;
+  priority?: number;
+  latencyMs?: number;
+  healthStatus?: 'ok' | 'dead' | 'unknown';
+  inCooldown?: boolean;
 }
 
 export interface AnimeSeasonMeta {
@@ -20,5 +25,9 @@ export interface QualityScoreRecord {
   score: number;
   failures: number;
   successes: number;
+  consecutiveFailures?: number;
+  cooldownUntil?: number;
+  lastStatus?: 'ok' | 'dead';
+  lastLatencyMs?: number;
   lastUpdated: number;
 }
