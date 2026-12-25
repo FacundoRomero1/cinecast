@@ -13,12 +13,16 @@ export interface AnimeServer {
   latencyMs?: number;
   healthStatus?: 'ok' | 'dead' | 'unknown';
   inCooldown?: boolean;
+  resolvedTitle?: string;
+  resolvedUrl?: string;
 }
 
 export interface AnimeSeasonMeta {
   seasonName?: string;
   seasonNameEn?: string;
   originalTitle?: string;
+  seasonYear?: number;
+  episodeCount?: number;
 }
 
 export interface QualityScoreRecord {

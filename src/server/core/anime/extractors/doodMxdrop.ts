@@ -5,7 +5,7 @@ const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 
 const DEAD_RE =
-  /content restricted|dmca|file\s+(?:was\s+)?(?:not\s+found|removed|deleted)|no\s+longer\s+available|video\s+not\s+found|video\s+removed|this\s+video\s+has\s+been\s+deleted|this\s+file\s+does\s+not\s+exist|temporarily\s+unavailable|video\s+unavailable|404\s+not\s+found/i;
+  /content restricted|dmca|file\s+(?:was\s+)?(?:not\s+found|removed|deleted)|no\s+longer\s+available|video\s+not\s+found|video\s+removed|this\s+video\s+has\s+been\s+deleted|this\s+file\s+does\s+not\s+exist|temporarily\s+unavailable|video\s+unavailable|404\s+not\s+found|we\s+are\s+sorry/i;
 
 const CAPTCHA_RE =
   /challenges\.cloudflare\.com\/turnstile|cf-turnstile|g-recaptcha|h-captcha|altcha-widget/i;

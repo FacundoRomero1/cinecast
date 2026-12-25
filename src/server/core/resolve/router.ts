@@ -612,10 +612,16 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
     });
   });
 
-  // Caché de temporadas TMDB (conteo + nombres ES/EN + título original) para mapear T>1 y arcos en anime
+  // Caché de temporadas TMDB (conteo + nombres ES/EN + año + título original) para mapear T>1 y arcos en anime
   interface TmdbAnimeInfoCache {
     originalName: string;
-    seasons: Array<{ season_number: number; episode_count: number; name: string; nameEn: string }>;
+    seasons: Array<{
+      season_number: number;
+      episode_count: number;
+      name: string;
+      nameEn: string;
+      airYear?: number;
+    }>;
   }
   const animeSeasonCountsCache = new Map<string, TmdbAnimeInfoCache>();
   async function fetchTmdbAnimeInfo(tmdbId: string): Promise<TmdbAnimeInfoCache | null> {
@@ -633,23 +639,30 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
           signal: AbortSignal.timeout(4000),
         }).catch(() => null),
       ]);
-      const jEs = rEs && rEs.ok ? ((await rEs.json()) as { original_name?: string; seasons?: Array<{ season_number?: number; episode_count?: number; name?: string }> }) : null;
-      const jEn = rEn && rEn.ok ? ((await rEn.json()) as { original_name?: string; seasons?: Array<{ season_number?: number; episode_count?: number; name?: string }> }) : null;
+      const jEs = rEs && rEs.ok ? ((await rEs.json()) as { original_name?: string; seasons?: Array<{ season_number?: number; episode_count?: number; name?: string; air_date?: string }> }) : null;
+      const jEn = rEn && rEn.ok ? ((await rEn.json()) as { original_name?: string; seasons?: Array<{ season_number?: number; episode_count?: number; name?: string; air_date?: string }> }) : null;
       const baseSeasons = Array.isArray(jEs?.seasons) ? jEs!.seasons : Array.isArray(jEn?.seasons) ? jEn!.seasons : [];
       if (baseSeasons.length > 0) {
-        const enMap = new Map<number, string>();
+        const enMap = new Map<number, { name: string; airDate: string }>();
         for (const s of jEn?.seasons || []) {
-          enMap.set(Number(s.season_number || 0), String(s.name || '').trim());
+          enMap.set(Number(s.season_number || 0), {
+            name: String(s.name || '').trim(),
+            airDate: String(s.air_date || '').trim(),
+          });
         }
         const info: TmdbAnimeInfoCache = {
           originalName: String(jEn?.original_name || jEs?.original_name || '').trim(),
           seasons: baseSeasons.map((s) => {
             const sn = Number(s.season_number || 0);
+            const enInfo = enMap.get(sn);
+            const rawDate = String(s.air_date || enInfo?.airDate || '').trim();
+            const ym = rawDate.match(/^(\d{4})/);
             return {
               season_number: sn,
               episode_count: Number(s.episode_count || 0),
               name: String(s.name || '').trim(),
-              nameEn: enMap.get(sn) || '',
+              nameEn: enInfo?.name || '',
+              airYear: ym ? Number(ym[1]) : undefined,
             };
           }),
         };
@@ -699,6 +712,8 @@ export function createResolveRouter(options: ResolveRouterOptions = {}): Router 
         seasonName: seasonEntry?.name && !isGeneric(seasonEntry.name) ? seasonEntry.name : undefined,
         seasonNameEn: seasonEntry?.nameEn && !isGeneric(seasonEntry.nameEn) ? seasonEntry.nameEn : undefined,
         originalTitle: reqOriginalTitle || tmdbInfo?.originalName || undefined,
+        seasonYear: seasonEntry?.airYear,
+        episodeCount: seasonEntry?.episode_count && seasonEntry.episode_count > 0 ? seasonEntry.episode_count : undefined,
       };
 
       const effectiveEpisode =

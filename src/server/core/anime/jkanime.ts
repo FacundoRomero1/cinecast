@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio';
 import { buildSeasonQueries, scoreAnimeCandidate } from './matchHelper.js';
+import { extractViaRegistry, matchServerEntry } from './servers.js';
 import type { AnimeSeasonMeta, AnimeServer } from './types.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
@@ -96,6 +97,10 @@ export async function getServers(
 
         if (!epRes.ok) continue;
         const epHtml = await epRes.text();
+        const $ep = cheerio.load(epHtml);
+        const resolvedTitle = ($ep('h1').first().text() || $ep('title').first().text() || slug)
+          .replace(/\s+/g, ' ')
+          .trim();
 
         // Extraer video[n] = '<iframe src="..."' (jkplayer nativo: alta confiabilidad, prioridad primero)
         const videoMatches = [...epHtml.matchAll(/video\[\d+\]\s*=\s*'<iframe[^>]+src="([^"]+)"/g)].map((m) => m[1]);
@@ -109,6 +114,8 @@ export async function getServers(
               url: vUrl,
               type: vUrl.includes('.m3u8') ? 'hls' : 'iframe',
               language: resolveJkAnimeLanguage(undefined),
+              resolvedTitle,
+              resolvedUrl: epUrl,
             });
           }
         }
@@ -139,6 +146,8 @@ export async function getServers(
                     url: decUrl,
                     type: decUrl.includes('.m3u8') ? 'hls' : 'iframe',
                     language: resolveJkAnimeLanguage(s.lang),
+                    resolvedTitle,
+                    resolvedUrl: epUrl,
                   };
                   if (PREFERRED_HOST_RE.test(`${sName} ${decUrl}`)) {
                     preferred.push(entry);
@@ -156,7 +165,51 @@ export async function getServers(
           } catch (_) {}
         }
 
-        if (results.length > 0) break;
+        if (results.length > 0) {
+          // Enriquecer mirrors registrados (ej. voe.sx) en paralelo a streams HLS/MP4 verificados,
+          // manteniendo siempre su idioma explícito (ej. 'sub') y dejando intactos los iframes nativos jkplayer.
+          const enriched = await Promise.all(
+            results.map(async (entry): Promise<AnimeServer> => {
+              if (entry.url.includes('jkanime.net/jkplayer/')) return entry;
+              const matched = matchServerEntry(entry.url);
+              if (!matched) return entry;
+              try {
+                const ext = await extractViaRegistry(entry.url, 'https://jkanime.net/');
+                if (ext && ext.stream.ok) {
+                  return {
+                    ...entry,
+                    serverId: ext.entry.id,
+                    priority: ext.entry.priority,
+                    latencyMs: ext.stream.latencyMs,
+                    name:
+                      ext.stream.type === 'hls'
+                        ? `JKAnime (${ext.entry.id} HD)`
+                        : ext.stream.type === 'mp4'
+                          ? `JKAnime (${ext.entry.id} MP4)`
+                          : entry.name,
+                    url: ext.stream.url,
+                    type: ext.stream.type,
+                    referrer: ext.stream.referer || 'https://jkanime.net/',
+                    language: entry.language,
+                  };
+                }
+              } catch {
+                // Mantener fallback original si el extractor falla
+              }
+              return entry;
+            })
+          );
+          console.log('[jkanime] resolved', JSON.stringify({
+            expectedTitle: cleanTitle,
+            season,
+            episode,
+            resolvedTitle,
+            resolvedUrl: epUrl,
+            count: enriched.length,
+            verifiedDirect: enriched.filter((e) => e.type === 'hls' || e.type === 'mp4').length,
+          }));
+          return enriched;
+        }
       } catch (err: any) {
         console.warn(`[jkanime] Error en episodio para slug ${slug}:`, err?.message);
       }

@@ -1,7 +1,14 @@
 import * as cheerio from 'cheerio';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getSeasonArcKeywords, buildSeasonQueries } from './matchHelper.js';
+import {
+  buildSeasonQueries,
+  getExplicitSeasonNumber,
+  getMappedLatanimeSeason,
+  getSeasonArcKeywords,
+  normalizeAnimeText,
+  tokenizeAnimeText,
+} from './matchHelper.js';
 import {
   extractMp4UploadDirect,
   extractViaRegistry,
@@ -196,6 +203,15 @@ function pickSeasonSlugs(allSlugs: string[], baseSlug: string, season: number, s
       // Penalizar slugs mucho más largos (spin-offs como baki-hanma-vs-kengan-ashura)
       const extraLen = Math.max(0, slug.length - (baseSlug.length + 18));
       score -= Math.min(40, Math.floor(extraLen / 2));
+      // Desempate por año de estreno TMDB si el slug contiene un año de 4 dígitos
+      if (seasonMeta?.seasonYear && seasonMeta.seasonYear >= 1960) {
+        const ym = slug.match(/(?:^|-)((?:19|20)\d{2})(?:-|$)/);
+        if (ym) {
+          const diff = Math.abs(Number(ym[1]) - seasonMeta.seasonYear);
+          if (diff <= 1) score += 120;
+          else score -= 200;
+        }
+      }
       return { slug, score };
     })
     .filter((x) => x.score > 0)
@@ -287,10 +303,105 @@ export function parseLatanimeEpisodeHtml(html: string, slug?: string): AnimeServ
   }));
 }
 
-async function fetchLatanimeEpisode(slug: string, episodeNum: number): Promise<AnimeServer[]> {
+export function extractLatanimeResolvedTitle(html: string): string {
+  const $ = cheerio.load(html || '');
+  const h1 = $('h1').first().text().replace(/\s+/g, ' ').trim();
+  const titleTag = $('title').first().text().replace(/\s+/g, ' ').trim();
+  const raw = h1 || titleTag;
+  return raw
+    .replace(/\s*[-|–]\s*Ver\s+.*$/i, '')
+    .replace(/\s*[-|–]\s*Latanime.*$/i, '')
+    .replace(/\s+Episodio\s+\d+.*$/i, '')
+    .replace(/\s+Capitulo\s+\d+.*$/i, '')
+    .trim();
+}
+
+export function verifyResolvedTitleMatch(
+  resolvedTitle: string,
+  slug: string,
+  expectedTitle: string,
+  season: number,
+  seasonMeta?: AnimeSeasonMeta
+): { ok: boolean; reason?: string } {
+  const normResolved = normalizeAnimeText(`${resolvedTitle} ${slug.replace(/-/g, ' ')}`);
+  if (!normResolved) return { ok: false, reason: 'empty_resolved_title' };
+
+  const baseClean = (expectedTitle || '').split(':')[0]?.trim() || expectedTitle;
+  const baseTokens = tokenizeAnimeText(baseClean, false);
+  const origTokens = seasonMeta?.originalTitle ? tokenizeAnimeText(seasonMeta.originalTitle, false) : [];
+  const arcPhrases = getSeasonArcKeywords(seasonMeta);
+  const arcTokens = Array.from(
+    new Set(arcPhrases.flatMap((p) => tokenizeAnimeText(p.replace(/-/g, ' '), false)))
+  );
+
+  const cov = (tokens: string[]) =>
+    tokens.length > 0 ? tokens.filter((t) => normResolved.includes(t)).length / tokens.length : 0;
+  const titleCov = Math.max(cov(baseTokens), cov(origTokens));
+  const arcCov = cov(arcTokens);
+  const hasArc = arcPhrases.some((p) => normResolved.includes(p.replace(/-/g, ' '))) || (arcTokens.length >= 2 && arcCov >= 0.75);
+
+  if (titleCov < 0.5 && !(season > 1 && hasArc)) {
+    return { ok: false, reason: `title_mismatch (cov=${titleCov.toFixed(2)})` };
+  }
+
+  const explicitSeason =
+    getExplicitSeasonNumber(slug) ??
+    (() => {
+      const m = resolvedTitle.match(/\b(?:temporada|season|s)\s*(\d+)\b/i) ||
+        resolvedTitle.match(/\b(\d+)(?:nd|rd|th)\s+season\b/i);
+      return m ? Number(m[1]) : null;
+    })();
+  if (explicitSeason !== null && explicitSeason !== season) {
+    return { ok: false, reason: `season_mismatch (got=${explicitSeason}, expected=${season})` };
+  }
+
+  if (seasonMeta?.seasonYear && seasonMeta.seasonYear >= 1960) {
+    const ym =
+      resolvedTitle.match(/\b((?:19|20)\d{2})\b/) ||
+      slug.match(/(?:^|-)((?:19|20)\d{2})(?:-|$)/);
+    if (ym) {
+      const gotYear = Number(ym[1]);
+      if (Math.abs(gotYear - seasonMeta.seasonYear) >= 2) {
+        return { ok: false, reason: `year_mismatch (got=${gotYear}, expected=${seasonMeta.seasonYear})` };
+      }
+    }
+  }
+
+  return { ok: true };
+}
+
+async function fetchLatanimeEpisode(
+  slug: string,
+  episodeNum: number,
+  expectedCtx?: { tmdbId?: number | string; expectedTitle: string; season: number; seasonMeta?: AnimeSeasonMeta }
+): Promise<AnimeServer[]> {
   const cacheKey = `${slug}::${episodeNum}`;
   const cached = episodeServerCache.get(cacheKey);
   if (cached && Date.now() - cached.at < EPISODE_CACHE_TTL_MS) {
+    const firstCached = cached.servers[0];
+    if (expectedCtx && firstCached?.resolvedTitle) {
+      const check = verifyResolvedTitleMatch(
+        firstCached.resolvedTitle,
+        slug,
+        expectedCtx.expectedTitle,
+        expectedCtx.season,
+        expectedCtx.seasonMeta
+      );
+      if (!check.ok) {
+        console.log('[latanime] resolved', JSON.stringify({
+          tmdbId: expectedCtx.tmdbId,
+          expectedTitle: expectedCtx.expectedTitle,
+          season: expectedCtx.season,
+          episode: episodeNum,
+          resolvedTitle: firstCached.resolvedTitle,
+          resolvedUrl: firstCached.resolvedUrl || `https://latanime.org/ver/${slug}-episodio-${episodeNum}`,
+          matchOk: false,
+          mismatchReason: check.reason,
+          cached: true,
+        }));
+        return [];
+      }
+    }
     return cached.servers;
   }
 
@@ -306,6 +417,30 @@ async function fetchLatanimeEpisode(slug: string, episodeNum: number): Promise<A
     });
     if (!res.ok) return [];
     const html = await res.text();
+    const resolvedTitle = extractLatanimeResolvedTitle(html);
+    if (expectedCtx) {
+      const check = verifyResolvedTitleMatch(
+        resolvedTitle,
+        slug,
+        expectedCtx.expectedTitle,
+        expectedCtx.season,
+        expectedCtx.seasonMeta
+      );
+      console.log('[latanime] resolved', JSON.stringify({
+        tmdbId: expectedCtx.tmdbId,
+        expectedTitle: expectedCtx.expectedTitle,
+        season: expectedCtx.season,
+        episode: episodeNum,
+        resolvedTitle,
+        resolvedUrl: epUrl,
+        matchOk: check.ok,
+        mismatchReason: check.reason || null,
+      }));
+      if (!check.ok) {
+        return [];
+      }
+    }
+
     const parsed = parseLatanimeEpisodeHtml(html, slug);
     if (parsed.length === 0) return [];
 
@@ -315,7 +450,14 @@ async function fetchLatanimeEpisode(slug: string, episodeNum: number): Promise<A
     const enriched: Array<{ server: AnimeServer; priority: number }> = [];
     for (const item of settled) {
       if (item.status === 'fulfilled' && item.value) {
-        enriched.push(item.value);
+        enriched.push({
+          ...item.value,
+          server: {
+            ...item.value.server,
+            resolvedTitle: resolvedTitle || undefined,
+            resolvedUrl: epUrl,
+          },
+        });
       }
     }
     enriched.sort((a, b) => a.priority - b.priority || a.server.url.localeCompare(b.server.url));
@@ -344,14 +486,16 @@ export async function getServers(
   const cleanTitle = (title || '').trim();
   if (!cleanTitle) return [];
 
+  const mappedSeason = getMappedLatanimeSeason(tmdbId, season);
   const baseSlug = slugifyTitle(cleanTitle);
   const epLocal = localEpisode && localEpisode > 0 ? localEpisode : episode;
+  const expectedCtx = { tmdbId, expectedTitle: cleanTitle, season: mappedSeason, seasonMeta };
 
   // 1. Si es Temporada 2+, probar primero slugs deterministas de temporada/arco Y luego slug continuo
   //    (ej. black-clover-latino con episodio absoluto 65) ANTES de depender de /buscar (que hace timeout en datacenter).
-  if (season > 1) {
+  if (mappedSeason > 1) {
     const ordinals: Record<number, string> = { 2: '2nd', 3: '3rd', 4: '4th', 5: '5th' };
-    const ord = ordinals[season] || `${season}th`;
+    const ord = ordinals[mappedSeason] || `${mappedSeason}th`;
     const mappedBase = getSlugForAnime(cleanTitle, tmdbId).replace(/-latino$/i, '');
     const roots = Array.from(new Set([baseSlug, mappedBase].filter(Boolean)));
     const arcKeywords = getSeasonArcKeywords(seasonMeta);
@@ -365,10 +509,10 @@ export async function getServers(
         );
       }
       directCandidates.push(
-        { slug: `${r}-s${season}-latino`, ep: epLocal },
+        { slug: `${r}-s${mappedSeason}-latino`, ep: epLocal },
         { slug: `${r}-${ord}-season-latino`, ep: epLocal },
-        { slug: `${r}-season-${season}-latino`, ep: epLocal },
-        { slug: `${r}-${season}-latino`, ep: epLocal },
+        { slug: `${r}-season-${mappedSeason}-latino`, ep: epLocal },
+        { slug: `${r}-${mappedSeason}-latino`, ep: epLocal },
       );
       if (episode > epLocal) {
         directCandidates.push({ slug: `${r}-latino`, ep: episode });
@@ -386,23 +530,23 @@ export async function getServers(
     for (let i = 0; i < dedupedDirect.length; i += 4) {
       const batch = dedupedDirect.slice(i, i + 4);
       const batchRes = await Promise.all(
-        batch.map(async (cand) => ({ cand, parsed: await fetchLatanimeEpisode(cand.slug, cand.ep) }))
+        batch.map(async (cand) => ({ cand, parsed: await fetchLatanimeEpisode(cand.slug, cand.ep, expectedCtx) }))
       );
       const hit = batchRes.find((x) => x.parsed.length > 0);
       if (hit) {
-        console.log(`[latanime] Match directo T${season}E${epLocal} (ep=${hit.cand.ep}) en ${hit.cand.slug} (${hit.parsed.length} servidores)`);
+        console.log(`[latanime] Match directo T${mappedSeason}E${epLocal} (ep=${hit.cand.ep}) en ${hit.cand.slug} (${hit.parsed.length} servidores)`);
         return hit.parsed;
       }
     }
 
-    const searchTerms = Array.from(new Set([cleanTitle, ...buildSeasonQueries(cleanTitle, season, seasonMeta)])).slice(0, 3);
+    const searchTerms = Array.from(new Set([cleanTitle, ...buildSeasonQueries(cleanTitle, mappedSeason, seasonMeta)])).slice(0, 3);
     for (const q of searchTerms) {
       const foundSlugs = await searchLatanimeSlugs(q);
-      const seasonSlugs = pickSeasonSlugs(foundSlugs, baseSlug, season, seasonMeta).filter((s) => !triedDirect.has(`${s}::${epLocal}`));
+      const seasonSlugs = pickSeasonSlugs(foundSlugs, baseSlug, mappedSeason, seasonMeta).filter((s) => !triedDirect.has(`${s}::${epLocal}`));
       for (const sSlug of seasonSlugs) {
-        const parsed = await fetchLatanimeEpisode(sSlug, epLocal);
+        const parsed = await fetchLatanimeEpisode(sSlug, epLocal, expectedCtx);
         if (parsed.length > 0) {
-          console.log(`[latanime] Match búsqueda T${season}E${epLocal} en ${sSlug} (${parsed.length} servidores)`);
+          console.log(`[latanime] Match búsqueda T${mappedSeason}E${epLocal} en ${sSlug} (${parsed.length} servidores)`);
           return parsed;
         }
       }
@@ -420,16 +564,16 @@ export async function getServers(
   const candidateSlugs = plainSlug && plainSlug !== primarySlug ? [primarySlug, plainSlug] : [primarySlug];
 
   for (const slug of candidateSlugs) {
-    const parsed = await fetchLatanimeEpisode(slug, episode);
+    const parsed = await fetchLatanimeEpisode(slug, episode, expectedCtx);
     if (parsed.length > 0) return parsed;
   }
 
   // 3. Si T1 falló con slug adivinado, buscar el slug real en latanime.org/buscar
-  if (season <= 1) {
+  if (mappedSeason <= 1) {
     const foundSlugs = await searchLatanimeSlugs(cleanTitle);
-    const bestSlugs = pickSeasonSlugs(foundSlugs, baseSlug, 1).filter((s) => !candidateSlugs.includes(s));
+    const bestSlugs = pickSeasonSlugs(foundSlugs, baseSlug, 1, seasonMeta).filter((s) => !candidateSlugs.includes(s));
     for (const sSlug of bestSlugs) {
-      const parsed = await fetchLatanimeEpisode(sSlug, episode);
+      const parsed = await fetchLatanimeEpisode(sSlug, episode, expectedCtx);
       if (parsed.length > 0) {
         console.log(`[latanime] Match búsqueda T1E${episode} en ${sSlug} (${parsed.length} servidores)`);
         return parsed;

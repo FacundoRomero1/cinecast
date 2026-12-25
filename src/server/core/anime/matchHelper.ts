@@ -26,6 +26,33 @@ const KNOWN_ARC_ALIASES: Record<string, string[]> = {
   'battle-tendency': ['battle-tendency'],
 };
 
+/**
+ * Mapa documentado de overrides explícitos de numeración TMDB -> Latanime.
+ *
+ * IMPORTANTE: JoJo's Bizarre Adventure (tmdb=45790) NO tiene override (el mapeo es 1:1):
+ * TMDB agrupa Parte 1 + Parte 2 en S1 (2012, 26 eps), por lo que:
+ * - TMDB S1 (2012, 26 eps) <-> jojos-bizarre-adventure-2012-s1-latino
+ * - TMDB S2 (2014, 48 eps) <-> jojos-bizarre-adventure-s2-latino
+ * - TMDB S3 (2016, 39 eps, Diamond Is Unbreakable) <-> jojos-bizarre-adventure-s3-latino
+ * - TMDB S4 (2018, 39 eps, Golden Wind / Viento Áureo) <-> jojos-bizarre-adventure-s4-latino
+ * - TMDB S5 (2022, 38 eps, Stone Ocean) <-> jojos-bizarre-adventure-s5-latino
+ */
+export const SEASON_OVERRIDES: Record<
+  number,
+  { mapSeason: (tmdbSeason: number) => number; reason: string }
+> = {};
+
+export function getMappedLatanimeSeason(
+  tmdbId: number | string | undefined,
+  tmdbSeason: number
+): number {
+  const numId = Number(tmdbId);
+  if (Number.isFinite(numId) && SEASON_OVERRIDES[numId]) {
+    return Math.max(1, SEASON_OVERRIDES[numId].mapSeason(tmdbSeason));
+  }
+  return Math.max(1, tmdbSeason);
+}
+
 export function normalizeAnimeText(input: string): string {
   return String(input || '')
     .toLowerCase()
@@ -145,7 +172,8 @@ export function scoreAnimeCandidate(
   baseTitle: string,
   season: number,
   isLocalEpisode: boolean,
-  seasonMeta?: AnimeSeasonMeta
+  seasonMeta?: AnimeSeasonMeta,
+  candidateMeta?: { year?: number; episodeCount?: number }
 ): number {
   const normCand = normalizeAnimeText(candidateText);
   const slugCand = normCand.replace(/\s+/g, '-');
@@ -215,6 +243,33 @@ export function scoreAnimeCandidate(
   const refLen = Math.max(baseClean.length, arcPhrases[0]?.length || 0) + 12;
   const extraLen = Math.max(0, slugCand.length - refLen);
   score -= Math.min(80, Math.floor(extraLen / 2));
+
+  // Desempate por año de estreno de temporada TMDB
+  if (seasonMeta?.seasonYear && seasonMeta.seasonYear >= 1960) {
+    const inferredYear =
+      candidateMeta?.year ??
+      (() => {
+        const ym = slugCand.match(/(?:^|-)((?:19|20)\d{2})(?:-|$)/);
+        return ym ? Number(ym[1]) : undefined;
+      })();
+    if (inferredYear && inferredYear >= 1960) {
+      const diff = Math.abs(inferredYear - seasonMeta.seasonYear);
+      if (diff <= 1) score += 120;
+      else score -= 200;
+    }
+  }
+
+  // Desempate por cantidad de episodios de la temporada TMDB
+  if (
+    seasonMeta?.episodeCount &&
+    seasonMeta.episodeCount > 0 &&
+    candidateMeta?.episodeCount &&
+    candidateMeta.episodeCount > 0
+  ) {
+    const epDiff = Math.abs(candidateMeta.episodeCount - seasonMeta.episodeCount);
+    if (epDiff === 0) score += 100;
+    else if (epDiff <= 2) score += 40;
+  }
 
   if (slugCand.includes('latino')) score += 40;
   if (score < 250) return -1;

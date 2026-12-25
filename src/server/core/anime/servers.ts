@@ -59,6 +59,18 @@ async function fetchPageForValidation(
   referer?: string,
   timeoutMs = DEFAULT_FETCH_TIMEOUT_MS
 ): Promise<{ status: number; finalUrl: string; html: string; latencyMs: number } | null> {
+  const res = await fetchPageWithReason(url, referer, timeoutMs);
+  return res.ok ? res.page : null;
+}
+
+async function fetchPageWithReason(
+  url: string,
+  referer?: string,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS
+): Promise<
+  | { ok: true; page: { status: number; finalUrl: string; html: string; latencyMs: number } }
+  | { ok: false; reason: 'timeout' | 'network'; latencyMs: number }
+> {
   const t0 = Date.now();
   try {
     const res = await fetch(url, {
@@ -72,10 +84,57 @@ async function fetchPageForValidation(
       signal: AbortSignal.timeout(timeoutMs),
     });
     const html = await res.text();
-    return { status: res.status, finalUrl: res.url || url, html, latencyMs: Date.now() - t0 };
-  } catch {
-    return null;
+    return {
+      ok: true,
+      page: { status: res.status, finalUrl: res.url || url, html, latencyMs: Date.now() - t0 },
+    };
+  } catch (err: any) {
+    const name = String(err?.name || '');
+    const code = String(err?.cause?.code || '');
+    const msg = String(err?.message || '');
+    const isTimeout =
+      name === 'TimeoutError' ||
+      name === 'AbortError' ||
+      code === 'UND_ERR_CONNECT_TIMEOUT' ||
+      code === 'ETIMEDOUT' ||
+      /timeout|timed out|aborted/i.test(msg);
+    return {
+      ok: false,
+      reason: isTimeout ? 'timeout' : 'network',
+      latencyMs: Date.now() - t0,
+    };
   }
+}
+
+async function fetchSlowHostPage(
+  url: string,
+  referer: string,
+  totalBudgetMs = 12000
+): Promise<
+  | { ok: true; page: { status: number; finalUrl: string; html: string; latencyMs: number } }
+  | { ok: false; reason: 'timeout' | 'network'; latencyMs: number }
+> {
+  const start = Date.now();
+  let last = await fetchPageWithReason(url, referer, totalBudgetMs);
+  if (!last.ok && last.latencyMs < 5000) {
+    const remaining = Math.max(1500, totalBudgetMs - (Date.now() - start));
+    if (remaining > 1500) {
+      last = await fetchPageWithReason(url, referer, remaining);
+      if (!last.ok) {
+        last.latencyMs = Date.now() - start;
+      }
+    }
+  }
+  return last;
+}
+
+function decodeHtmlEntities(input: string): string {
+  return String(input || '')
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&#39;/g, "'");
 }
 
 /**
@@ -363,6 +422,31 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     },
   },
   {
+    id: 'streamwish',
+    hostPattern: /(?:^|\.)(?:streamwish|hglink|hgplaycdn|wishembed|hgcloud|wishfast|swdyu|swhoi|awish)\.[a-z]{2,}$/i,
+    lang: 'latino',
+    priority: 25,
+    embedType: 'hls',
+    needsReferer: true,
+    async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
+      const t0 = Date.now();
+      const ref = defaultRefererFor(url, referer);
+      try {
+        const direct = await extractDirectStreamWishHls(url);
+        if (!direct?.m3u8Url) return null;
+        return {
+          url: buildMediaHlsProxyUrl(direct.m3u8Url, direct.referer || ref),
+          type: 'hls',
+          referer: direct.referer || ref,
+          ok: true,
+          latencyMs: Date.now() - t0,
+        };
+      } catch {
+        return null;
+      }
+    },
+  },
+  {
     id: 'listeamed',
     hostPattern: /(?:^|\.)(?:listeamed|vidguard|vgfplay|vembed)\.[a-z]{2,}$/i,
     lang: 'latino',
@@ -371,8 +455,15 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     needsReferer: true,
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
       const ref = defaultRefererFor(url, referer);
-      const page = await fetchPageForValidation(url, ref, 4500);
-      if (!page || page.status >= 400 || DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) {
+      const fetched = await fetchSlowHostPage(url, ref, 12000);
+      if (!fetched.ok) {
+        if (fetched.reason === 'timeout') {
+          return { url, type: 'hls', referer: ref, ok: false, deadReason: 'timeout', latencyMs: fetched.latencyMs };
+        }
+        return null;
+      }
+      const page = fetched.page;
+      if (page.status >= 400 || DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) {
         return null;
       }
       const unpacked = unpackDeanEdwards(page.html) || page.html;
@@ -436,8 +527,15 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     needsReferer: true,
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
       const ref = defaultRefererFor(url, referer);
-      const page = await fetchPageForValidation(url, ref, 4500);
-      if (!page || page.status >= 400 || DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) {
+      const fetched = await fetchSlowHostPage(url, ref, 12000);
+      if (!fetched.ok) {
+        if (fetched.reason === 'timeout') {
+          return { url, type: 'hls', referer: ref, ok: false, deadReason: 'timeout', latencyMs: fetched.latencyMs };
+        }
+        return null;
+      }
+      const page = fetched.page;
+      if (page.status >= 400 || DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) {
         return null;
       }
       const unpacked = unpackDeanEdwards(page.html) || page.html;
@@ -518,26 +616,98 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     hostPattern: /(?:^|\.)ok\.ru$/i,
     lang: 'latino',
     priority: 70,
-    embedType: 'iframe',
+    embedType: 'mp4',
     needsReferer: true,
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
+      const t0 = Date.now();
       const httpsUrl = url.replace(/^http:\/\//i, 'https://');
       const ref = defaultRefererFor(httpsUrl, referer);
-      const page = await fetchPageForValidation(httpsUrl, ref, 5000);
+      const page = await fetchPageForValidation(httpsUrl, ref, 5500);
       if (!page || page.status >= 400) return null;
       const isDead =
         DEAD_HTML_RE.test(page.html) ||
         page.html.includes('vp_video_stub') ||
-        /заблокировано|авторских прав|видео недоступно|видео удалено|copyright/i.test(page.html) ||
-        !page.html.includes('data-options');
+        /author of this video has not been found|is blocked|заблокировано|авторских прав|видео недоступно|видео удалено|copyright/i.test(page.html);
       if (isDead) return null;
-      return {
-        url: httpsUrl,
-        type: 'iframe',
-        referer: ref,
-        ok: true,
-        latencyMs: page.latencyMs,
-      };
+
+      const optM = page.html.match(/data-options="([^"]+)"/i);
+      let hlsCandidates: string[] = [];
+      let mp4Candidates: string[] = [];
+
+      if (optM?.[1]) {
+        try {
+          const obj = JSON.parse(decodeHtmlEntities(optM[1])) as {
+            flashvars?: { metadata?: string };
+          };
+          const metaRaw = obj?.flashvars?.metadata;
+          if (typeof metaRaw === 'string' && metaRaw.trim()) {
+            const meta = JSON.parse(metaRaw) as {
+              hlsManifestUrl?: string;
+              ondemandHls?: string;
+              videos?: Array<{ name?: string; url?: string }>;
+            };
+            if (meta?.hlsManifestUrl?.startsWith('http')) hlsCandidates.push(meta.hlsManifestUrl);
+            if (meta?.ondemandHls?.startsWith('http')) hlsCandidates.push(meta.ondemandHls);
+            if (Array.isArray(meta?.videos) && meta.videos.length > 0) {
+              const qRank = (n?: string): number => {
+                const k = String(n || '').toLowerCase();
+                if (k === 'full' || k === '1080' || k === 'ultra') return 6;
+                if (k === 'hd' || k === '720') return 5;
+                if (k === 'sd' || k === '480') return 4;
+                if (k === 'low' || k === '360') return 3;
+                if (k === 'lowest' || k === '240') return 2;
+                if (k === 'mobile' || k === '144') return 1;
+                return 0;
+              };
+              const sorted = [...meta.videos]
+                .filter((v) => typeof v?.url === 'string' && v.url.startsWith('http'))
+                .sort((a, b) => qRank(b.name) - qRank(a.name));
+              for (const v of sorted) {
+                mp4Candidates.push(v.url!);
+              }
+            }
+          }
+        } catch {
+          // Intentar fallback videoSrc debajo
+        }
+      }
+
+      if (mp4Candidates.length === 0) {
+        const videoSrcM = page.html.match(/videoSrc["']?\s*[:=]\s*["'](https?:\/\/[^"']+)["']/i)?.[1];
+        if (videoSrcM) {
+          if (videoSrcM.includes('.m3u8')) hlsCandidates.push(videoSrcM);
+          else mp4Candidates.push(videoSrcM);
+        }
+      }
+
+      const okRef = 'https://ok.ru/';
+      for (const hlsUrl of hlsCandidates) {
+        const v = await verifyStream200(hlsUrl, okRef, 'hls', 5000);
+        if (v.ok) {
+          return {
+            url: buildMediaHlsProxyUrl(hlsUrl, okRef),
+            type: 'hls',
+            referer: okRef,
+            ok: true,
+            latencyMs: Date.now() - t0,
+          };
+        }
+      }
+
+      for (const mp4Url of mp4Candidates) {
+        const v = await verifyStream200(mp4Url, okRef, 'mp4', 5000);
+        if (v.ok) {
+          return {
+            url: mp4Url,
+            type: 'mp4',
+            referer: okRef,
+            ok: true,
+            latencyMs: Date.now() - t0,
+          };
+        }
+      }
+
+      return null;
     },
   },
   {

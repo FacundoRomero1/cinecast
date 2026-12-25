@@ -6,6 +6,7 @@ import { getServers as getJKAnimeServers } from './jkanime.js';
 import { getServers as getAnimeLatinoServers } from './animelatinohd.js';
 import { getServers as getLatanimeServers } from './latanime.js';
 import { getServers as getTioAnimeServers } from './tioanime.js';
+import { resolveEmbed69, resolveImdbId } from '../extractors/embed69.js';
 import {
   COOLDOWN_MS,
   MAX_CONSECUTIVE_FAILURES,
@@ -14,7 +15,7 @@ import {
   recordHealthSuccess,
   recordPendingDeadEpisode,
 } from './healthIndex.js';
-import { getServerIdFromUrl, getServerPriorityForUrl } from './servers.js';
+import { extractViaRegistry, getServerIdFromUrl, getServerPriorityForUrl } from './servers.js';
 import type { AnimeSeasonMeta, AnimeServer, QualityScoreRecord } from './types.js';
 import { validateStreamDuration } from './validator.js';
 
@@ -258,17 +259,74 @@ export async function resolveEpisode(
   const dl = <T,>(p: Promise<T[]>, ms = 7000): Promise<T[]> =>
     Promise.race<T[]>([p.catch(() => [] as T[]), new Promise<T[]>((r) => setTimeout(() => r([] as T[]), ms))]);
 
-  const [jkSettled, av1Settled, flvSettled, latinoSettled, latanimeSettled, tioSettled] = await Promise.allSettled([
+  const mapEmbed69Lang = (raw: string): 'latino' | 'es' | 'sub' => {
+    const l = String(raw || '').toLowerCase();
+    if (l.includes('latino')) return 'latino';
+    if (l.includes('castellano') || l === 'es') return 'es';
+    return 'sub';
+  };
+
+  const getVerifiedEmbed69Servers = async (): Promise<AnimeServer[]> => {
+    const numTmdb = Number(tmdbId);
+    if (!Number.isFinite(numTmdb) || numTmdb <= 0) return [];
+    const imdbId = await resolveImdbId(numTmdb, 'tv').catch(() => null);
+    const epStr = String(Math.max(1, episode)).padStart(2, '0');
+    const resolvedUrl = imdbId ? `https://embed69.org/f/${imdbId}-${season}x${epStr}/` : '';
+    const rawList = await resolveEmbed69(numTmdb, 'tv', season, episode, imdbId || undefined).catch(() => []);
+    const filtered = rawList.filter((m) => {
+      if (!m?.url) return false;
+      const mapped = mapEmbed69Lang(m.language);
+      if (lang && lang !== 'all' && mapped !== lang) return false;
+      return true;
+    });
+    const settled = await Promise.allSettled(
+      filtered.map(async (m): Promise<AnimeServer | null> => {
+        const ext = await extractViaRegistry(m.url, 'https://embed69.org/');
+        if (!ext || !ext.stream.ok) return null;
+        const mappedLang = mapEmbed69Lang(m.language);
+        return {
+          provider: 'embed69',
+          serverId: ext.entry.id,
+          priority: ext.entry.priority,
+          latencyMs: ext.stream.latencyMs,
+          name: `Embed69 · ${ext.entry.id} (${mappedLang === 'latino' ? 'Latino' : mappedLang === 'es' ? 'Castellano' : 'Sub'})`,
+          url: ext.stream.url,
+          type: ext.stream.type,
+          language: mappedLang,
+          referrer: ext.stream.referer || 'https://embed69.org/',
+          audioLangs: [mappedLang],
+          resolvedTitle: title,
+          resolvedUrl: resolvedUrl || undefined,
+        };
+      })
+    );
+    const verified: AnimeServer[] = [];
+    for (const s of settled) {
+      if (s.status === 'fulfilled' && s.value) verified.push(s.value);
+    }
+    console.log('[embed69] resolved', JSON.stringify({
+      tmdbId: numTmdb,
+      season,
+      episode,
+      resolvedUrl,
+      candidates: filtered.length,
+      verifiedDirect: verified.length,
+    }));
+    return verified;
+  };
+
+  const [jkSettled, av1Settled, flvSettled, latinoSettled, latanimeSettled, tioSettled, embed69Settled] = await Promise.allSettled([
     dl(getJKAnimeServers(title, effectiveEp, season, episode, seasonMeta)),
     dl(getAnimeAV1Servers(title, effectiveEp, season, episode, seasonMeta)),
     dl(getAnimeFLVServers(title, effectiveEp, season, episode, seasonMeta), 3500),
     dl(getAnimeLatinoServers(title, effectiveEp, tmdbId, season, episode)),
-    dl(getLatanimeServers(title, effectiveEp, tmdbId, season, episode, seasonMeta), 7500),
+    dl(getLatanimeServers(title, effectiveEp, tmdbId, season, episode, seasonMeta), 8500),
     dl(getTioAnimeServers(title, effectiveEp, season, episode, seasonMeta), 6000),
+    dl(getVerifiedEmbed69Servers(), 8500),
   ]);
 
   const rawServers: AnimeServer[] = [];
-  for (const settled of [latanimeSettled, latinoSettled, av1Settled, tioSettled, jkSettled, flvSettled]) {
+  for (const settled of [latanimeSettled, embed69Settled, latinoSettled, av1Settled, tioSettled, jkSettled, flvSettled]) {
     if (settled.status === 'fulfilled' && Array.isArray(settled.value)) {
       rawServers.push(...settled.value);
     }
