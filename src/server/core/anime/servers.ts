@@ -3,6 +3,7 @@ import {
   extractDirectStreamWishHls,
   unpackDeanEdwards,
 } from '../extractors/streamwishHls.js';
+import { extractDoodOrMxdrop } from './extractors/doodMxdrop.js';
 
 export type ServerLang = 'latino' | 'sub' | 'es';
 export type EmbedType = 'hls' | 'mp4' | 'iframe';
@@ -28,17 +29,13 @@ export interface ServerEntry {
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
-const MIN_REAL_VIDEO_BYTES = 500_000;
 const DEFAULT_FETCH_TIMEOUT_MS = 4500;
 
 export const DEAD_HTML_RE =
-  /content restricted|dmca|file\s+(?:was\s+)?(?:not\s+found|removed|deleted)|no\s+longer\s+available|video\s+not\s+found|this\s+video\s+has\s+been\s+deleted|this\s+file\s+does\s+not\s+exist|temporarily\s+unavailable|video\s+unavailable|404\s+not\s+found|we\s+are\s+sorry/i;
+  /content restricted|dmca|file\s+(?:was\s+)?(?:not\s+found|removed|deleted)|no\s+longer\s+available|video\s+not\s+found|video\s+removed|this\s+video\s+has\s+been\s+deleted|this\s+file\s+does\s+not\s+exist|temporarily\s+unavailable|video\s+unavailable|404\s+not\s+found|we\s+are\s+sorry/i;
 
 export const REAL_CAPTCHA_RE =
   /challenges\.cloudflare\.com\/turnstile|cf-turnstile|g-recaptcha|h-captcha|altcha-widget/i;
-
-const PLAYER_SIGNATURE_RE =
-  /eval\(function\(p,a,c,k,e,|jwplayer|sources\s*:|<video\b|<iframe\b|video_source|mdcore|\/pass_md5\/|data-options/i;
 
 function getHostname(rawUrl: string): string {
   try {
@@ -81,43 +78,85 @@ async function fetchPageForValidation(
   }
 }
 
-async function headOkMinBytes(url: string, referer?: string, timeoutMs = 4500): Promise<boolean> {
+/**
+ * Verificación estricta exigida: un host solo cuenta como vivo si el stream responde
+ * HTTP 200/206 con `content-type: video/*` (o octet-stream binario >= 512B) o manifiesto HLS `#EXTM3U` 200.
+ */
+export async function verifyStream200(
+  streamUrl: string,
+  referer: string | undefined,
+  expectedType: 'hls' | 'mp4',
+  timeoutMs = 4500
+): Promise<{ ok: boolean; contentType: string }> {
   try {
-    const head = await fetch(url, {
-      method: 'HEAD',
-      headers: {
-        'User-Agent': UA,
-        ...(referer ? { Referer: referer } : {}),
-      },
+    const headers: Record<string, string> = {
+      'User-Agent': UA,
+      Accept: '*/*',
+      ...(referer ? { Referer: referer } : {}),
+    };
+    if (expectedType === 'mp4') {
+      headers['Range'] = 'bytes=0-1023';
+    }
+    const r = await fetch(streamUrl, {
+      method: 'GET',
+      headers,
       redirect: 'follow',
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!head.ok) return false;
-    const len = Number(head.headers.get('content-length') || 0);
-    return len === 0 || len >= MIN_REAL_VIDEO_BYTES;
+    const ct = (r.headers.get('content-type') || '').toLowerCase();
+    if (expectedType === 'hls') {
+      if (r.status !== 200) {
+        try { await r.body?.cancel(); } catch {}
+        return { ok: false, contentType: ct };
+      }
+      const txt = (await r.text()).trimStart();
+      return {
+        ok: ct.includes('mpegurl') || ct.includes('m3u') || txt.startsWith('#EXTM3U'),
+        contentType: ct,
+      };
+    }
+    if (r.status !== 200 && r.status !== 206) {
+      try { await r.body?.cancel(); } catch {}
+      return { ok: false, contentType: ct };
+    }
+    const buf = new Uint8Array(await r.arrayBuffer());
+    const head = Buffer.from(buf.slice(0, 64)).toString('utf8').trimStart();
+    if (ct.startsWith('video/')) return { ok: true, contentType: ct };
+    if (ct.includes('octet-stream') && buf.byteLength >= 512 && !head.startsWith('<')) {
+      return { ok: true, contentType: ct };
+    }
+    return { ok: false, contentType: ct };
   } catch {
-    return false;
+    return { ok: false, contentType: '' };
   }
 }
 
-async function validateGenericIframe(
-  url: string,
-  referer: string | undefined,
-  extraSignatureRe?: RegExp
-): Promise<ExtractedStream | null> {
-  const page = await fetchPageForValidation(url, referer);
-  if (!page || page.status >= 400) return null;
-  if (DEAD_HTML_RE.test(page.html)) return null;
-  if (REAL_CAPTCHA_RE.test(page.html)) return null;
-  const sig = extraSignatureRe || PLAYER_SIGNATURE_RE;
-  if (!sig.test(page.html)) return null;
-  return {
-    url: page.finalUrl || url,
-    type: 'iframe',
-    referer,
-    ok: true,
-    latencyMs: page.latencyMs,
-  };
+/**
+ * Decodifica el payload <script type="application/json">["..."]</script> actual de VOE
+ * (ROT13 -> limpiar separadores -> Base64 -> shift -3 -> reverse -> Base64 -> JSON.parse).
+ */
+function decodeVoeJsonPayload(html: string): string | null {
+  const jm = html.match(/<script[^>]*type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/i)?.[1];
+  if (!jm) return null;
+  try {
+    const arr = JSON.parse(jm);
+    const raw = Array.isArray(arr) ? String(arr[0] || '') : '';
+    if (!raw || raw.length < 20) return null;
+    const rot13 = raw.replace(/[A-Za-z]/g, (c) => {
+      const base = c <= 'Z' ? 65 : 97;
+      return String.fromCharCode(((c.charCodeAt(0) - base + 13) % 26) + base);
+    });
+    const stripped = rot13.replace(/@\$|\^\^|~@|#&|%\?|!!|\*~/g, '');
+    const b1 = Buffer.from(stripped, 'base64').toString('utf8');
+    const shifted = [...b1].map((ch) => String.fromCharCode(ch.charCodeAt(0) - 3)).join('');
+    const rev = [...shifted].reverse().join('');
+    const decoded = Buffer.from(rev, 'base64').toString('utf8');
+    const obj = JSON.parse(decoded) as { source?: string; direct_access_url?: string };
+    const src = obj?.source || obj?.direct_access_url || '';
+    return src.startsWith('http') ? src : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function extractMp4UploadDirect(
@@ -134,18 +173,14 @@ export async function extractMp4UploadDirect(
     const latencyMs = Date.now() - t0;
     if (!res.ok) return { mp4Url: null, deleted: true, latencyMs };
     const html = await res.text();
-    if (DEAD_HTML_RE.test(html)) {
+    if (DEAD_HTML_RE.test(html) || REAL_CAPTCHA_RE.test(html)) {
       return { mp4Url: null, deleted: true, latencyMs };
     }
-    if (REAL_CAPTCHA_RE.test(html)) {
-      return { mp4Url: null, deleted: true, latencyMs };
-    }
-    // En nube (Render) el token /d/ suele estar atado a la IP del servidor: mantener iframe validado como respaldo.
     if (isCloudRender) return { mp4Url: null, deleted: false, latencyMs };
     const mp4Url = html.match(/https?:\/\/[a-z0-9.-]*mp4upload\.com(?::\d+)?\/d\/[^"'\s<>]+\.mp4[^"'\s<>]*/i)?.[0];
     if (!mp4Url) return { mp4Url: null, deleted: false, latencyMs };
-    const headOk = await headOkMinBytes(mp4Url, 'https://www.mp4upload.com/', 4500);
-    if (headOk) {
+    const v = await verifyStream200(mp4Url, 'https://www.mp4upload.com/', 'mp4', 4500);
+    if (v.ok) {
       return { mp4Url, deleted: false, latencyMs: Date.now() - t0 };
     }
     return { mp4Url: null, deleted: false, latencyMs: Date.now() - t0 };
@@ -154,10 +189,37 @@ export async function extractMp4UploadDirect(
   }
 }
 
+async function submitEmbedPost(
+  actionUrl: string,
+  fields: Record<string, string>,
+  referer: string,
+  timeoutMs = 4500
+): Promise<{ status: number; finalUrl: string; html: string } | null> {
+  try {
+    const res = await fetch(actionUrl, {
+      method: 'POST',
+      headers: {
+        'User-Agent': UA,
+        Referer: referer,
+        Origin: new URL(actionUrl).origin,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Accept-Language': 'es-419,es;q=0.9,en;q=0.8',
+      },
+      body: new URLSearchParams(fields).toString(),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const html = await res.text();
+    return { status: res.status, finalUrl: res.url || actionUrl, html };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Registro único de extractores/validadores por host.
- * Agregar un host nuevo = agregar una entrada aquí (cero lógica adicional fuera del registro).
- * Orden explícito de prioridad (menor número = mayor prioridad):
+ * Un host solo devuelve `ok: true` si produce un stream real verificado (HTTP 200/206 `video/*` o `#EXTM3U`).
+ * Orden de prioridad explícito (menor = mayor prioridad):
  * filemoon (10) < voe (20) < listeamed (30) < mxdrop (40) < do7go (50) < lulu (60)
  * < uqload (65) < sendvid (68) < ok (70) < mp4upload (80) < yourupload (90) < doodstream (100).
  */
@@ -172,6 +234,7 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
       const t0 = Date.now();
       const ref = defaultRefererFor(url, referer);
+      // 1) Intentar vía packed StreamWish/Filemoon clásico
       try {
         const direct = await extractDirectStreamWishHls(url);
         if (direct?.m3u8Url) {
@@ -184,41 +247,118 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
           };
         }
       } catch { }
-      return validateGenericIframe(url, ref, /eval\(|jwplayer|sources\s*:|<video\b|<iframe\b/i);
+
+      const page = await fetchPageForValidation(url, ref, 4500);
+      if (!page || page.status >= 400) return null;
+      if (DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) return null;
+
+      let origin = '';
+      let code = '';
+      try {
+        const pu = new URL(page.finalUrl);
+        origin = pu.origin;
+        code = pu.pathname.split('/').filter(Boolean).pop() || '';
+      } catch {
+        return null;
+      }
+
+      // 2) Flujo POST /dl?op=embed con referer (Filemoon clásico)
+      if (code) {
+        const postRes = await submitEmbedPost(
+          `${origin}/dl?op=embed`,
+          { op: 'embed', file_code: code, auto: '1', referer: ref },
+          page.finalUrl,
+          4500
+        );
+        if (postRes && postRes.status < 400 && !DEAD_HTML_RE.test(postRes.html) && !REAL_CAPTCHA_RE.test(postRes.html)) {
+          const unpacked = unpackDeanEdwards(postRes.html) || postRes.html;
+          const m3u8 = unpacked.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i)?.[0];
+          if (m3u8) {
+            const v = await verifyStream200(m3u8, `${origin}/`, 'hls', 4500);
+            if (v.ok) {
+              return {
+                url: buildMediaHlsProxyUrl(m3u8, `${origin}/`),
+                type: 'hls',
+                referer: `${origin}/`,
+                ok: true,
+                latencyMs: Date.now() - t0,
+              };
+            }
+          }
+        }
+      }
+
+      // 3) SPA moderno Filemoon/Byse: consultar /api/videos/<code>/embed/details
+      //    (si devuelve 404 video record missing o /playback devuelve 403 automated access blocked, NO evadir)
+      if (code && /\/assets\/index-[^"]+\.js/i.test(page.html)) {
+        try {
+          const detailsRes = await fetch(`${origin}/api/videos/${encodeURIComponent(code)}/embed/details`, {
+            headers: { 'User-Agent': UA, Referer: page.finalUrl },
+            signal: AbortSignal.timeout(4000),
+          });
+          if (!detailsRes.ok) return null;
+        } catch {
+          return null;
+        }
+      }
+
+      return null;
     },
   },
   {
     id: 'voe',
-    hostPattern: /(?:^|\.)(?:voe|valerone|dianaavoidthey|jonathansociology|shannonpersonalcost)\.[a-z]{2,}$/i,
+    hostPattern: /(?:^|\.)(?:voe|valerone|dianaavoidthey|jonathansociology|shannonpersonalcost|brittanytotalunder)\.[a-z]{2,}$/i,
     lang: 'latino',
     priority: 20,
     embedType: 'hls',
     needsReferer: true,
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
+      const t0 = Date.now();
       const ref = defaultRefererFor(url, referer);
-      const page = await fetchPageForValidation(url, ref);
+      let page = await fetchPageForValidation(url, ref, 5000);
       if (!page || page.status >= 400) return null;
       if (DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) return null;
-      const unpacked = unpackDeanEdwards(page.html) || '';
-      const blob = `${unpacked}\n${page.html}`;
-      const directHls = blob.match(/['"]hls['"]\s*:\s*['"](https?:\/\/[^'"]+\.m3u8[^'"]*)['"]/i)?.[1]
-        || blob.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i)?.[0];
-      if (directHls) {
-        return {
-          url: buildMediaHlsProxyUrl(directHls, defaultRefererFor(page.finalUrl, ref)),
-          type: 'hls',
-          referer: defaultRefererFor(page.finalUrl, ref),
-          ok: true,
-          latencyMs: page.latencyMs,
-        };
+
+      // Seguir redirect JS de voe.sx -> mirror rotativo
+      const redirM = page.html.match(/window\.location\.href\s*=\s*['"](https?:\/\/[^'"]+)['"]/i)?.[1];
+      if (redirM && redirM !== page.finalUrl) {
+        const nextPage = await fetchPageForValidation(redirM, defaultRefererFor(page.finalUrl, ref), 5500);
+        if (!nextPage || nextPage.status >= 400) return null;
+        if (DEAD_HTML_RE.test(nextPage.html) || REAL_CAPTCHA_RE.test(nextPage.html)) return null;
+        page = nextPage;
       }
-      if (!PLAYER_SIGNATURE_RE.test(page.html)) return null;
+
+      const mirrorOrigin = defaultRefererFor(page.finalUrl, ref);
+      // 1) Decoder oficial del JSON ofuscado (ROT13 + shift -3 + reverse + base64)
+      let hlsUrl = decodeVoeJsonPayload(page.html);
+
+      // 2) Variantes clásicas ('hls': base64 o sources:[{file:...}])
+      if (!hlsUrl) {
+        const b64M = page.html.match(/['"]hls['"]\s*:\s*['"]([A-Za-z0-9+/=]{24,})['"]/i)?.[1];
+        if (b64M) {
+          try {
+            const dec = Buffer.from(b64M, 'base64').toString('utf8').trim();
+            if (dec.startsWith('http')) hlsUrl = dec;
+          } catch { }
+        }
+      }
+      if (!hlsUrl) {
+        const unpacked = unpackDeanEdwards(page.html) || page.html;
+        hlsUrl =
+          unpacked.match(/sources\s*:\s*\[\s*\{[^}]*file\s*:\s*['"](https?:\/\/[^'"]+\.m3u8[^'"]*)['"]/i)?.[1] ||
+          unpacked.match(/['"]hls['"]\s*:\s*['"](https?:\/\/[^'"]+\.m3u8[^'"]*)['"]/i)?.[1] ||
+          null;
+      }
+
+      if (!hlsUrl) return null;
+      const verified = await verifyStream200(hlsUrl, mirrorOrigin, 'hls', 4500);
+      if (!verified.ok) return null;
       return {
-        url: page.finalUrl || url,
-        type: 'iframe',
-        referer: ref,
+        url: buildMediaHlsProxyUrl(hlsUrl, mirrorOrigin),
+        type: 'hls',
+        referer: mirrorOrigin,
         ok: true,
-        latencyMs: page.latencyMs,
+        latencyMs: Date.now() - t0,
       };
     },
   },
@@ -230,7 +370,23 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     embedType: 'iframe',
     needsReferer: true,
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
-      return validateGenericIframe(url, defaultRefererFor(url, referer));
+      const ref = defaultRefererFor(url, referer);
+      const page = await fetchPageForValidation(url, ref, 4500);
+      if (!page || page.status >= 400 || DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) {
+        return null;
+      }
+      const unpacked = unpackDeanEdwards(page.html) || page.html;
+      const hls = unpacked.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i)?.[0];
+      if (!hls) return null;
+      const v = await verifyStream200(hls, defaultRefererFor(page.finalUrl, ref), 'hls', 4500);
+      if (!v.ok) return null;
+      return {
+        url: buildMediaHlsProxyUrl(hls, defaultRefererFor(page.finalUrl, ref)),
+        type: 'hls',
+        referer: defaultRefererFor(page.finalUrl, ref),
+        ok: true,
+        latencyMs: page.latencyMs,
+      };
     },
   },
   {
@@ -238,10 +394,10 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     hostPattern: /(?:^|\.)(?:mxdrop|mixdrop)\.[a-z]{2,}$/i,
     lang: 'latino',
     priority: 40,
-    embedType: 'iframe',
+    embedType: 'mp4',
     needsReferer: true,
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
-      return validateGenericIframe(url, defaultRefererFor(url, referer), /MDCore|eval\(|jwplayer|<video\b/i);
+      return extractDoodOrMxdrop(url, defaultRefererFor(url, referer), 'mxdrop');
     },
   },
   {
@@ -249,10 +405,26 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     hostPattern: /(?:^|\.)do7go\.[a-z]{2,}$/i,
     lang: 'latino',
     priority: 50,
-    embedType: 'iframe',
+    embedType: 'hls',
     needsReferer: true,
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
-      return validateGenericIframe(url, defaultRefererFor(url, referer));
+      const ref = defaultRefererFor(url, referer);
+      const page = await fetchPageForValidation(url, ref, 4500);
+      if (!page || page.status >= 400 || DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) {
+        return null;
+      }
+      const unpacked = unpackDeanEdwards(page.html) || page.html;
+      const hls = unpacked.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i)?.[0];
+      if (!hls) return null;
+      const v = await verifyStream200(hls, defaultRefererFor(page.finalUrl, ref), 'hls', 4500);
+      if (!v.ok) return null;
+      return {
+        url: buildMediaHlsProxyUrl(hls, defaultRefererFor(page.finalUrl, ref)),
+        type: 'hls',
+        referer: defaultRefererFor(page.finalUrl, ref),
+        ok: true,
+        latencyMs: page.latencyMs,
+      };
     },
   },
   {
@@ -264,25 +436,19 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     needsReferer: true,
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
       const ref = defaultRefererFor(url, referer);
-      const page = await fetchPageForValidation(url, ref);
-      if (!page || page.status >= 400) return null;
-      if (DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) return null;
-      const unpacked = unpackDeanEdwards(page.html) || page.html;
-      const directHls = unpacked.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i)?.[0];
-      if (directHls) {
-        return {
-          url: buildMediaHlsProxyUrl(directHls, defaultRefererFor(page.finalUrl, ref)),
-          type: 'hls',
-          referer: defaultRefererFor(page.finalUrl, ref),
-          ok: true,
-          latencyMs: page.latencyMs,
-        };
+      const page = await fetchPageForValidation(url, ref, 4500);
+      if (!page || page.status >= 400 || DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) {
+        return null;
       }
-      if (!PLAYER_SIGNATURE_RE.test(page.html)) return null;
+      const unpacked = unpackDeanEdwards(page.html) || page.html;
+      const hls = unpacked.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i)?.[0];
+      if (!hls) return null;
+      const v = await verifyStream200(hls, defaultRefererFor(page.finalUrl, ref), 'hls', 4500);
+      if (!v.ok) return null;
       return {
-        url: page.finalUrl || url,
-        type: 'iframe',
-        referer: ref,
+        url: buildMediaHlsProxyUrl(hls, defaultRefererFor(page.finalUrl, ref)),
+        type: 'hls',
+        referer: defaultRefererFor(page.finalUrl, ref),
         ok: true,
         latencyMs: page.latencyMs,
       };
@@ -307,11 +473,12 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
         unpacked.match(/https?:\/\/[^"'\s\\]+\/v\.mp4[^"'\s\\]*/i)?.[0];
       const directUrl = hlsUrl || mp4Url;
       if (!directUrl) return null;
-      const headOk = await headOkMinBytes(directUrl, undefined, 4500);
-      if (!headOk) return null;
+      const kind: 'hls' | 'mp4' = directUrl.includes('.m3u8') ? 'hls' : 'mp4';
+      const v = await verifyStream200(directUrl, undefined, kind, 4500);
+      if (!v.ok) return null;
       return {
         url: directUrl,
-        type: directUrl.includes('.m3u8') ? 'hls' : 'mp4',
+        type: kind,
         referer: ref,
         ok: true,
         latencyMs: page.latencyMs,
@@ -334,11 +501,12 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
         page.html.match(/video_source\s*=\s*["']([^"']+)["']/i)?.[1] ||
         page.html.match(/property=["']og:video["'][^>]*content=["']([^"']+)["']/i)?.[1];
       if (!src || !src.startsWith('http')) return null;
-      const headOk = await headOkMinBytes(src, 'https://sendvid.com/', 4500);
-      if (!headOk) return null;
+      const kind: 'hls' | 'mp4' = src.includes('.m3u8') ? 'hls' : 'mp4';
+      const v = await verifyStream200(src, 'https://sendvid.com/', kind, 4500);
+      if (!v.ok) return null;
       return {
         url: src,
-        type: src.includes('.m3u8') ? 'hls' : 'mp4',
+        type: kind,
         referer: 'https://sendvid.com/',
         ok: true,
         latencyMs: page.latencyMs,
@@ -382,18 +550,14 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
       const ref = defaultRefererFor(url, referer);
       const ext = await extractMp4UploadDirect(url, ref);
-      if (ext.deleted) return null;
-      if (ext.mp4Url) {
-        return {
-          url: ext.mp4Url,
-          type: 'mp4',
-          referer: 'https://www.mp4upload.com/',
-          ok: true,
-          latencyMs: ext.latencyMs,
-        };
-      }
-      // Si no se pudo extraer MP4 directo (p.ej. cloud), validar iframe antes de devolverlo
-      return validateGenericIframe(url, ref);
+      if (ext.deleted || !ext.mp4Url) return null;
+      return {
+        url: ext.mp4Url,
+        type: 'mp4',
+        referer: 'https://www.mp4upload.com/',
+        ok: true,
+        latencyMs: ext.latencyMs,
+      };
     },
   },
   {
@@ -404,22 +568,36 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     embedType: 'mp4',
     needsReferer: true,
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
-      const ref = defaultRefererFor(url, referer);
-      const page = await fetchPageForValidation(url, ref, 4500);
+      const t0 = Date.now();
+      const ref = 'https://www.yourupload.com/';
+      let page = await fetchPageForValidation(url, ref || referer, 4500);
       if (!page || page.status >= 400) return null;
       if (DEAD_HTML_RE.test(page.html) || REAL_CAPTCHA_RE.test(page.html)) return null;
+
+      let html = page.html;
+      // Soporte POST con op=embed + referer obligatorio si el HTML expone formulario
+      if (!/file\s*:\s*['"]https?:\/\//i.test(html) && /op["']?\s*value=["']embed["']/i.test(html)) {
+        const idM = page.finalUrl.match(/\/(?:embed|watch)\/([A-Za-z0-9]+)/i)?.[1] || '';
+        const actionM = html.match(/<form[^>]*action=["']([^"']+)["']/i)?.[1];
+        const postUrl = actionM ? new URL(actionM, page.finalUrl).toString() : page.finalUrl;
+        const postRes = await submitEmbedPost(postUrl, { op: 'embed', id: idM }, page.finalUrl, 4500);
+        if (postRes && postRes.status < 400 && !DEAD_HTML_RE.test(postRes.html) && !REAL_CAPTCHA_RE.test(postRes.html)) {
+          html = postRes.html;
+        }
+      }
+
       const mp4 =
-        page.html.match(/file\s*:\s*['"](https?:\/\/[^'"]+\.mp4[^'"]*)['"]/i)?.[1] ||
-        page.html.match(/property=["']og:video["'][^>]*content=["'](https?:\/\/[^"']+)["']/i)?.[1];
+        html.match(/file\s*:\s*['"](https?:\/\/[^'"]+\.mp4[^'"]*)['"]/i)?.[1] ||
+        html.match(/property=["']og:video["'][^>]*content=["'](https?:\/\/[^"']+)["']/i)?.[1];
       if (!mp4 || !mp4.startsWith('http')) return null;
-      const headOk = await headOkMinBytes(mp4, 'https://www.yourupload.com/', 4000);
-      if (!headOk) return null;
+      const v = await verifyStream200(mp4, ref, 'mp4', 4500);
+      if (!v.ok) return null;
       return {
         url: mp4,
         type: 'mp4',
-        referer: 'https://www.yourupload.com/',
+        referer: ref,
         ok: true,
-        latencyMs: page.latencyMs,
+        latencyMs: Date.now() - t0,
       };
     },
   },
@@ -428,10 +606,10 @@ export const ANIME_SERVER_REGISTRY: ServerEntry[] = [
     hostPattern: /(?:^|\.)(?:doodstream|dood|d000d|ds2play|doods)\.[a-z]{2,}$/i,
     lang: 'latino',
     priority: 100,
-    embedType: 'iframe',
+    embedType: 'mp4',
     needsReferer: true,
     async extract(url: string, referer?: string): Promise<ExtractedStream | null> {
-      return validateGenericIframe(url, defaultRefererFor(url, referer), /\/pass_md5\/|dsplayer|jwplayer|<video\b/i);
+      return extractDoodOrMxdrop(url, defaultRefererFor(url, referer), 'doodstream');
     },
   },
 ];

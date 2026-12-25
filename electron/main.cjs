@@ -633,7 +633,7 @@ const GAMBLING_SHIELD = `(function(){
     } catch(_){ return false; }
   }
 
-  var DEAD_RE = /content restricted|dmca|file (?:was )?(?:not found|removed|deleted)|no longer available|unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted|contenido no disponible|no est[a\\u00e1] disponible|a[u\\u00fa]n no est[a\\u00e1] disponible|ninguna opci[o\\u00f3]n responde|a[u\\u00fa]n no hay opciones|video no encontrado|archivo eliminado|archivo no encontrado|404 not found|file not found|media could not be loaded|error loading media|cannot load m3u8|source not found|this file does not exist|temporarily unavailable|video unavailable|el video ha sido eliminado|no se pudo reproducir|este archivo de video no se puede reproducir|this video file cannot be played|(?:c[o\\u00f3]digo de error:|error code:)\\s*(?:232011|224003|224002|102630)/i;
+  var DEAD_RE = /content restricted|dmca|file (?:was )?(?:not found|removed|deleted)|no longer available|video removed|unable to load player|access blocked on this domain|system is under maintenance|file was deleted|file is no longer available|video not found|this video has been deleted|contenido no disponible|no est[a\\u00e1] disponible|a[u\\u00fa]n no est[a\\u00e1] disponible|ninguna opci[o\\u00f3]n responde|a[u\\u00fa]n no hay opciones|video no encontrado|archivo eliminado|archivo no encontrado|404 not found|file not found|media could not be loaded|error loading media|cannot load m3u8|source not found|this file does not exist|temporarily unavailable|video unavailable|el video ha sido eliminado|no se pudo reproducir|este archivo de video no se puede reproducir|this video file cannot be played|(?:c[o\\u00f3]digo de error:|error code:)\\s*(?:232011|224003|224002|102630)/i;
 
   function bindEndMonitor(v) {
     try {
@@ -774,12 +774,12 @@ const GAMBLING_SHIELD = `(function(){
     document.addEventListener(evtName, _blockExternalAnchor, true);
   });
   var timer = null;
-  function schedule(){ if (timer) return; timer = setTimeout(function(){ timer = null; sweep(); }, 120); }
+  function schedule(){ if (timer) return; timer = setTimeout(function(){ timer = null; sweep(); }, 180); }
   try {
     new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
   } catch(_){}
   sweep();
-  setInterval(sweep, 400);
+  setInterval(sweep, 700);
 })();
 `;
 
