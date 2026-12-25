@@ -1,3 +1,37 @@
+export type ServerLang = 'latino' | 'sub' | 'es';
+export type EmbedType = 'hls' | 'mp4' | 'iframe';
+
+export const DEFAULT_PLUGIN_PRIORITY = 120;
+
+export interface ExtractedStream {
+  url: string;
+  type: EmbedType;
+  referer?: string;
+  ok: boolean;
+  deadReason?: string;
+  latencyMs: number;
+}
+
+export interface ServerPluginManifest {
+  id: string;
+  hostPattern: RegExp | string;
+  lang: ServerLang;
+  priority?: number;
+  embedType: EmbedType;
+  needsReferer?: boolean;
+  extract(url: string, referer?: string): Promise<ExtractedStream | null>;
+}
+
+export interface ServerEntry {
+  id: string;
+  hostPattern: RegExp;
+  lang: ServerLang;
+  priority: number;
+  embedType: EmbedType;
+  needsReferer: boolean;
+  extract(url: string, referer?: string): Promise<ExtractedStream | null>;
+}
+
 export interface AnimeServer {
   id?: string;
   serverId?: string;
